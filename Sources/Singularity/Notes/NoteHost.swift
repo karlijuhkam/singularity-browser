@@ -101,6 +101,8 @@ final class NoteHost: NSObject {
     // MARK: The file
 
     private var file: URL? { NoteFiles.file(forPath: location.path, root: location.root) }
+    /// The note's file on disk (links resolved), for `NoteRegistry.flushNotes(showing:)`.
+    var fileURL: URL? { file }
 
     /// The file's text; nil when there is no file. Throws what the page should be told.
     private func readFile() throws -> String? {

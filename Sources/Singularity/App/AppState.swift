@@ -59,6 +59,8 @@ final class AppState {
     let terminals: TerminalRegistry
     /// The editors of open note tabs (see Notes/).
     let notes = NoteRegistry()
+    /// Threads: the Markdown files of the threads folder, watched (see Threads/ThreadCenter.swift).
+    let threads: ThreadCenter
     let artifacts: ArtifactHosts
     let favicons: FaviconStore
     /// Approval policy checks for agent actions; the questions wait as inbox entries.
@@ -218,6 +220,9 @@ final class AppState {
 
         let loadedSettings = store.loadSettings()
         settings = loadedSettings
+        self.threads = ThreadCenter(folder: AppState.threadsFolder(loadedSettings, paths: paths),
+                                    pendingFolder: paths.threadsPendingDirectory,
+                                    createsFolderOnCapture: loadedSettings.threadsFolder == nil)
         SingularityTerminalView.optionKey = loadedSettings.terminalOptionKey
         self.updates = AppUpdates(availability: updateAvailability, checksAutomatically: loadedSettings.checksForUpdates)
         let loaded = store.load()
@@ -336,6 +341,11 @@ final class AppState {
         herdr.state = self
         herdr.updateRunning()
 
+        // Threads: read the folder now that the Spaces are loaded (pointers resolve against them).
+        threads.spaces = { [weak self] in self?.spaces ?? [] }
+        threads.beforeWrite = { [weak self] file in await self?.notes.flushNotes(showing: file) }
+        threads.start()
+
         // When the app quits: deny waiting approvals, hand held hook requests back to their
         // terminals, write pending changes, hang up all shells, kill plugin processes.
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
@@ -349,6 +359,7 @@ final class AppState {
                 self?.terminals.tearDownAll()
                 self?.herdr.stop()
                 self?.notes.stopAll()
+                self?.threads.stop()
                 self?.mcp?.stop()
                 self?.plugins.terminateAll()
             }
@@ -357,6 +368,14 @@ final class AppState {
         AgentInput.installSwallower()
         // Everything is wired: tabs other windows show may load now (`loadBackgroundWindows`).
         initFinished = true
+    }
+
+    /// The threads folder the settings name (`~` expanded), else `<root>/threads`.
+    static func threadsFolder(_ settings: AppSettings, paths: Paths) -> URL {
+        guard let text = settings.threadsFolder?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else {
+            return paths.threadsDefaultDirectory
+        }
+        return URL(filePath: (text as NSString).expandingTildeInPath, directoryHint: .isDirectory)
     }
 
     // MARK: - Reading

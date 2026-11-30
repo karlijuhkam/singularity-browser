@@ -66,6 +66,15 @@ final class NoteRegistry {
         for write in writes { await write.value }
     }
 
+    /// Every open editor of `file` writes what it hasn't saved yet. A thread's write waits for this,
+    /// so it never lands on a file the owner is typing into (the page's own Keep Mine / Load That
+    /// Version rule then sees our write as an outside change, as for any other program).
+    func flushNotes(showing file: URL) async {
+        let target = file.resolvingSymlinksInPath().standardizedFileURL.path
+        let editors = hosts.values.filter { $0.fileURL?.resolvingSymlinksInPath().standardizedFileURL.path == target }
+        for host in editors { await host.flush() }
+    }
+
     func stopAll() {
         for watcher in watchers.values { watcher.stop() }
         watchers.removeAll()

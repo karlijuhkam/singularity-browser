@@ -45,6 +45,7 @@ enum TestAppState {
         state.hookSocket?.stop()
         state.plugins.terminateAll()
         state.artifacts.stopAll()
+        state.threads.stop()
     }
 
     private struct OutsideTheTestFolder: Error, CustomStringConvertible {
