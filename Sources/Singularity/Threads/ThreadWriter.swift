@@ -101,6 +101,10 @@ final class ThreadWriter: @unchecked Sendable {
 
         let folder = writeURL.deletingLastPathComponent()
         guard let temp = Self.writeTemp(Data(patched.utf8), in: folder, mode: mode) else { return .failed }
+        // The rename replaces the file, so the new one would lose what macOS keeps beside the text:
+        // Finder tags and other apps' extended attributes. They are copied onto the temp file
+        // first (all of them; a failure only loses them, the text is still written).
+        Self.copyExtendedAttributes(from: readURL, to: temp)
         beforeRename?(writeURL)
         // Did another program write the file since we read it?
         guard let (after, _) = Self.stamp(writeURL), after == before else {
@@ -113,6 +117,12 @@ final class ThreadWriter: @unchecked Sendable {
             return .failed
         }
         return .written
+    }
+
+    /// Copies every extended attribute of `source` onto `destination` (`copyfile` with
+    /// `COPYFILE_XATTR` copies only those, not the data or the mode). Failures are ignored.
+    static func copyExtendedAttributes(from source: URL, to destination: URL) {
+        _ = copyfile(source.path, destination.path, nil, copyfile_flags_t(COPYFILE_XATTR))
     }
 
     // MARK: File helpers shared with ThreadCenter (capture, the pending folder, Closed/)

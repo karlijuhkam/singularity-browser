@@ -679,6 +679,16 @@ this section is right.
 - **Capture panel:** every ⌘-key but A, C, X, V, Z and ⇧Z is swallowed (also in
   `performKeyEquivalent`, which AppKit asks before the menu); ⌘Q while typing does nothing (Esc
   first). Fixed size 560×112, a quarter down the screen with the pointer.
+- **The capture panel closes when it loses the keyboard** (a click into another app or window), as
+  Esc does: the line is kept as a 10-minute draft and the keyboard isn't handed back
+  (`CapturePanelController.panelResignedKey`, from `NSWindow.didResignKeyNotification`); not while a
+  saved line's pending note is showing.
+- **A `Closed/` that leads outside the threads folder** (a link elsewhere) is refused
+  (`ThreadFolder.closedFolder(in:)`): close changes nothing and says so, and a folder move leaves such
+  files in the old folder and reports them as not moved.
+- **A patch keeps the file's extended attributes** (Finder tags, other apps' xattrs): they are copied
+  onto the temp file before the rename (`ThreadWriter.copyExtendedAttributes`). Hard links, the inode
+  and the creation date are still not kept.
 - **Leave notes:** dwell 3 min summed over visits, 2 min away, at most one per 10 min per thread, idle
   after 15 min (CoreGraphics' session-wide count, checked only while Singularity is active), a
   synchronous write at quit. A terminal with no board row is written "unknown under a minute ago".

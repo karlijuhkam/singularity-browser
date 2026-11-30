@@ -492,6 +492,7 @@ extension AppState {
         // question is up) waits in the pending folder and the new center moves it in; overview keys
         // and leave notes are refused. The old folder is no longer watched.
         let old = threads
+        old.retiredTarget = newFolder
         old.isRetired = true
         old.stop()
 
@@ -631,9 +632,12 @@ extension AppState {
                 continue
             }
             let inClosed = path.hasPrefix(ThreadFolder.closedFolder + "/")
-            let target = inClosed
-                ? newRoot.appending(path: ThreadFolder.closedFolder, directoryHint: .isDirectory)
-                : newRoot
+            // A new `Closed` that leads outside the new folder (a link elsewhere) takes nothing:
+            // the file stays in the old folder and is counted as not moved.
+            guard let target = inClosed ? ThreadFolder.closedFolder(in: newRoot) : newRoot else {
+                result.failed += 1
+                continue
+            }
             if inClosed, !manager.fileExists(atPath: target.path) {
                 try? manager.createDirectory(at: target, withIntermediateDirectories: false)
             }

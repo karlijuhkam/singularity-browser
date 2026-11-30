@@ -269,5 +269,55 @@ extension AppTests {
         #expect(read("Waits for the folder.md", in: f.root.appending(path: CaptureRules.pendingFolderName)) != nil)
         try await waitUntil("the panel closes") { !f.panel.isShown }
     }
+
+    @Test func losingTheKeyboardClosesAndKeepsDraft() async throws {
+        let f = make()
+        defer { f.cleanUp() }
+        var closes = 0
+        f.panel.onClose = { closes += 1 }
+        f.panel.show(wasActive: false)
+        f.panel.setText("Clicked away mid-thought")
+        // A test panel never becomes key; a stray notification for it is ignored there.
+        let window = try #require(f.panel.window)
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        #expect(f.panel.isShown)
+
+        // What the notification calls in the running app: closes as Esc would, keeping the line.
+        f.panel.panelResignedKey()
+        #expect(!f.panel.isShown)
+        #expect(closes == 1)
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: f.threads.path))?.isEmpty ?? true)
+        f.panel.show(wasActive: false)
+        #expect(f.panel.text == "Clicked away mid-thought")
+
+        // A saved line waiting to close (pending note) is not cut short.
+        f.panel.pendingCloseDelay = .milliseconds(200)
+        try FileManager.default.createDirectory(at: f.root, withIntermediateDirectories: true)
+        try Data().write(to: f.root.appending(path: "threads"))
+        f.panel.save()
+        #expect(f.panel.note != nil)
+        f.panel.panelResignedKey()
+        #expect(f.panel.isShown)
+        try await waitUntil("the panel closes by itself") { !f.panel.isShown }
+    }
+
+    @Test func pendingNoteNamesTheNewFolderDuringAChange() throws {
+        let f = make()
+        defer { f.cleanUp() }
+        let target = f.root.appending(path: "vault-threads", directoryHint: .isDirectory)
+        f.state.threads.retiredTarget = target
+        f.state.threads.isRetired = true
+        f.panel.pendingCloseDelay = .seconds(30)
+        f.panel.show(wasActive: false)
+        f.panel.setText("While the folder changes")
+        f.panel.save()
+        let note = try #require(f.panel.note)
+        #expect(note == "Saved to Singularity; will move to \((target.path as NSString).abbreviatingWithTildeInPath) when it's back")
+        #expect(!note.contains(f.threads.path))
+
+        // The target unknown: no folder is named.
+        f.state.threads.retiredTarget = nil
+        #expect(CapturePanelController.pendingTargetName(f.state.threads) == "the threads folder")
+    }
 }
 }

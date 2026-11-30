@@ -69,6 +69,9 @@ final class ThreadCenter {
     /// nothing more is written here. Captures go to the pending folder (the next center moves them
     /// in), every other write is refused (overview keys, leave notes), and close / reopen say why.
     @ObservationIgnored var isRetired = false
+    /// The folder the owner is changing to while `isRetired` (nil when not known): what a capture
+    /// that waits in the pending folder is said to move to.
+    @ObservationIgnored var retiredTarget: URL?
 
     /// What was read of each file, by path, so a look re-reads only what changed.
     @ObservationIgnored private var records: [String: FileRecord] = [:]
@@ -437,6 +440,11 @@ final class ThreadCenter {
             return
         }
         guard !summary.path.hasPrefix(ThreadFolder.closedFolder + "/") else { return }
+        // A `Closed` that leads out of the threads folder (a link elsewhere): nothing is changed.
+        guard ThreadFolder.closedFolder(in: folder) != nil else {
+            problem = Self.closedOutside
+            return
+        }
         let patch = ThreadPatch(set: [.status: "closed", .closed: stamp(now())])
         var outcome = await apply(patch, to: id)
         if outcome == .gone, threads.contains(where: { $0.id == id }) {
@@ -450,7 +458,12 @@ final class ThreadCenter {
         guard let now = threads.first(where: { $0.id == id }), !now.path.hasPrefix(ThreadFolder.closedFolder + "/"),
               ThreadFolder.file(now.path, root: folder) != nil else { return }
         let root = folder.resolvingSymlinksInPath()
-        let closedFolder = root.appending(path: ThreadFolder.closedFolder, directoryHint: .isDirectory)
+        // Checked again right before the move: `Closed` may have changed while the file was written.
+        guard let closedFolder = ThreadFolder.closedFolder(in: root) else {
+            problem = Self.closedOutside
+            await rescan()
+            return
+        }
         if !FileManager.default.fileExists(atPath: closedFolder.path) {
             try? FileManager.default.createDirectory(at: closedFolder, withIntermediateDirectories: false)
         }
@@ -495,6 +508,7 @@ final class ThreadCenter {
     }
 
     static let changingFolder = "The threads folder is being changed; try again in a moment."
+    static let closedOutside = "Couldn't move the thread into Closed: that folder leads outside the threads folder."
 
     /// ISO 8601 with the zone's offset, as every app write stamps it.
     private func stamp(_ date: Date) -> String {

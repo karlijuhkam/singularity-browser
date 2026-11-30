@@ -30,6 +30,23 @@ public enum ThreadFolder {
         return NoteFiles.contained(relativePath, root: root)
     }
 
+    /// The `Closed/` folder of `root`, where a thread may be moved: nil when something is there that
+    /// leaves the threads folder (a link to a folder outside it) or is not a folder. When nothing is
+    /// there yet, the address it would have (the caller makes it).
+    public static func closedFolder(in root: URL) -> URL? {
+        let rootPath = root.resolvingSymlinksInPath().standardizedFileURL.path
+        let candidate = URL(fileURLWithPath: rootPath, isDirectory: true)
+            .appending(path: closedFolder, directoryHint: .isDirectory)
+        let manager = FileManager.default
+        // `attributesOfItem` doesn't follow a link, so a dangling link counts as "something is here".
+        guard (try? manager.attributesOfItem(atPath: candidate.path)) != nil else { return candidate }
+        let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
+        guard resolved.path.hasPrefix(rootPath + "/") else { return nil }
+        var isDirectory: ObjCBool = false
+        guard manager.fileExists(atPath: resolved.path, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
+        return resolved
+    }
+
     /// The file name (with `.md`) for a thread captured from one line: the first 8 words, cut at
     /// 60 characters, then " 2", " 3"… while the name is in `taken` (compared ignoring case).
     public static func captureFileName(line: String, taken: Set<String>) -> String {

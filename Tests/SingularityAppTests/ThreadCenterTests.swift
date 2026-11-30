@@ -287,6 +287,56 @@ extension AppTests {
         #expect(f.center.threads.first { $0.id == id }?.fields[.status] == "open")
     }
 
+    @Test func closedLinkOutsideIsRefused() async throws {
+        let f = try make()
+        defer { f.cleanUp() }
+        // `Closed` is a link to a folder outside the threads folder.
+        let outside = f.root.appending(path: "elsewhere", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: f.folder.appending(path: "Closed").path,
+                                                   withDestinationPath: outside.path)
+        let id = UUID()
+        let text = "---\nid: \(id.uuidString)\nstatus: open\n---\n# Stay here\n"
+        try write(text, "Stay here.md", in: f.folder)
+        f.center.start()
+        try await waitUntil("the thread is read") { f.center.threads.contains { $0.id == id } }
+
+        await f.center.close(id)
+        #expect(f.center.problem == ThreadCenter.closedOutside)
+        // Nothing changed: the file is where it was, as it was, and nothing went outside.
+        #expect(read("Stay here.md", in: f.folder) == text)
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: outside.path)) ?? ["?"] == [])
+        #expect(ThreadFolder.closedFolder(in: f.folder) == nil)
+        // A link to a folder inside the threads folder is fine.
+        let inside = f.folder.appending(path: "Archive", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
+        try FileManager.default.removeItem(at: f.folder.appending(path: "Closed"))
+        try FileManager.default.createSymbolicLink(atPath: f.folder.appending(path: "Closed").path,
+                                                   withDestinationPath: inside.path)
+        #expect(ThreadFolder.closedFolder(in: f.folder)?.path == inside.resolvingSymlinksInPath().standardizedFileURL.path)
+    }
+
+    @Test func patchKeepsExtendedAttributes() async throws {
+        let f = try make()
+        defer { f.cleanUp() }
+        let id = UUID()
+        try write("---\nid: \(id.uuidString)\nstatus: open\n---\n# Tagged\n", "Tagged.md", in: f.folder)
+        let file = f.folder.appending(path: "Tagged.md")
+        // A Finder tag, as Finder stores it (a binary plist; the bytes don't matter here).
+        let name = "com.apple.metadata:_kMDItemUserTags"
+        let value = Array("bplist00-red-tag".utf8)
+        #expect(setxattr(file.path, name, value, value.count, 0, 0) == 0)
+        f.center.start()
+        try await waitUntil("the thread is read") { f.center.threads.first?.id == id }
+
+        #expect(await f.center.apply(ThreadPatch(set: [.next: "Call Anna"]), to: id) == .written)
+        #expect(read("Tagged.md", in: f.folder)?.contains("next: Call Anna") == true)
+        var buffer = [UInt8](repeating: 0, count: 64)
+        let size = getxattr(file.path, name, &buffer, buffer.count, 0, 0)
+        #expect(size == value.count)
+        #expect(Array(buffer.prefix(max(size, 0))) == value)
+    }
+
     @Test func derivedIDsNeverCollide() async throws {
         let f = try make()
         defer { f.cleanUp() }

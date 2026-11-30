@@ -66,6 +66,8 @@ final class CapturePanelController {
     @ObservationIgnored private var pendingClose: Task<Void, Never>?
     /// The window that had the keyboard when the panel opened over Singularity itself.
     @ObservationIgnored private weak var previousKey: NSWindow?
+    /// The panel's "resigned key" observation (see `makePanel`).
+    @ObservationIgnored private var resignObserver: NSObjectProtocol?
 
     // MARK: Opening
 
@@ -151,8 +153,7 @@ final class CapturePanelController {
             close()
         case .pending:
             draft = nil
-            let folder = (state.threads.folder.path as NSString).abbreviatingWithTildeInPath
-            note = "Saved to Singularity; will move to \(folder) when it's back"
+            note = "Saved to Singularity; will move to \(Self.pendingTargetName(state.threads)) when it's back"
             let delay = pendingCloseDelay
             pendingClose = Task { [weak self] in
                 try? await Task.sleep(for: delay)
@@ -174,12 +175,31 @@ final class CapturePanelController {
         close()
     }
 
+    /// The panel lost the keyboard (the owner clicked into another app or window): it goes away
+    /// as Esc would, and the line waits as a draft for 10 minutes, so nothing is lost. The
+    /// keyboard is not handed back to the window that had it before: the owner just chose where
+    /// it goes. Not while a saved line waits to close (pending note): it closes by itself.
+    func panelResignedKey() {
+        guard isShown, pendingClose == nil else { return }
+        draft = CaptureRules.clean(text) == nil ? nil : (text, now())
+        close(restoringKey: false)
+    }
+
+    /// Where a pending capture will go: the threads folder, or during a folder change the folder
+    /// being changed to (the next center moves the pending captures in); "the threads folder"
+    /// when that isn't known.
+    static func pendingTargetName(_ center: ThreadCenter) -> String {
+        let target = center.isRetired ? center.retiredTarget : center.folder
+        guard let target else { return "the threads folder" }
+        return (target.path as NSString).abbreviatingWithTildeInPath
+    }
+
     private func openOverview(focus path: String?) {
         activateApp()
         state?.showOverview(focus: path)
     }
 
-    private func close() {
+    private func close(restoringKey: Bool = true) {
         pendingClose?.cancel()
         pendingClose = nil
         guard isShown else { return }
@@ -188,7 +208,7 @@ final class CapturePanelController {
         panel?.orderOut(nil)
         panel?.contentView = nil
         // Opened over Singularity itself: the keyboard goes back to the window that had it.
-        if !staysOffScreen, let previousKey, previousKey.isVisible { previousKey.makeKey() }
+        if restoringKey, !staysOffScreen, let previousKey, previousKey.isVisible { previousKey.makeKey() }
         previousKey = nil
         onClose()
     }
@@ -240,6 +260,19 @@ final class CapturePanelController {
         panel.hasShadow = true
         panel.animationBehavior = .utilityWindow
         panel.onKey = { [weak self] event, composing in self?.handleKey(event, fieldIsComposing: composing) ?? false }
+        // The panel floats over every app on every desktop and doesn't hide with Singularity, so
+        // when the owner clicks elsewhere it would stay up (and Esc would no longer reach it).
+        // AppKit posts this notification on the main thread when the panel stops being the key
+        // window; the panel then closes as with Esc. A test panel never becomes key, so it is
+        // ignored there (tests call `panelResignedKey()` directly).
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification, object: panel, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.staysOffScreen else { return }
+                self.panelResignedKey()
+            }
+        }
         return panel
     }
 

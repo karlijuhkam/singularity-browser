@@ -103,6 +103,28 @@ extension AppTests {
         #expect(f.state.threadsFolderProblem == nil)
     }
 
+    @Test func folderMoveRefusesClosedLinkOutside() async throws {
+        let f = try make()
+        defer { f.cleanUp() }
+        try write("# One\n", "One.md", in: f.oldFolder)
+        try write("# Done\n", "Closed/Done.md", in: f.oldFolder)
+        // The new folder's `Closed` is a link to a folder outside it.
+        let outside = f.root.appending(path: "elsewhere", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: f.newFolder.appending(path: "Closed").path,
+                                                   withDestinationPath: outside.path)
+        f.state.askThreadsFolderMove = { _, _ in .move }
+
+        await f.state.changeThreadsFolder(to: f.newFolder.path)?.value
+
+        #expect(read("One.md", in: f.newFolder) == "# One\n")
+        // The closed one stays in the old folder and is reported; nothing went outside.
+        #expect(read("Closed/Done.md", in: f.oldFolder) == "# Done\n")
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: outside.path)) ?? ["?"] == [])
+        let problem = try #require(f.state.threadsFolderProblem)
+        #expect(problem.contains("1 thread couldn't be moved"))
+    }
+
     @Test func leaveKeepsOldFolderUnread() async throws {
         let f = try make()
         defer { f.cleanUp() }
