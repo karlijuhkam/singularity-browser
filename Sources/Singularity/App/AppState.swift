@@ -732,7 +732,9 @@ final class AppState {
         guard !items.isEmpty else { return }
         let current = space.selectedTabID.flatMap { id in items.firstIndex { $0.tabIDs.contains(id) } }
         let next = current.map { ($0 + step + items.count) % items.count } ?? 0
-        if let tabID = items[next].tabIDs.first { selectTab(tabID) }
+        guard let tabID = items[next].tabIDs.first else { return }
+        leaveOverview() // the owner's ⌃⇥: the tab is to be seen
+        selectTab(tabID)
     }
 
     func selectSpace(_ id: UUID) {
@@ -822,8 +824,6 @@ final class AppState {
 
     func selectTab(_ tabID: UUID) {
         guard let spaceID = selectedSpaceID else { return }
-        // Going to a tab (the palette, the inbox's Go, Show Tab) shows it: the overview steps aside.
-        leaveOverview()
         if let current = space(spaceID)?.selectedTabID, current != tabID {
             previousTabBySpace[spaceID] = current
         }
@@ -876,6 +876,7 @@ final class AppState {
     func showTab(_ tabID: UUID, in spaceID: UUID) {
         guard space(spaceID)?.tab(tabID) != nil else { return }
         closeWelcome() // the user asked to see the tab (an approval's "Show Tab")
+        leaveOverview() // the owner's Show Tab / Go to terminal: the overview steps aside
         // The tab itself, not a child terminal its pane may be showing.
         shownChild[tabID] = nil
         if selectedSpaceID != spaceID { selectSpace(spaceID) }

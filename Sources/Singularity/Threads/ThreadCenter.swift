@@ -372,15 +372,16 @@ final class ThreadCenter {
 
     // MARK: Writing
 
-    /// Applies `patch` to the thread's file (as it is on disk now) and stamps `moved`. A file that
-    /// has no id of its own gets the one the overview knows it by, and `created` if it has none.
+    /// Applies `patch` to the thread's file (as it is on disk now) and stamps `moved` (unless
+    /// `stampsMoved` is false: a snooze is not a move). A file that has no id of its own gets the
+    /// one the overview knows it by, and `created` if it has none.
     @discardableResult
-    func apply(_ patch: ThreadPatch, to id: ThreadSummary.ID) async -> ThreadWriter.Outcome {
+    func apply(_ patch: ThreadPatch, to id: ThreadSummary.ID, stampsMoved: Bool = true) async -> ThreadWriter.Outcome {
         // Looked up now: an outside rename may have moved the file since the caller saw it.
         guard let summary = threads.first(where: { $0.id == id }) else { return .gone }
         guard !tooLarge.contains(id) else { return .refused }
         var patch = patch
-        patch.set[.moved] = stamp(now())
+        if stampsMoved { patch.set[.moved] = stamp(now()) }
         if !ownsID.contains(summary.path) { patch.set[.id] = id.uuidString }
         if summary.fields[.created] == nil { patch.set[.created] = stamp(summary.created) }
 

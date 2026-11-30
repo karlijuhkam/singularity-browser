@@ -348,6 +348,10 @@ extension AppTests {
         f.model.selectedID = try thread(f, titled: "S").id
         f.model.press(.snooze)
         await f.model.lastAction?.value
+        // A snooze is not a move: `moved` stays what it was (4 days ago).
+        let moved = OverviewModel.stamp(Self.clock.addingTimeInterval(-4 * 86_400))
+        #expect(text(file).contains("moved: \(moved)"))
+        #expect(!text(file).contains("moved: \(OverviewModel.stamp(Self.clock))"))
         let until = OverviewModel.stamp(Self.clock.addingTimeInterval(7 * 86_400))
         #expect(text(file).contains("snoozed-until: \(until)") || text(file).contains("snoozed-until: \"\(until)\""))
         #expect(f.model.sections().first?.section != .goneQuiet)
@@ -419,6 +423,47 @@ extension AppTests {
         try await waitUntil("the new thread to be selected") {
             f.model.selectedID != nil && f.model.selectedID == f.state.threads.threads.first { $0.path == "just captured.md" }?.id
         }
+    }
+
+    @Test func xOnATooLargeThreadDoesNothing() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let big = f.threads.appending(path: "big.md")
+        try Data(repeating: UInt8(ascii: "a"), count: ThreadFolder.maxBytes + 1).write(to: big)
+        await f.state.threads.rescan()
+        let id = try #require(f.state.threads.threads.first { $0.path == "big.md" }?.id)
+        #expect(f.state.threads.tooLarge.contains(id))
+        f.state.toggleOverview()
+        f.model.selectedID = id
+        f.model.press(.close)
+        await f.model.lastAction?.value
+        #expect(f.model.selectedID == id)
+        #expect(f.model.undoStack.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: big.path))
+    }
+
+    @Test func onlyTheOwnerLeavesTheOverview() throws {
+        let f = try make()
+        defer { finish(f) }
+        f.state.toggleOverview()
+        // An extension's tabs.update or another program selecting a tab: the overview stays.
+        f.state.selectTab(f.pageID)
+        #expect(f.state.showsOverview(in: nil))
+        #expect(f.work.selectedTabID == f.pageID)
+        // The owner's Show Tab (an inbox card) leaves it.
+        f.state.showTab(f.terminalID, in: f.workID)
+        #expect(!f.state.showsOverview(in: nil))
+        // The palette's tab row is the owner's too.
+        f.state.toggleOverview()
+        PaletteResults.perform(PaletteItem(id: "tab", title: "", subtitle: "", hint: "", icon: .symbol("doc"),
+                                           action: .selectTab(f.looseID)), mode: .newTab, state: f.state)
+        #expect(!f.state.showsOverview(in: nil))
+    }
+
+    @Test func emptyHintNamesTheCaptureChord() {
+        #expect(OverviewModel.captureHint("Control+Option+Space") == "No open threads. ⌃⌥Space captures one from anywhere.")
+        #expect(OverviewModel.captureHint(nil) == "No open threads. The capture shortcut captures one from anywhere.")
+        #expect(OverviewModel.captureHint("") == "No open threads. The capture shortcut captures one from anywhere.")
     }
 
     // MARK: - The inbox in the overview

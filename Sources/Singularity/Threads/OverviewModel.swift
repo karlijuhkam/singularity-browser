@@ -243,6 +243,18 @@ final class OverviewModel {
         }
     }
 
+    /// The empty overview's hint: the capture chord as the menus write it ("⌃⌥Space"), or
+    /// "the capture shortcut" when it is off or can't be read.
+    static func captureHint(_ setting: String?) -> String {
+        guard let text = setting?.trimmingCharacters(in: .whitespaces), !text.isEmpty,
+              KeyChord.hotKey(text) != nil else { return "No open threads. The capture shortcut captures one from anywhere." }
+        let symbols = ["control": "⌃", "ctrl": "⌃", "option": "⌥", "alt": "⌥", "opt": "⌥",
+                       "shift": "⇧", "command": "⌘", "cmd": "⌘"]
+        let parts = text.split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }
+        let chord = parts.map { symbols[$0.lowercased()] ?? $0 }.joined()
+        return "No open threads. \(chord) captures one from anywhere."
+    }
+
     /// "now" (under a minute), "12 min", "5 h", "3 d".
     static func age(_ date: Date, now: Date) -> String {
         let seconds = max(0, Int(now.timeIntervalSince(date)))
@@ -333,7 +345,8 @@ final class OverviewModel {
         case .place: state.chooseThreadPlace(id)
         case .snooze:
             let until = now().addingTimeInterval(Double(Self.snoozeDays) * 86_400)
-            write(ThreadPatch(set: [.snoozedUntil: Self.stamp(until)]), to: id)
+            // Not a move (spec, the stale rule): `moved` stays as it was.
+            write(ThreadPatch(set: [.snoozedUntil: Self.stamp(until)]), to: id, stampsMoved: false)
         case .openNote: state.openThreadAsNote(id)
         case .up, .down, .detail, .filter, .escape: break
         }
@@ -386,9 +399,9 @@ final class OverviewModel {
 
     // MARK: - Writing
 
-    private func write(_ patch: ThreadPatch, to id: UUID) {
+    private func write(_ patch: ThreadPatch, to id: UUID, stampsMoved: Bool = true) {
         guard let threads = state?.threads else { return }
-        lastAction = Task { await threads.apply(patch, to: id) }
+        lastAction = Task { await threads.apply(patch, to: id, stampsMoved: stampsMoved) }
     }
 
     // MARK: - Close and undo
@@ -396,20 +409,27 @@ final class OverviewModel {
     /// X: closes the thread (into `Closed/`). The selection moves to the next row; ⌘Z reopens it.
     private func close(_ id: UUID, ids: [UUID]) {
         guard let state, let thread = state.threads.threads.first(where: { $0.id == id }),
-              (thread.fields[.status] ?? "open").lowercased() != "closed" else { return }
-        if let index = ids.firstIndex(of: id) {
-            let rest = ids.filter { $0 != id }
-            selectedID = rest.isEmpty ? nil : rest[min(index, rest.count - 1)]
-        }
-        undoStack.append(id)
-        if let undoManager {
-            undoManager.registerUndo(withTarget: self) { model in
-                MainActor.assumeIsolated { model.undoClose() }
-            }
-            undoManager.setActionName("Close Thread")
-        }
+              (thread.fields[.status] ?? "open").lowercased() != "closed",
+              !state.threads.tooLarge.contains(id) else { return } // a file too large to read is never written
         let threads = state.threads
-        lastAction = Task { await threads.close(id) }
+        lastAction = Task { [weak self] in
+            await threads.close(id)
+            // Only a close that happened (the file is in Closed/ now) moves the selection on and
+            // can be taken back; a failed one says so in `threads.problem`.
+            guard let self, threads.threads.first(where: { $0.id == id })?.path
+                .hasPrefix(ThreadFolder.closedFolder + "/") == true else { return }
+            if self.selectedID == id, let index = ids.firstIndex(of: id) {
+                let rest = ids.filter { $0 != id }
+                self.selectedID = rest.isEmpty ? nil : rest[min(index, rest.count - 1)]
+            }
+            self.undoStack.append(id)
+            if let undoManager = self.undoManager {
+                undoManager.registerUndo(withTarget: self) { model in
+                    MainActor.assumeIsolated { model.undoClose() }
+                }
+                undoManager.setActionName("Close Thread")
+            }
+        }
     }
 
     /// ⌘Z in the overview: reopens the thread closed last (moved back out of `Closed/`).

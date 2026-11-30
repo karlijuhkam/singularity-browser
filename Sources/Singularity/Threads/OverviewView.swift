@@ -27,16 +27,20 @@ struct OverviewView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 1) {
+                            // Needs you first (its threads), then the inbox entries in no thread's
+                            // folder, then the other sections (spec, "Sections").
+                            let needsYou = sections.filter { $0.section == .needsYou }
+                            ForEach(needsYou) { section in sectionView(section, model: model) }
                             if !outside.isEmpty {
                                 OverviewSectionHeader(title: "Not in a thread", count: outside.count)
                                 ForEach(outside) { row in OverviewEntryRow(row: row) }
                             }
-                            ForEach(sections) { section in
+                            ForEach(sections.filter { $0.section != .needsYou }) { section in
                                 sectionView(section, model: model)
                             }
                             if sections.isEmpty && outside.isEmpty {
-                                Text(model.filter.isEmpty ? "No open threads. ⌃⌥Space captures one from anywhere."
-                                                          : "No thread matches.")
+                                Text(verbatim: model.filter.isEmpty ? OverviewModel.captureHint(state.settings.captureHotKey)
+                                                                    : "No thread matches.")
                                     .foregroundStyle(.secondary)
                                     .padding(.top, 24)
                                     .frame(maxWidth: .infinity)
