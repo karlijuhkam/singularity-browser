@@ -1,7 +1,8 @@
 
 # Overview and threads: design
 
-Date: 2026-11-30. Status: **design, not approved. No code until the owner approves it.**
+Date: 2026-11-30. Status: **design, not approved. No code until the owner approves it.** Open questions answered
+2026-11-30 (see "Decided by the owner").
 Lines marked **owner** are the owner's decisions of 2026-11-30; everything else is the writer's
 proposal and open to change. Read with: the agent inbox (2026-11-11), notes (2026-11-16), Space
 home (2026-11-17) and Assistant part 3 (2026-11-14) specs, their "As built" sections first.
@@ -255,7 +256,7 @@ M, and phase 2 change it.
     back is the owner's again);
   - **2 days** for *captured* lines never sorted.
   Days are counted as 24-hour periods from the move. The numbers are constants in Core, not
-  settings (open question 4).
+  settings (**owner**, 2026-11-30: these numbers, fixed).
 - Risen threads form the **Gone quiet** section: oldest first, at most 5 rows, then "and N more".
   **S** ("not now") snoozes one for 7 days (`snoozed-until`), which is not a move. Going to the
   thread (Go) is a move, so going back once clears it.
@@ -281,7 +282,7 @@ inbox panel and under a plugin's page.
 **Should the app open there? Proposal:** yes, on the **first launch of the day** (no launch since
 04:00 local time) every window opens in the overview; later launches restore each window as it
 was. Rationale: (a) and (c) are morning problems; during the day the owner already knows where
-they are going. Kept in memory and `state.json`'s window records only (open question 2).
+they are going. Kept in memory and `state.json`'s window records only (**owner**, 2026-11-30: first launch of the day).
 
 **Sections, top to bottom** (`ThreadRules.sections`, Core):
 
@@ -351,7 +352,7 @@ monitor would need Accessibility and can't). To verify against the current SDK b
   `SINGULARITY_HOME` never registers it** unless `SINGULARITY_REAL_HOTKEY=1` (set by hand only):
   two copies would fight over one chord. Tests go through a seam that never registers.
 - It works while Singularity runs (in front or not). It does nothing when Singularity isn't
-  running (open question 6).
+  running (**owner**, 2026-11-30: accepted as a limit; no login item).
 
 **The field.** A small floating panel, centred in the upper third of the screen with the mouse
 pointer, above other apps' windows: an `NSPanel` (`.nonactivatingPanel`, becomes key without
@@ -440,8 +441,11 @@ All writes go through one path (`ThreadWriter`, app; the decision rules in Core
 - **The folder itself gone or replaced** (unplugged drive, renamed vault): the overview shows
   "The threads folder isn't there: <path>" with Choose Folder…; threads already read stay listed,
   greyed, until it returns; capture goes to the pending folder.
-- **The setting changed** to another folder: the old one is simply no longer read. Nothing is
-  copied or moved (open question 3).
+- **The setting changed** to another folder (**owner**, 2026-11-30): if the old folder holds
+  threads, the app asks once, "Move N threads to <new folder>?" with Move and Leave (no default
+  button). Move moves each file (and `Closed/`) with the save rules above, never overwriting a file
+  of the same name in the new folder (those get " 2"); Leave leaves them, and the old folder is
+  simply no longer read. Nothing moves without that click.
 
 ### Who sees threads
 
@@ -608,28 +612,23 @@ nested folders.
 - "Where I left off" in phase 1 is facts, not meaning: it says which tabs and terminals were
   there, not what the owner was thinking.
 - Tab titles and hosts are written into the threads folder, which may sync to other devices and
-  services the owner uses (open question 5).
+  services the owner uses (**owner**, 2026-11-30: titles and hosts are fine).
 - A thread with a Space but no folder has no live state and no leave notes (a Space is too wide).
 - A folder shared by several threads gives each of them the same facts.
 - Time spent in a little or private window doesn't count as being in a thread.
 
-## Open questions for the owner
+## Decided by the owner (2026-11-30)
 
-1. **The hotkey:** ⌃⌥Space as the default, or another chord you already use for capture
-   elsewhere?
-2. **Opening there:** the overview on the first launch of the day only (proposed), always at
-   launch, or never by itself?
-3. **Changing the folder:** when you point the setting at your vault, should the app move the
-   threads from `~/Singularity/threads/` there once, or leave them?
-4. **The stale numbers:** 3 days mine, 5 days waiting on someone, 1 day agent, 2 days captured,
-   as constants. Fine, or should they be settings?
-5. **What a leave note may write into the vault:** tab titles and hosts (proposed), or only kinds
-   and counts ("2 web pages, 1 note, terminal in ~/Developer/firma: done")?
-6. **Capture when Singularity isn't running:** acceptable as a limit, or should Singularity offer
-   to start at login (a login item; a new thing the app would do)?
-7. **Closing:** move the file into `Closed/` (proposed: the phone sees only open threads), or keep
-   it in place with `status: closed`?
-8. **Phase 2 without a card:** is "logged, rate-limited, never closes or touches your text" the
-   right fence for the Assistant writing thread files, and should it also be allowed to set
-   `waiting on someone` (proposed: yes)?
+The open questions of the first draft, answered:
 
+1. **Hotkey:** ⌃⌥Space by default, changeable in Settings.
+2. **Opening there:** the overview on the first launch of the day only.
+3. **Changing the folder:** the app offers once to move existing threads (Move / Leave).
+4. **Stale numbers:** 3 days mine, 5 waiting on someone, 1 agent stopped, 2 captured; constants.
+5. **Leave notes:** may write tab titles and web hosts (not full addresses).
+6. **Capture while Singularity isn't running:** accepted as a limit; no login item.
+7. **Closing:** the file moves into `Closed/`.
+8. **Phase 2 without a card:** as proposed, including `waiting on someone`; the place only as a
+   suggestion the owner accepts.
+
+Still to approve: the design as a whole, and the draft scope-change paragraph.
