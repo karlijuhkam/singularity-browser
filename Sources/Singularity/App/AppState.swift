@@ -60,7 +60,19 @@ final class AppState {
     /// The editors of open note tabs (see Notes/).
     let notes = NoteRegistry()
     /// Threads: the Markdown files of the threads folder, watched (see Threads/ThreadCenter.swift).
-    let threads: ThreadCenter
+    /// Replaced by a new center when the owner picks another folder (`changeThreadsFolder`): a view
+    /// must read `state.threads` each time and never keep the center.
+    private(set) var threads: ThreadCenter
+    /// Why the last change of the threads folder was refused or didn't fully work, for Settings.
+    var threadsFolderProblem: String?
+    /// A change of the threads folder under way (the move and the new center); another change
+    /// waits for it to end.
+    @ObservationIgnored var threadsFolderChange: Task<Void, Never>?
+    /// Asks "Move N threads to <folder>?" (Move / Leave). Tests replace it: no real alert.
+    @ObservationIgnored var askThreadsFolderMove: @MainActor (_ count: Int, _ folder: URL) -> ThreadsFolderMoveAnswer
+        = AppState.threadsFolderMoveAlert
+    /// Lets the owner pick a folder (an Open panel). Tests replace it: no real panel.
+    @ObservationIgnored var chooseFolderPanel: @MainActor (_ startingAt: URL?) -> URL? = AppState.threadsFolderPanel
     /// The global capture hotkey (Carbon; registered only where `HotKeyPolicy` allows it).
     let captureHotKey: CaptureHotKey
     /// The capture field the hotkey opens (Threads/CapturePanel.swift).
@@ -374,8 +386,7 @@ final class AppState {
         herdr.updateRunning()
 
         // Threads: read the folder now that the Spaces are loaded (pointers resolve against them).
-        threads.spaces = { [weak self] in self?.spaces ?? [] }
-        threads.beforeWrite = { [weak self] file in await self?.notes.flushNotes(showing: file) }
+        wireThreads(threads)
         threads.start()
         overview.state = self
         threadPlacesSignature = threadPlacesSignatureNow()
@@ -413,6 +424,12 @@ final class AppState {
         AgentInput.installSwallower()
         // Everything is wired: tabs other windows show may load now (`loadBackgroundWindows`).
         initFinished = true
+    }
+
+    /// Puts a new threads center in place of the old one, which must already be stopped
+    /// (`changeThreadsFolder`; `threads` can only be set here).
+    func replaceThreadCenter(with center: ThreadCenter) {
+        threads = center
     }
 
     /// Where a line captured now attaches: the front browser window's Space and the folder its

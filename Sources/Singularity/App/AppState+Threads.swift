@@ -427,3 +427,212 @@ extension AppState {
         return (facts, working, waiting)
     }
 }
+
+/// The owner's answer to "Move N threads to <folder>?".
+enum ThreadsFolderMoveAnswer: Equatable {
+    case move
+    case leave
+}
+
+extension AppState {
+    // MARK: - The threads folder setting (spec, "Writing safely while others write": the setting changed)
+
+    /// The text the setting would hold for `text`, or why it can't: empty means the default folder
+    /// (nil); anything else must be a full path once `~` is expanded.
+    static func threadsFolderSetting(_ text: String) -> Result<String?, ThreadsFolderRefusal> {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .success(nil) }
+        guard (trimmed as NSString).expandingTildeInPath.hasPrefix("/") else { return .failure(.notAbsolute) }
+        return .success(trimmed)
+    }
+
+    /// Points the threads at another folder (`text` as typed or chosen; empty = the default,
+    /// `<root>/threads`). A relative path is refused and the old value kept. When the old folder
+    /// holds threads (top level or `Closed/`), the owner is asked once: Move takes each file across
+    /// (open note editors of it save first; coordinated, never over a file of the same name: " 2"),
+    /// Leave leaves them, and the old folder is simply no longer read. Then a new `ThreadCenter`
+    /// reads the new folder; captures that wait in `<root>/threads-pending` move there when it is.
+    ///
+    /// Synchronous up to the answer, so the alert's modal loop never runs inside a main-queue job
+    /// (a `Task` on the main actor is one: the main queue would stall under the alert). The move
+    /// and the new center's first look are the returned task. nil when nothing more happens
+    /// (refused, the same folder, or a change already under way).
+    @discardableResult
+    func changeThreadsFolder(to text: String) -> Task<Void, Never>? {
+        guard threadsFolderChange == nil else { return nil }
+        let setting: String?
+        switch Self.threadsFolderSetting(text) {
+        case .failure(let refusal):
+            threadsFolderProblem = refusal.text
+            return nil
+        case .success(let value):
+            setting = value
+        }
+        var next = settings
+        next.threadsFolder = setting
+        let newFolder = Self.threadsFolder(next, paths: paths)
+        let oldFolder = threads.folder
+        threadsFolderProblem = nil
+        if Self.sameFolder(oldFolder, newFolder) {
+            // Same place, other spelling (or the same text): keep the center, store the text.
+            updateSettings { $0.threadsFolder = setting }
+            return nil
+        }
+        if Self.sameFolder(oldFolder.appending(path: ThreadFolder.closedFolder, directoryHint: .isDirectory), newFolder) {
+            threadsFolderProblem = "The threads folder can't be its own Closed folder."
+            return nil
+        }
+
+        let files = Self.threadFiles(in: oldFolder)
+        let answer = files.isEmpty ? ThreadsFolderMoveAnswer.leave : askThreadsFolderMove(files.count, newFolder)
+
+        // The old folder is no longer watched from here on.
+        let old = threads
+        old.stop()
+        updateSettings { $0.threadsFolder = setting }
+
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            if answer == .move {
+                // A note tab with unsaved typing in one of these files writes it first.
+                let oldRoot = oldFolder.resolvingSymlinksInPath()
+                for path in files { await self.notes.flushNotes(showing: oldRoot.appending(path: path)) }
+                let failed = await Task.detached(priority: .userInitiated) {
+                    Self.moveThreads(files, from: oldFolder, to: newFolder)
+                }.value
+                if failed > 0 {
+                    self.threadsFolderProblem = failed == 1
+                        ? "1 thread couldn't be moved; it is still in \(oldFolder.path)."
+                        : "\(failed) threads couldn't be moved; they are still in \(oldFolder.path)."
+                }
+            }
+            let center = ThreadCenter(folder: newFolder, pendingFolder: self.paths.threadsPendingDirectory,
+                                      createsFolderOnCapture: setting == nil)
+            center.now = old.now
+            center.missingFolderPoll = old.missingFolderPoll
+            self.wireThreads(center)
+            self.replaceThreadCenter(with: center)
+            center.start()
+            await center.rescan()
+            self.threadsFolderChange = nil
+        }
+        threadsFolderChange = task
+        return task
+    }
+
+    /// Choose… in Settings and Choose Folder… on the overview's "isn't there" banner. Synchronous
+    /// for the same reason as `changeThreadsFolder` (the panel is modal).
+    @discardableResult
+    func chooseThreadsFolder() -> Task<Void, Never>? {
+        guard threadsFolderChange == nil, let folder = chooseFolderPanel(threads.folder) else { return nil }
+        return changeThreadsFolder(to: folder.path)
+    }
+
+    /// What a threads center needs from the app (both the first one and one made for a new folder).
+    func wireThreads(_ center: ThreadCenter) {
+        center.spaces = { [weak self] in self?.spaces ?? [] }
+        center.beforeWrite = { [weak self] file in await self?.notes.flushNotes(showing: file) }
+    }
+
+    /// The thread files of a folder as paths relative to it: `*.md` at the top level and in
+    /// `Closed/`, by `ThreadFolder`'s rules (the same files the center lists).
+    nonisolated static func threadFiles(in folder: URL) -> [String] {
+        let manager = FileManager.default
+        let top = (try? manager.contentsOfDirectory(atPath: folder.path)) ?? []
+        let closed = (try? manager.contentsOfDirectory(
+            atPath: folder.appending(path: ThreadFolder.closedFolder).path)) ?? []
+        let paths = top + closed.map { ThreadFolder.closedFolder + "/" + $0 }
+        return paths.sorted().filter { path in
+            guard let file = ThreadFolder.file(path, root: folder),
+                  let type = try? manager.attributesOfItem(atPath: file.path)[.type] as? FileAttributeType else { return false }
+            return type == .typeRegular
+        }
+    }
+
+    /// Moves each file to the same place under `to` (`Closed/` into the new `Closed/`, made when
+    /// needed; the new folder itself is made only when it is missing and its parent is there),
+    /// coordinated, never over a file of the same name (" 2"). A link is not moved (it may point
+    /// into the old folder). Returns how many stayed behind.
+    nonisolated static func moveThreads(_ files: [String], from: URL, to: URL) -> Int {
+        let manager = FileManager.default
+        let oldRoot = from.resolvingSymlinksInPath()
+        if !manager.fileExists(atPath: to.path) {
+            try? manager.createDirectory(at: to, withIntermediateDirectories: false)
+        }
+        let newRoot = to.resolvingSymlinksInPath()
+        var failed = 0
+        for path in files {
+            let source = oldRoot.appending(path: path)
+            let isLink = (try? manager.destinationOfSymbolicLink(atPath: source.path)) != nil
+            let inClosed = path.hasPrefix(ThreadFolder.closedFolder + "/")
+            let target = inClosed
+                ? newRoot.appending(path: ThreadFolder.closedFolder, directoryHint: .isDirectory)
+                : newRoot
+            if inClosed, !manager.fileExists(atPath: target.path) {
+                try? manager.createDirectory(at: target, withIntermediateDirectories: false)
+            }
+            if isLink || ThreadWriter.coordinatedMove(source, into: target, name: source.lastPathComponent) == nil {
+                failed += 1
+            }
+        }
+        return failed
+    }
+
+    /// Two folder addresses name the same folder (links resolved, "/private" and the like ignored).
+    nonisolated static func sameFolder(_ a: URL, _ b: URL) -> Bool {
+        a.resolvingSymlinksInPath().standardizedFileURL.path == b.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    /// The real question: an alert with Move and Leave and **no default button**: neither Return
+    /// nor Escape answers it (NSAlert gives its first button Return and a "Cancel" one Escape; both
+    /// key equivalents are taken off), so a key typed elsewhere can't move the owner's files.
+    static func threadsFolderMoveAlert(count: Int, folder: URL) -> ThreadsFolderMoveAnswer {
+        let alert = NSAlert()
+        alert.messageText = count == 1 ? "Move 1 thread to \(folder.path)?" : "Move \(count) threads to \(folder.path)?"
+        alert.informativeText = "Move takes the thread files (and those in Closed) to the new folder; a file with a name that is already there gets “ 2”. Leave keeps them where they are, and that folder is no longer read."
+        let move = alert.addButton(withTitle: "Move")
+        let leave = alert.addButton(withTitle: "Leave")
+        move.keyEquivalent = ""
+        leave.keyEquivalent = ""
+        return alert.runModal() == .alertFirstButtonReturn ? .move : .leave
+    }
+
+    /// The real Open panel: folders only, may make a new one.
+    static func threadsFolderPanel(startingAt folder: URL?) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Choose"
+        panel.message = "Choose the folder that holds your threads."
+        if let folder, FileManager.default.fileExists(atPath: folder.path) { panel.directoryURL = folder }
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    // MARK: - The capture shortcut setting
+
+    /// Sets the capture shortcut from what the owner typed ("Control+Option+Space"). Empty turns it
+    /// off. Text `KeyChord.hotKey` can't use is refused: the setting keeps its old value and the
+    /// reason is returned for Settings to show. A change re-registers (`updateSettings`).
+    @discardableResult
+    func setCaptureHotKey(_ text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, KeyChord.hotKey(trimmed) == nil {
+            return "“\(trimmed)” can't be a shortcut. Write modifiers and a key joined with +, such as Control+Option+Space; at least one of Control, Option, Shift or Command."
+        }
+        updateSettings { $0.captureHotKey = trimmed }
+        return nil
+    }
+}
+
+/// Why a threads folder was refused.
+enum ThreadsFolderRefusal: Error, Equatable {
+    case notAbsolute
+
+    var text: String {
+        switch self {
+        case .notAbsolute: "Use a full path, starting with / or ~/. The folder wasn't changed."
+        }
+    }
+}

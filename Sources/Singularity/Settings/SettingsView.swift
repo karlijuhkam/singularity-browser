@@ -86,6 +86,8 @@ private struct GeneralSettings: View {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 defaultBrowser.refresh()
             }
+            ThreadsSettingsSection()
+            CaptureShortcutSection()
             Section("Updates") {
                 let canUpdate = state.updates.hasUpdater
                 Toggle("Check for updates automatically", isOn: settingBinding(state, \.checksForUpdates))
@@ -114,6 +116,92 @@ private struct GeneralSettings: View {
         let build = info["CFBundleVersion"] as? String ?? "?"
         return "\(version) (\(build))"
     }
+}
+
+// MARK: - Threads
+
+/// Settings → General → "Threads": where the thread files are (spec, "The threads folder").
+/// The path can be typed (Return applies it) or chosen; the change itself, and the one question
+/// it may ask, is `AppState.changeThreadsFolder`.
+private struct ThreadsSettingsSection: View {
+    @Environment(AppState.self) private var state
+    @State private var draft = ""
+
+    var body: some View {
+        let folder = state.threads.folder
+        Section("Threads") {
+            TextField("Threads folder", text: $draft, prompt: Text(verbatim: state.paths.threadsDefaultDirectory.path))
+                .onSubmit { state.changeThreadsFolder(to: draft) }
+            HStack {
+                Button("Choose…") { state.chooseThreadsFolder() }
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+                    .disabled(!FileManager.default.fileExists(atPath: folder.path))
+                if state.settings.threadsFolder != nil {
+                    Button("Use Default") { state.changeThreadsFolder(to: "") }
+                }
+            }
+            if let problem = state.threadsFolderProblem {
+                Text(verbatim: problem)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("Each thread is a Markdown file in this folder; finished ones are in its Closed folder. It may be a folder another app also writes, such as a notes vault. Empty means the default.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear { draft = state.settings.threadsFolder ?? "" }
+        .onChange(of: state.settings.threadsFolder) { _, value in draft = value ?? "" }
+    }
+}
+
+/// Settings → General → "Capture a thread": the global shortcut that opens the capture field.
+/// A text field in the key names `press_key` uses ("Control+Option+Space"), not a recorder: a
+/// recorder would have to read raw key events, and while the shortcut is registered Carbon
+/// swallows that very chord before any window sees it. Return applies; what `KeyChord.hotKey`
+/// refuses is not saved and the reason is shown.
+private struct CaptureShortcutSection: View {
+    @Environment(AppState.self) private var state
+    @State private var draft = ""
+    @State private var refusal: String?
+
+    var body: some View {
+        Section("Capture a thread") {
+            TextField("Shortcut", text: $draft, prompt: Text("Off"))
+                .onSubmit { refusal = state.setCaptureHotKey(draft) }
+            HStack {
+                Button("Off") { refusal = state.setCaptureHotKey("") }
+                    .disabled((state.settings.captureHotKey ?? "").isEmpty)
+                Button("Use Default") { refusal = state.setCaptureHotKey(Self.defaultChord) }
+                    .disabled(state.settings.captureHotKey == Self.defaultChord)
+            }
+            if let refusal {
+                Text(verbatim: refusal)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let problem = state.captureHotKeyProblem {
+                Text(verbatim: problem)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !state.captureHotKey.isAvailable {
+                Text("This copy registers no shortcut: it is a test or development copy, or runs outside its app bundle.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Text("Opens a small field over any app to note a thread in one line. Modifiers and a key joined with +: Control, Option, Shift, Command; a letter, a digit, Space, Enter, F1…F12 or an arrow.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear { draft = state.settings.captureHotKey ?? "" }
+        .onChange(of: state.settings.captureHotKey) { _, value in draft = value ?? "" }
+    }
+
+    private static let defaultChord = AppSettings().captureHotKey ?? "Control+Option+Space"
 }
 
 // MARK: - Terminal

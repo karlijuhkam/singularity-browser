@@ -114,7 +114,8 @@ struct OverviewView: View {
     @ViewBuilder
     private var banners: some View {
         if let missing = state.threads.folderMissing {
-            OverviewBanner(text: "The threads folder isn't there: \(missing.path)")
+            OverviewBanner(text: "The threads folder isn't there: \(missing.path)",
+                           action: ("Choose Folder…", { state.chooseThreadsFolder() }))
         }
         if let problem = state.threads.problem {
             OverviewBanner(text: problem) { state.threads.problem = nil }
@@ -343,7 +344,15 @@ private struct OverviewEntryRow: View {
 /// A line across the top of the list: the folder missing, a close that failed.
 private struct OverviewBanner: View {
     let text: String
+    /// A button before OK: its title and what it does (the missing folder's Choose Folder…).
+    var action: (title: String, run: () -> Void)?
     var dismiss: (() -> Void)?
+
+    init(text: String, action: (title: String, run: () -> Void)? = nil, dismiss: (() -> Void)? = nil) {
+        self.text = text
+        self.action = action
+        self.dismiss = dismiss
+    }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -353,6 +362,11 @@ private struct OverviewBanner: View {
                 .font(.system(size: 12))
                 .lineLimit(2)
             Spacer()
+            if let action {
+                Button(action.title, action: action.run)
+                    .controlSize(.small)
+                    .focusable(false)
+            }
             if let dismiss {
                 Button("OK", action: dismiss)
                     .controlSize(.small)
