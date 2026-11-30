@@ -98,4 +98,22 @@ import Testing
         let term = Set(Mirror(reflecting: LeaveFacts.Terminal(folder: "f", program: nil, state: .idle, since: t0)).children.compactMap(\.label))
         #expect(term == ["folder", "program", "state", "since"])
     }
+
+    @Test func firstLaunchOfDayStartsAtFourInTheMorning() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Tallinn")!
+        func local(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: 11, day: day, hour: hour, minute: minute))!
+        }
+        #expect(LaunchRule.isFirstLaunchOfDay(lastLaunch: nil, now: local(30, 9), calendar: calendar))
+        // Morning after an evening launch: first.
+        #expect(LaunchRule.isFirstLaunchOfDay(lastLaunch: local(29, 22), now: local(30, 9), calendar: calendar))
+        // Later the same day: not.
+        #expect(!LaunchRule.isFirstLaunchOfDay(lastLaunch: local(30, 9), now: local(30, 15), calendar: calendar))
+        // After midnight but before 04:00, an evening launch is still "today".
+        #expect(!LaunchRule.isFirstLaunchOfDay(lastLaunch: local(29, 22), now: local(30, 2), calendar: calendar))
+        // A launch at 03:59, then one at 04:01: a new day.
+        #expect(LaunchRule.isFirstLaunchOfDay(lastLaunch: local(30, 3, 59), now: local(30, 4, 1), calendar: calendar))
+        #expect(!LaunchRule.isFirstLaunchOfDay(lastLaunch: local(30, 4, 0), now: local(30, 4, 1), calendar: calendar))
+    }
 }

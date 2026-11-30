@@ -19,12 +19,18 @@ enum TestAppState {
     /// bundle's, which a test run doesn't have.
     /// Apps' Workers run with the repository's Bun and host scripts (a test run has no app
     /// bundle), and their keys live in `keys` (memory), never in the keychain.
-    static func make(root: URL, plugins: PluginManager? = nil, keys: AppKeyStore = MemoryAppKeyStore()) -> AppState {
+    /// `launchedAt`: nil skips "first launch of the day" (a fresh root has no last launch, and every
+    /// window would open in the overview); the launch tests pass a date.
+    static func make(root: URL, plugins: PluginManager? = nil, keys: AppKeyStore = MemoryAppKeyStore(),
+                     launchedAt: Date? = nil) -> AppState {
         let state = AppState(paths: Paths(root: root), discardFolder: removeInside(root), pluginManager: plugins,
                              appRuntime: (repositoryBun, repositoryHostFolder), appKeyStore: keys,
-                             hotKeyRegistrar: RecordingHotKeyRegistrar())
+                             hotKeyRegistrar: RecordingHotKeyRegistrar(), launchedAt: launchedAt)
         // Never reach Chrome Web Store from a test.
         state.extensions.automaticUpdates = false
+        // The leave machine's 30 s timer: tests call `threadLeaveTick` themselves.
+        state.leaveTimer?.invalidate()
+        state.leaveTimer = nil
         return state
     }
 

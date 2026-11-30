@@ -66,7 +66,7 @@ struct OverviewDetail: View {
             detailButton("Mine", "M") { model.press(.mine) }
                 .disabled(tooLarge)
             detailButton("Attach to…", "P") { model.press(.place) }
-                .disabled(true) // the place picker arrives with the next part of the work
+                .disabled(tooLarge)
             detailButton("Not now", "S") { model.press(.snooze) }
                 .disabled(tooLarge)
             detailButton("Open as Note", "E") { model.press(.openNote) }

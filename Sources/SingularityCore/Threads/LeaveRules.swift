@@ -210,3 +210,21 @@ public enum LeaveRules {
         return "\(s / 86400) d"
     }
 }
+
+// MARK: - Opening in the overview
+
+/// "Should the app open there?" (spec, "The overview"; owner decision 2026-11-30): on the first
+/// launch of the day every window opens in the overview. A day starts at 04:00 local time, so a
+/// launch after midnight that follows one late in the evening is still the same day.
+public enum LaunchRule {
+    public static let dayStartHour = 4
+
+    /// True when there was no launch since the latest 04:00 at or before `now` (today's when it is
+    /// past 04:00, else yesterday's). No last launch at all counts as the first.
+    public static func isFirstLaunchOfDay(lastLaunch: Date?, now: Date, calendar: Calendar = .current) -> Bool {
+        guard let lastLaunch else { return true }
+        guard let todayStart = calendar.date(bySettingHour: dayStartHour, minute: 0, second: 0, of: now) else { return true }
+        let dayStart = todayStart <= now ? todayStart : (calendar.date(byAdding: .day, value: -1, to: todayStart) ?? todayStart)
+        return lastLaunch < dayStart
+    }
+}

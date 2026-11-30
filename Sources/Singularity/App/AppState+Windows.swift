@@ -109,6 +109,8 @@ extension AppState {
         scheduleSave()
         // The overview shows the rail even with the sidebar hidden, and with it the window's buttons.
         applyWindowButtons()
+        // The front window's overview means "in no thread" (spec, "Being in a thread").
+        feedThreadLeaves()
     }
 
     /// The welcome flow covers this window (the one it was opened in).

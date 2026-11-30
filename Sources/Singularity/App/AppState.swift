@@ -70,6 +70,25 @@ final class AppState {
     /// The Spaces' ids, names and folders as last seen, so thread pointers are resolved again only
     /// when one of those changed (not on every tab title): `threadPlacesMayHaveChanged`.
     @ObservationIgnored var threadPlacesSignature = ""
+    /// When this copy started (or, in a test that skips the launch rule, the last start read from
+    /// `state.json`): written back with `state.json`, for "first launch of the day".
+    @ObservationIgnored var lastLaunch: Date?
+    /// Being in a thread and leaving it (Core's `LeaveMachine`; AppState+Threads.swift feeds it).
+    @ObservationIgnored var leaveMachine = LeaveMachine()
+    /// The owner is idle (15 minutes without input while Singularity is in front): in no thread
+    /// until input comes back.
+    @ObservationIgnored var leaveIdle = false
+    /// Every 30 s: the machine's away timers and the idle check. Tests stop it and call
+    /// `threadLeaveTick` by hand.
+    @ObservationIgnored var leaveTimer: Timer?
+    /// The leave notes written last (tests await it).
+    @ObservationIgnored var leaveWrite: Task<Void, Never>?
+    /// Seconds since the last key press, click or mouse move anywhere in this login session
+    /// (CoreGraphics' own count; no event monitor). Tests replace it.
+    @ObservationIgnored var secondsSinceInput: () -> TimeInterval = {
+        // kCGAnyInputEventType is ~0 in CGEventTypes.h.
+        CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+    }
     /// Why the capture shortcut in the settings isn't registered, for Settings; nil when it is (or is off).
     var captureHotKeyProblem: String? { captureHotKey.problem }
     let artifacts: ArtifactHosts
@@ -199,7 +218,7 @@ final class AppState {
     init(paths: Paths, discardFolder: @escaping SpaceStore.DiscardFolder = SpaceStore.moveToTrash,
          updateAvailability: UpdateAvailability = AppUpdates.currentAvailability(), pluginManager: PluginManager? = nil,
          appRuntime: (runtime: URL, hostFolder: URL)? = nil, appKeyStore: AppKeyStore? = nil,
-         hotKeyRegistrar: HotKeyRegistrar? = CaptureHotKey.defaultRegistrar()) {
+         hotKeyRegistrar: HotKeyRegistrar? = CaptureHotKey.defaultRegistrar(), launchedAt: Date? = Date()) {
         self.paths = paths
         self.captureHotKey = CaptureHotKey(registrar: hotKeyRegistrar)
         self.store = SpaceStore(paths: paths, discardFolder: discardFolder)
@@ -370,6 +389,8 @@ final class AppState {
         // terminals, write pending changes, hang up all shells, kill plugin processes.
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
+                // First: the leave notes read the inbox and the terminals, which the next lines empty.
+                self?.threadsWillQuit()
                 self?.inbox.denyAllApprovals()
                 self?.inbox.handBackAllHeld()
                 self?.hookSocket?.stop()
@@ -385,6 +406,9 @@ final class AppState {
                 self?.plugins.terminateAll()
             }
         }
+        // The first launch of the day opens every window in the overview (nil: a test that skips it).
+        applyLaunchRule(lastLaunch: loaded.state.lastLaunch, launchedAt: launchedAt)
+        startThreadLeaves()
         // Agents' key presses that a page hands back never reach the owner's views or menus.
         AgentInput.installSwallower()
         // Everything is wired: tabs other windows show may load now (`loadBackgroundWindows`).
@@ -1678,6 +1702,7 @@ final class AppState {
         }
         noteHomeOnScreen(space)
         noteThreadTab()
+        feedThreadLeaves()
         plugins.frontDidChange()
         extensions.selectionChanged(in: space.id)
     }
@@ -2181,7 +2206,8 @@ final class AppState {
         if stateFileDirty {
             do {
                 try store.save(AppStateFile(spaceOrder: spaces.map(\.id), selectedSpaceID: selectedSpaceID,
-                                            windows: windowsForSaving(), frontWindowID: frontWindowID))
+                                            windows: windowsForSaving(), frontWindowID: frontWindowID,
+                                            lastLaunch: lastLaunch))
             } catch {
                 NSLog("Singularity: could not save state.json: \(error)")
             }
@@ -2322,6 +2348,9 @@ enum PaletteMode: Hashable {
     /// The home's own row (`HomeSearchField`): an address or search turns the home tab `tabID`
     /// itself into that page; anything that makes a new tab takes the home's place.
     case home(tabID: UUID)
+    /// The overview's P ("Attach to…"): every Space and its folders, plus "No place"; the choice
+    /// becomes the thread's place and the overview stays.
+    case threadPlace(threadID: UUID)
 }
 
 struct SpaceEditorRequest: Identifiable {

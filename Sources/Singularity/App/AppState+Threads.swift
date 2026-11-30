@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import SingularityCore
 
 /// Threads in the browser window: the overview as a window mode, the facts it shows, and what its
@@ -31,6 +31,25 @@ extension AppState {
         guard showsOverview(in: windowID) else { return }
         setShowsOverview(false, in: windowID)
         overview.left()
+    }
+
+    // MARK: - Opening there
+
+    /// The first launch of the day (no launch since 04:00 local time, Core's `LaunchRule`) opens
+    /// every window in the overview; a later launch leaves the windows as saved. Not over the
+    /// welcome flow of a brand-new install. `launchedAt` nil (tests that don't test this) applies
+    /// nothing and keeps the stored date.
+    func applyLaunchRule(lastLaunch previous: Date?, launchedAt: Date?) {
+        guard let launchedAt else {
+            lastLaunch = previous
+            return
+        }
+        if onboarding == nil, LaunchRule.isFirstLaunchOfDay(lastLaunch: previous, now: launchedAt) {
+            for index in windows.indices { windows[index].showsOverview = true }
+        }
+        lastLaunch = launchedAt
+        stateFileDirty = true
+        scheduleSave()
     }
 
     // MARK: - Places
@@ -187,6 +206,8 @@ extension AppState {
         case .noPlace:
             break
         }
+        // `lastGo` changed after the selection did: tell the leave machine which thread this is.
+        feedThreadLeaves()
         let threads = self.threads
         return Task { await threads.apply(ThreadPatch(), to: id) }
     }
@@ -225,9 +246,184 @@ extension AppState {
 
     // MARK: - P: attach to a place
 
-    /// P on a row: choose the thread's Space and folder. The picker (`PaletteMode.threadPlace`, a
-    /// palette mode like the project picker) arrives with Task 10; until then P does nothing.
+    /// P on a row (and the detail pane's "Attach to…"): the palette's picker of Spaces and their
+    /// folders (`PaletteMode.threadPlace`). Not for a file too large to read, which is never written.
     func chooseThreadPlace(_ id: ThreadSummary.ID) {
-        _ = id
+        guard threads.threads.contains(where: { $0.id == id }), !threads.tooLarge.contains(id) else { return }
+        showPalette(.threadPlace(threadID: id))
+    }
+
+    /// The picker's choice: a Space (and a folder in it), or none ("No place"). Writes both ids and
+    /// both names, or removes them (spec, "Pointers"). A move. The returned task is the write.
+    @discardableResult
+    func setThreadPlace(_ id: ThreadSummary.ID, spaceID: UUID?, folderID: UUID?) -> Task<Void, Never>? {
+        var patch = ThreadPatch()
+        if let spaceID, let space = space(spaceID) {
+            patch.set[.spaceID] = space.id.uuidString
+            patch.set[.space] = space.name
+            if let folderID, let folder = space.folder(folderID) {
+                patch.set[.folderID] = folder.id.uuidString
+                patch.set[.folder] = folder.name
+            } else {
+                patch.remove = [.folderID, .folder]
+            }
+        } else {
+            patch.remove = [.spaceID, .space, .folderID, .folder]
+        }
+        let threads = self.threads
+        let task = Task { _ = await threads.apply(patch, to: id) }
+        overview.lastAction = task
+        return task
+    }
+
+    // MARK: - Leaving a thread, and the note it leaves
+
+    /// The threads the owner is in now (spec, "Being in a thread, and leaving it"): those whose
+    /// folder holds the front window's selected tab (or the focused pane of its split), while
+    /// Singularity is the active app, the front window doesn't show the overview, and the owner
+    /// isn't idle. Empty otherwise.
+    func threadsOwnerIsIn() -> Set<UUID> {
+        guard inbox.appIsActive(), !leaveIdle, !showsOverview(in: frontWindowID) else { return [] }
+        return Set(threadsContainingSelection().map(\.id))
+    }
+
+    /// Tells the leave machine where the owner is. Called on every change of selection
+    /// (`loadSelectedTab`, which a window coming forward passes too), of the overview, after Go and
+    /// when the app becomes active. Sending the same set again changes nothing.
+    func feedThreadLeaves() {
+        // Input came back since the idle leave: the owner may be in a thread again.
+        if leaveIdle, secondsSinceInput() < LeaveMachine.idle { leaveIdle = false }
+        handleLeave(.inThreads(threadsOwnerIsIn(), goneTo: overview.lastGo))
+    }
+
+    /// Another app came to the front: the away count starts for the threads the owner was in.
+    func threadAppBecameInactive() {
+        handleLeave(.appInactive)
+    }
+
+    /// Every 30 s: the idle check, then the machine's away timers.
+    func threadLeaveTick() {
+        let quietFor = secondsSinceInput()
+        if !leaveIdle, inbox.appIsActive(), quietFor >= LeaveMachine.idle {
+            leaveIdle = true
+            handleLeave(.idle)
+        } else if leaveIdle, quietFor < LeaveMachine.idle {
+            feedThreadLeaves()
+        }
+        handleLeave(.tick)
+    }
+
+    /// The app is quitting: a leave at once, written before this returns (a task started while
+    /// the app terminates never runs). Called first in the quit notification, while the inbox and
+    /// the terminals still say what they said.
+    func threadsWillQuit() {
+        leaveTimer?.invalidate()
+        leaveTimer = nil
+        let due = leaveMachine.handle(.quit, now: threads.now())
+        writeLeaveNotes(due, synchronously: true)
+    }
+
+    /// The timer and the app's active/inactive notifications. Called once from `init`.
+    func startThreadLeaves() {
+        let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.threadLeaveTick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        leaveTimer = timer
+        NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.threadAppBecameInactive() }
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.feedThreadLeaves() }
+        }
+    }
+
+    private func handleLeave(_ event: LeaveEvent) {
+        let due = leaveMachine.handle(event, now: threads.now())
+        writeLeaveNotes(due, synchronously: false)
+    }
+
+    /// One patch per due thread: "Where I left off" from the folder's facts, the holder rule, and
+    /// `moved` (every write stamps it). A thread closed, too large to read, or without a folder
+    /// by now gets nothing.
+    func writeLeaveNotes(_ ids: [UUID], synchronously: Bool) {
+        guard !ids.isEmpty else { return }
+        let now = threads.now()
+        var patches: [(UUID, ThreadPatch)] = []
+        for id in ids {
+            guard let thread = threads.threads.first(where: { $0.id == id }),
+                  (thread.fields[.status] ?? "open").trimmingCharacters(in: .whitespaces).lowercased() != "closed",
+                  !thread.path.hasPrefix(ThreadFolder.closedFolder + "/"),
+                  !threads.tooLarge.contains(id),
+                  case .resolved(let spaceID, let folderID) = thread.pointer,
+                  let space = space(spaceID) else { continue }
+            let found = leaveFacts(for: thread, folderID: folderID, in: space, now: now)
+            var patch = ThreadPatch(leftOff: LeaveRules.text(found.facts, now: now))
+            if let holder = ThreadRules.holderAtLeave(current: thread.fields[.holder], folderHasWorking: found.working,
+                                                      folderHasWaiting: found.waiting) {
+                patch.set[.holder] = holder
+            }
+            patches.append((id, patch))
+        }
+        if synchronously {
+            for (id, patch) in patches { threads.applyNow(patch, to: id) }
+            return
+        }
+        let threads = self.threads
+        leaveWrite = Task {
+            for (id, patch) in patches { _ = await threads.apply(patch, to: id) }
+        }
+    }
+
+    /// The facts of "Where I left off" (spec): only the thread's own folder in its own Space.
+    /// Tabs: kind, title, a web page's host (never its address), a note's or artifact's file name,
+    /// which one the owner was on last. Terminals: folder, program in front (an existing session
+    /// only, never a new shell), board state and since. Entries waiting for the owner: kind and
+    /// agent name. Never page content, screen text, an agent's message or an entry's text.
+    func leaveFacts(for thread: ThreadSummary, folderID: UUID, in space: Space,
+                    now: Date) -> (facts: LeaveFacts, working: Bool, waiting: Bool) {
+        let ids = Set(ThreadRules.tabs(inFolder: folderID, of: space))
+        let selected = overview.lastTab[thread.id] ?? space.selectedTabID
+        var facts = LeaveFacts()
+        var working = false
+        var waiting = false
+        for tab in space.tabsInSidebarOrder where ids.contains(tab.id) {
+            if let directory = tab.workingDirectory {
+                let row = inbox.board.row(tab.id)
+                if row?.state == .working { working = true }
+                if row?.state == .waiting { waiting = true }
+                facts.terminals.append(LeaveFacts.Terminal(
+                    folder: HomePath.abbreviate(HomePath.expand(directory)),
+                    program: terminalHandle(tab.id)?.foregroundProgram,
+                    state: row?.state ?? .unknown, since: row?.since ?? now))
+            } else if tab.isHome || tab.isPlugin {
+                continue // nothing of the work: an empty new tab, a plugin's own page
+            } else if let path = tab.notePath {
+                facts.tabs.append(LeaveFacts.Tab(kind: "note", title: tab.displayTitle, file: NoteFiles.title(ofPath: path),
+                                                 selected: tab.id == selected))
+            } else if let path = tab.artifactPath {
+                facts.tabs.append(LeaveFacts.Tab(kind: "artifact", title: tab.displayTitle,
+                                                 file: (path as NSString).lastPathComponent, selected: tab.id == selected))
+            } else {
+                facts.tabs.append(LeaveFacts.Tab(kind: "web", title: tab.displayTitle, host: tab.url?.host(),
+                                                 selected: tab.id == selected))
+            }
+        }
+        for entry in inbox.inbox.visible {
+            guard let tabID = entry.tabID, ids.contains(tabID) else { continue }
+            let kind: String
+            switch entry.kind {
+            case .done: continue
+            case .question: kind = "question"
+            case .permission: kind = "permission"
+            case .approval: kind = "approval"
+            case .waiting: kind = "waiting"
+            }
+            waiting = true
+            facts.waiting.append(LeaveFacts.Waiting(kind: kind, agent: entry.agent))
+        }
+        return (facts, working, waiting)
     }
 }

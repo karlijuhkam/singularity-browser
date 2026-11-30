@@ -30,6 +30,10 @@ struct PaletteItem: Identifiable {
 @MainActor
 enum PaletteResults {
     static func items(for query: String, mode: PaletteMode, state: AppState) -> [PaletteItem] {
+        // The thread's place picker lists every Space: it needs no selected one.
+        if case .threadPlace(let threadID) = mode {
+            return threadPlaceItems(threadID, matching: query.trimmingCharacters(in: .whitespacesAndNewlines), state: state)
+        }
         guard let space = state.selectedSpace else { return [] }
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -127,7 +131,9 @@ enum PaletteResults {
         state.palette = nil
         // A choice goes somewhere in the window (a tab, a page, a terminal): the overview steps
         // aside, except for the overview's own commands.
-        if !PaletteItem.keepsOverview.contains(item.id) { state.leaveOverview() }
+        // The place picker's choice is the overview's own too: P comes back to the list.
+        let isPlacePicker = if case .threadPlace = mode { true } else { false }
+        if !PaletteItem.keepsOverview.contains(item.id) && !isPlacePicker { state.leaveOverview() }
         // The user chose something: the welcome flow must not stay over it. (`showPalette` closed
         // the flow already; this keeps it true for the URL actions, which `openInNewTab` no longer does.)
         state.closeWelcome()
@@ -137,6 +143,7 @@ enum PaletteResults {
         case .newTerminalIn: pickerHome
         case .newTab, .navigateCurrent: selectedHome
         case .splitWith: nil // a pane beside the home is not the home's replacement
+        case .threadPlace: nil // writes a thread file, opens no tab
         }
         state.replacingHome(homeID) {
             switch item.action {
@@ -146,7 +153,7 @@ enum PaletteResults {
                 case .navigateCurrent: state.navigateSelectedTab(to: url)
                 case .home(let id): state.homeNavigate(id, to: url)
                 case .splitWith(let edge, let beside): state.openInSplit(url, edge: edge, beside: beside)
-                case .newTerminalIn: break // this mode has no URL rows
+                case .newTerminalIn, .threadPlace: break // these modes have no URL rows
                 }
             case .selectTab(let id):
                 if case .splitWith(let edge, let beside) = mode {
@@ -179,6 +186,43 @@ enum PaletteResults {
             .compactMap { item -> (PaletteItem, Int)? in
                 guard let score = FuzzyMatcher.bestScore(query, in: [item.title, item.subtitle]), score >= threshold else { return nil }
                 return (item, score)
+            }
+            .sorted { $0.1 > $1.1 }
+            .map(\.0)
+    }
+
+    /// The place picker (the overview's P): "No place", then every Space followed by its folders
+    /// in the sidebar's tree order, indented by depth. The thread's present place says so. Typing
+    /// filters by the names (a folder also by its Space's), best match first.
+    private static func threadPlaceItems(_ threadID: UUID, matching query: String, state: AppState) -> [PaletteItem] {
+        let current = state.threads.threads.first { $0.id == threadID }?.pointer
+        var rows: [(item: PaletteItem, names: [String])] = []
+        let noPlace: Bool = if case .noPlace = current { true } else { false }
+        rows.append((PaletteItem(id: "place-none", title: "No place", subtitle: "", hint: noPlace ? "Current" : "",
+                                 icon: .symbol("tray"), action: .run { state.setThreadPlace(threadID, spaceID: nil, folderID: nil) }),
+                     ["No place"]))
+        for space in state.spaces {
+            let spaceIsCurrent: Bool = if case .spaceOnly(let id, _) = current { id == space.id } else { false }
+            rows.append((PaletteItem(id: "place-\(space.id)", title: space.name, subtitle: "Space", hint: spaceIsCurrent ? "Current" : "",
+                                     icon: .symbol("square.stack"),
+                                     action: .run { state.setThreadPlace(threadID, spaceID: space.id, folderID: nil) }),
+                         [space.name]))
+            for entry in space.foldersInTreeOrder {
+                let folder = entry.folder
+                let isCurrent: Bool = if case .resolved(let s, let f) = current { s == space.id && f == folder.id } else { false }
+                let indent = String(repeating: "    ", count: entry.depth + 1)
+                rows.append((PaletteItem(id: "place-\(space.id)-\(folder.id)", title: indent + folder.name, subtitle: space.name,
+                                         hint: isCurrent ? "Current" : "", icon: .symbol("folder"),
+                                         action: .run { state.setThreadPlace(threadID, spaceID: space.id, folderID: folder.id) }),
+                             [folder.name, space.name]))
+            }
+        }
+        guard !query.isEmpty else { return rows.map(\.item) }
+        let threshold = query.count * 200 - 100
+        return rows
+            .compactMap { row -> (PaletteItem, Int)? in
+                guard let score = FuzzyMatcher.bestScore(query, in: row.names), score >= threshold else { return nil }
+                return (row.item, score)
             }
             .sorted { $0.1 > $1.1 }
             .map(\.0)

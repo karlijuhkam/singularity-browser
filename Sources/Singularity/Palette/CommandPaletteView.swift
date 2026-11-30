@@ -91,6 +91,7 @@ struct CommandPaletteView: View {
         case .splitWith: "Choose a tab, or enter a URL, to show beside this one"
         case .newTerminalIn: "New terminal in…"
         case .home: "Search or enter an address"
+        case .threadPlace: "Attach to a Space or folder…"
         }
     }
 

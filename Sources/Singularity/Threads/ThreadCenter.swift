@@ -380,10 +380,7 @@ final class ThreadCenter {
         // Looked up now: an outside rename may have moved the file since the caller saw it.
         guard let summary = threads.first(where: { $0.id == id }) else { return .gone }
         guard !tooLarge.contains(id) else { return .refused }
-        var patch = patch
-        if stampsMoved { patch.set[.moved] = stamp(now()) }
-        if !ownsID.contains(summary.path) { patch.set[.id] = id.uuidString }
-        if summary.fields[.created] == nil { patch.set[.created] = stamp(summary.created) }
+        let patch = prepared(patch, for: summary, stampsMoved: stampsMoved)
 
         if let file = ThreadFolder.file(summary.path, root: folder) { await beforeWrite(file) }
         let writer = self.writer
@@ -391,6 +388,27 @@ final class ThreadCenter {
         let outcome = await Task.detached(priority: .userInitiated) { writer.write(patch: patch, path: path) }.value
         await rescan()
         return outcome
+    }
+
+    /// `apply` written on this thread, before returning, for the quit's leave notes: a task started
+    /// while the app terminates never runs. No `beforeWrite` (open note editors already wrote in
+    /// `applicationShouldTerminate`, before the app's quit notification) and no rescan (the app is
+    /// going away). Same rules and stamps as `apply`.
+    @discardableResult
+    func applyNow(_ patch: ThreadPatch, to id: ThreadSummary.ID) -> ThreadWriter.Outcome {
+        guard let summary = threads.first(where: { $0.id == id }) else { return .gone }
+        guard !tooLarge.contains(id) else { return .refused }
+        return writer.write(patch: prepared(patch, for: summary, stampsMoved: true), path: summary.path)
+    }
+
+    /// What every write adds: `moved` (unless not a move), the overview's id for a file without
+    /// one of its own, and `created` when missing.
+    private func prepared(_ patch: ThreadPatch, for summary: ThreadSummary, stampsMoved: Bool) -> ThreadPatch {
+        var patch = patch
+        if stampsMoved { patch.set[.moved] = stamp(now()) }
+        if !ownsID.contains(summary.path) { patch.set[.id] = summary.id.uuidString }
+        if summary.fields[.created] == nil { patch.set[.created] = stamp(summary.created) }
+        return patch
     }
 
     /// Closes a thread: `status: closed`, `closed` and `moved` now, then the file moves into

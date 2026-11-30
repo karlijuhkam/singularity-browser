@@ -30,8 +30,10 @@ final class InboxCenter {
     @ObservationIgnored weak var state: AppState?
     /// Tests replace these.
     @ObservationIgnored var now: () -> Date = { Date() }
-    @ObservationIgnored var appIsActive: () -> Bool = { NSApp.isActive }
-    @ObservationIgnored var windowIsKey: () -> Bool = { NSApp.mainWindow?.isKeyWindow ?? false }
+    /// `NSApp` is nil until `NSApplication.shared` was first asked for (a test run that shows no
+    /// window): then the app is not active. The leave machine asks on every change of selection.
+    @ObservationIgnored var appIsActive: () -> Bool = { NSApp?.isActive ?? false }
+    @ObservationIgnored var windowIsKey: () -> Bool = { NSApp?.mainWindow?.isKeyWindow ?? false }
     /// Called with every announce-worthy entry (Task 5 hooks the notifier in here).
     @ObservationIgnored var onArrival: (InboxEntry) -> Void = { _ in }
     /// Called whenever the list changed (Task 5: withdraw notifications, Dock badge).
