@@ -1,8 +1,9 @@
 
 # Overview and threads: design
 
-Date: 2026-11-30. Status: **approved by the owner 2026-11-30** (design and scope change). Not built yet; phase 1
-plan `docs/superpowers/plans/2026-11-30-threads-phase1.md`.
+Date: 2026-11-30. Status: **approved by the owner 2026-11-30** (design and scope change). Phase 1
+built 2026-11-30 (plan `docs/superpowers/plans/2026-11-30-threads-phase1.md`); the "As built" section at
+the end overrides the design. Phases 2 and 3 not built; each needs its own plan.
 Lines marked **owner** are the owner's decisions of 2026-11-30; everything else is the writer's
 proposal and open to change. Read with: the agent inbox (2026-11-11), notes (2026-11-16), Space
 home (2026-11-17) and Assistant part 3 (2026-11-14) specs, their "As built" sections first.
@@ -630,3 +631,80 @@ The open questions of the first draft, answered:
 7. **Closing:** the file moves into `Closed/`.
 8. **Phase 2 without a card:** as proposed, including `waiting on someone`; the place only as a
    suggestion the owner accepts.
+
+## As built (phase 1, 2026-11-30)
+
+Plan: `docs/superpowers/plans/2026-11-30-threads-phase1.md`. Where this differs from the design above,
+this section is right.
+
+- **Core** (`SingularityCore/Threads/`): `ThreadFile` (`ThreadKey`, `ThreadFields`, `ThreadPatch`,
+  `apply`), `ThreadFolder` (+ `ThreadIdentity`), `ThreadPointer` (`PointerResult`), `ThreadRules`
+  (`ThreadSummary`, `ThreadFacts`, `ThreadState`, `OverviewSection`, sections, rail count, holder at a
+  leave), `CaptureRules` (`CapturePlace`), `LeaveRules` (`LeaveMachine`, `LeaveFacts`, and
+  `LaunchRule`), `HotKeyPolicy`. There is no `ThreadFiles.saveDecision` and no `HotKeyChord`: the
+  writer's date-and-size check does the first's job, and `KeyChord.hotKey` / `carbonModifiers` the
+  second's.
+- **App** (`Singularity/Threads/`): `ThreadCenter`, `ThreadWriter`, `CaptureHotKey`, `CapturePanel`,
+  `OverviewModel`, `OverviewView`, `OverviewDetail`, `OverviewButton`; `App/AppState+Threads.swift`.
+  The leave machine, its timer and the idle check live in `AppState` (not `ThreadCenter`); the last
+  tab per thread lives in `OverviewModel`.
+- **Sections:** No place is decided before Mine / With agents / Waiting (listed seventh above, but
+  "the first that takes it" would leave it always empty), so a thread with no place that waits on
+  someone shows under No place. "Needs you" is ordered by last move, oldest first (the facts carry no
+  entry ages), and is drawn first, then "Not in a thread", then the rest.
+- **A file under `Closed/` counts as closed** even without `status: closed` (a file the phone moved
+  there is what the owner meant). A file over 1 MB is listed by name ("too large to read"), never
+  written; X does nothing on it.
+- **`lastLaunch`** (the launch rule's date) is an optional field of `state.json` (`AppStateFile`), not
+  of a window record. `showsOverview` is in each window's record (`BrowserWindowState`), with no live
+  field to swap. One `OverviewModel` serves every window: two windows showing the overview share the
+  selection and the filter.
+- **Unsaved notes:** before a write the app flushes the open note editors of that file
+  (`NoteRegistry.flushNotes(showing:)`) instead of waiting while one is dirty (the dirty flag lives in
+  the page). A write may land while the owner types; the editor then shows Keep Mine / Load.
+- **Snooze is not a move:** `ThreadCenter.apply(_:to:stampsMoved:)`; S passes `false`.
+- **Folder creation:** only the default folder (`<root>/threads`) is made at a capture, and only its
+  last path component; a folder the owner chose that is missing sends captures to
+  `threads-pending/`. Move (folder change) makes the new folder.
+- **The folder change** retires the old center before the question (captures go to pending, writes are
+  refused, close/reopen say the folder is being changed), counts links but doesn't move them (Settings
+  says so), retargets open note tabs to the new path, and refuses one folder being the other's
+  `Closed/` and a relative path.
+- **Settings:** the shortcut is a text field in the `press_key` spelling ("Control+Option+Space"), not
+  a recorder: while the chord is registered Carbon takes it before any window sees it. Both rows have
+  a "Use Default" button; the missing-folder banner in the overview has "Choose Folder…".
+- **Only the owner leaves the overview:** the rail, ⌘1…9, ⌘T, ⌘W, Go, palette choices, Show Tab, ⌃⇥.
+  A tab selected by an extension or a program keeps it. "Show" in "Not in a thread" takes the keyboard,
+  as the home's Show does.
+- **Capture panel:** every ⌘-key but A, C, X, V, Z and ⇧Z is swallowed (also in
+  `performKeyEquivalent`, which AppKit asks before the menu); ⌘Q while typing does nothing (Esc
+  first). Fixed size 560×112, a quarter down the screen with the pointer.
+- **Leave notes:** dwell 3 min summed over visits, 2 min away, at most one per 10 min per thread, idle
+  after 15 min (CoreGraphics' session-wide count, checked only while Singularity is active), a
+  synchronous write at quit. A terminal with no board row is written "unknown under a minute ago".
+
+### Known limits
+
+- **iCloud placeholders** (`.icloud`) are skipped, not listed as "not on this Mac yet" and not
+  downloaded; a folder move doesn't count or move them.
+- **⌃⌥Space may already be macOS's** "Select next source in Input menu" when several input sources are
+  on; then it never fires and Carbon reports nothing. A non-exclusive claim by another app isn't
+  detectable either (both get the press); only an exclusive one shows as a problem.
+- **Idle minutes count as dwell** until the idle check (15 min) fires.
+- **Derived ids change on an outside rename** of a file with no `id`: the overview loses its selection
+  for it, nothing else.
+- A write that was already under way when the folder change began may still land in the old folder
+  (never overwriting); a P or Go stamp refused during the change is silent; typing in a note between
+  its flush and the move (milliseconds) is lost.
+- The empty overview's hint and the detail pane are a first look, not the visual pass with the owner.
+- Plugins aren't told when the overview opens or closes.
+
+### Not tried by hand
+
+In the running app: the real hotkey from another app; the panel over a full-screen app and not
+bringing Singularity forward; the keyboard going back to the other app; real ⌘W and ⌘Q in the panel;
+an input method composing in it; key routing in the overview (`onKeyPress`, Esc, Space, Return) and
+⌘Z through the window's undo manager; the ⌃⌘⌫ strip on screen; the overview and the launch rule with a
+hidden sidebar (its window buttons); the real Move / Leave alert and Open panel; Show in Finder; a
+phone edit and an iCloud Drive folder while the app runs; the visual pass with the owner. Seen: the
+overview in off-screen test pictures (light; the dark one written, not looked at).
