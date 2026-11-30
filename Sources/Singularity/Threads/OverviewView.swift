@@ -72,6 +72,8 @@ struct OverviewView: View {
         .onChange(of: focus) { model.textFieldHasFocus = focus == .filter || focus == .edit }
         .onChange(of: model.filterShown) { focusSoon(model.filterShown ? .filter : .list) }
         .onChange(of: model.editing) { focusSoon(model.editing != nil ? .edit : .list) }
+        // The palette opened over the overview (⌘K, P's picker) took the keyboard: give it back.
+        .onChange(of: state.palette == nil) { if state.palette == nil, model.editing == nil { focusSoon(model.filterShown ? .filter : .list) } }
     }
 
     /// One turn of the run loop later: the view must be in the window before it can take the focus.

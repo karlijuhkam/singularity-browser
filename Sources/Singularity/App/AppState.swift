@@ -590,6 +590,9 @@ final class AppState {
             if front.window.attachedSheet == nil { privateWindows.close(front) }
         } else if welcomeCoversWindow {
             if !welcomeSheetIsOpen { closeWelcome() }
+        } else if showsOverview(in: frontWindowID) {
+            // The overview covers the tab: ⌘W goes back to it, never closes it unseen.
+            leaveOverview()
         } else if commandWClosesWindow {
             mainWindow?.performClose(nil)
         } else {
@@ -1076,7 +1079,8 @@ final class AppState {
     var frontController: WebTabController? {
         if let front = little.frontWindow { return front.controller }
         if let front = privateWindows.frontWindow { return front.controller }
-        guard !welcomeCoversWindow else { return nil }
+        // The welcome flow or the overview covers the page: page commands have nothing to act on.
+        guard !welcomeCoversWindow, !showsOverview(in: frontWindowID) else { return nil }
         return selectedTab.flatMap { web.existingController($0.id) }
     }
 

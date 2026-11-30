@@ -108,11 +108,15 @@ final class OverviewModel {
 
     // MARK: - Opening and leaving
 
+    /// The overview came on screen: no filter, no edit, and the top row selected (so the first
+    /// key acts on a row the owner can see highlighted).
     func opened() {
         filter = ""
         filterShown = false
         editing = nil
         textFieldHasFocus = false
+        let ids = orderedIDs(sections())
+        if selectedID == nil || !ids.contains(selectedID!) { selectedID = ids.first }
     }
 
     func left() {
@@ -300,7 +304,12 @@ final class OverviewModel {
         if key == .escape { escape(); return true }
         if key == .filter { filterShown = true; return true }
         let ids = orderedIDs(sections())
-        if selectedID == nil || !ids.contains(selectedID!) { selectedID = ids.first }
+        if selectedID == nil || !ids.contains(selectedID!) {
+            // No row highlighted (the list changed under it): highlight the top one, and let only
+            // moving keys go on. X, M, S or Go never act on a row the owner didn't see selected.
+            selectedID = ids.first
+            guard key == .up || key == .down || key == .detail else { return true }
+        }
         switch key {
         case .up, .down:
             guard !ids.isEmpty else { return true }

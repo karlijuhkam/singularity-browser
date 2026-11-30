@@ -198,9 +198,15 @@ extension AppState {
     @discardableResult
     func closeThreadInFront() -> Task<Void, Never>? {
         guard let thread = threadToClose() else { return nil }
-        overview.showClosedStrip(id: thread.id, title: thread.title)
         let threads = self.threads
-        let task = Task { await threads.close(thread.id) }
+        let overview = self.overview
+        let task = Task {
+            await threads.close(thread.id)
+            // The strip only for a close that happened (a refused or failed one says so in `problem`).
+            guard threads.threads.first(where: { $0.id == thread.id })?.path.hasPrefix(ThreadFolder.closedFolder + "/") == true
+            else { return }
+            overview.showClosedStrip(id: thread.id, title: thread.title)
+        }
         overview.lastAction = task // the strip's Undo waits for it
         return task
     }

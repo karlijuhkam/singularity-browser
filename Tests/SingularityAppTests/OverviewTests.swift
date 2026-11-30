@@ -379,6 +379,48 @@ extension AppTests {
         #expect(!text(file).contains("snoozed-until"))
     }
 
+    @Test func keysActOnlyOnAHighlightedRow() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let file = try writeThread(f, "top.md", title: "Top", fields: inFolder(f))
+        await f.state.threads.rescan()
+        f.state.toggleOverview()
+        // Opening highlights the top row.
+        #expect(f.model.selectedID == (try thread(f, titled: "Top").id))
+        // With nothing highlighted, X only highlights; it closes nothing.
+        f.model.selectedID = nil
+        #expect(f.model.press(.close))
+        await f.model.lastAction?.value
+        #expect(f.model.selectedID == (try thread(f, titled: "Top").id))
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        #expect(f.model.undoStack.isEmpty)
+    }
+
+    @Test func commandWAndPageCommandsDontReachTheHiddenTab() throws {
+        let f = try make()
+        defer { finish(f) }
+        let before = f.work.tabs.count
+        f.state.toggleOverview()
+        #expect(f.state.frontController == nil)
+        f.state.closeTabCommand()
+        #expect(!f.state.showsOverview(in: nil))
+        #expect(f.work.tabs.count == before)
+    }
+
+    @Test func showOverviewFocusesANewFile() async throws {
+        let f = try make()
+        defer { finish(f) }
+        try writeThread(f, "older.md", title: "Older", fields: inFolder(f))
+        await f.state.threads.rescan()
+        // Written as a capture would be, and not read yet: the selection waits for the look.
+        try writeThread(f, "just captured.md", title: "Just captured", fields: [.captured: "Just captured"])
+        f.state.showOverview(focus: "just captured.md")
+        #expect(f.state.showsOverview(in: nil))
+        try await waitUntil("the new thread to be selected") {
+            f.model.selectedID != nil && f.model.selectedID == f.state.threads.threads.first { $0.path == "just captured.md" }?.id
+        }
+    }
+
     // MARK: - The inbox in the overview
 
     @Test func inboxEntriesShowOnThreadRow() async throws {
