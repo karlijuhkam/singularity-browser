@@ -24,6 +24,30 @@ public struct KeyChord: Equatable, Sendable {
         self.command = command
     }
 
+    /// The modifiers as Carbon's `RegisterEventHotKey` wants them. The values are Carbon's
+    /// (cmdKey 1<<8, shiftKey 1<<9, optionKey 1<<11, controlKey 1<<12); Core can't import Carbon.
+    public var carbonModifiers: UInt32 {
+        var flags: UInt32 = 0
+        if command { flags |= 1 << 8 }
+        if shift { flags |= 1 << 9 }
+        if option { flags |= 1 << 11 }
+        if control { flags |= 1 << 12 }
+        return flags
+    }
+
+    /// A chord for the global capture hotkey, or nil when it can't be one: empty or unparsable
+    /// text, no modifier (a bare key would steal typing everywhere), or a character key with no
+    /// key code (`keyCode` is 0 for those, and 0 is also the real code of "a", so the tables
+    /// decide, not the value).
+    public static func hotKey(_ text: String) -> KeyChord? {
+        guard let chord = try? parse(text) else { return nil }
+        guard chord.shift || chord.control || chord.option || chord.command else { return nil }
+        if named[chord.key] != nil { return chord }
+        guard let character = chord.key.first, chord.key.count == 1,
+              characterCodes[Character(character.lowercased())] != nil else { return nil }
+        return chord
+    }
+
     public struct ParseError: Error, CustomStringConvertible, Equatable {
         public let description: String
     }

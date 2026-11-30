@@ -3,6 +3,28 @@ import Testing
 @testable import SingularityCore
 
 @Suite struct BrowserWindowTests {
+    @Test func windowWithoutOverviewKeyDecodes() throws {
+        let id = UUID()
+        let old = try JSONDecoder().decode(BrowserWindowState.self, from: Data(#"{"id":"\#(id.uuidString)"}"#.utf8))
+        #expect(old.showsOverview == false)
+        var window = BrowserWindowState(id: id)
+        window.showsOverview = true
+        let back = try JSONDecoder().decode(BrowserWindowState.self, from: JSONEncoder().encode(window))
+        #expect(back.showsOverview)
+    }
+
+    @Test func lastLaunchRoundTripsAndOldStateIsNil() throws {
+        let old = try JSONDecoder().decode(AppStateFile.self, from: Data("{}".utf8))
+        #expect(old.lastLaunch == nil)
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        var file = AppStateFile()
+        file.lastLaunch = date
+        let back = try JSONDecoder().decode(AppStateFile.self, from: JSONEncoder().encode(file))
+        #expect(back.lastLaunch == date)
+        let bad = try JSONDecoder().decode(AppStateFile.self, from: Data(#"{"lastLaunch":"junk"}"#.utf8))
+        #expect(bad.lastLaunch == nil)
+    }
+
     /// A Space with tabs A…E (all open, in that order).
     func makeSpace(_ name: String = "Work") -> (Space, [UUID]) {
         var space = Space(name: name, slug: name.lowercased(), colorHex: "#5E81F4")

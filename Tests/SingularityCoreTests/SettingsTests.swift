@@ -3,6 +3,23 @@ import Testing
 @testable import SingularityCore
 
 @Suite struct SettingsTests {
+    @Test func oldSettingsGetThreadDefaults() throws {
+        let settings = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        #expect(settings.threadsFolder == nil)
+        #expect(settings.captureHotKey == "Control+Option+Space")
+        let set = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"threadsFolder":"/x/vault","captureHotKey":"Command+k"}"#.utf8))
+        #expect(set.threadsFolder == "/x/vault")
+        #expect(set.captureHotKey == "Command+k")
+    }
+
+    @Test func hotKeyOffIsEmpty() throws {
+        var settings = AppSettings()
+        settings.captureHotKey = ""
+        let back = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
+        #expect(back.captureHotKey == "")
+        #expect(KeyChord.hotKey("") == nil)
+    }
+
     @Test func defaultsAndMissingFields() throws {
         let partial = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"terminalFontSize": 16}"#.utf8))
         #expect(partial.terminalFontSize == 16)

@@ -10,16 +10,19 @@ public struct AppStateFile: Codable, Equatable, Sendable {
     public var windows: [BrowserWindowState]
     /// The window that was in front at the last save.
     public var frontWindowID: UUID?
+    /// When the app last started; the threads overview uses it for "first launch of the day".
+    public var lastLaunch: Date?
 
     public init(spaceOrder: [UUID] = [], selectedSpaceID: UUID? = nil, windows: [BrowserWindowState] = [],
-                frontWindowID: UUID? = nil) {
+                frontWindowID: UUID? = nil, lastLaunch: Date? = nil) {
+        self.lastLaunch = lastLaunch
         self.spaceOrder = spaceOrder
         self.selectedSpaceID = selectedSpaceID
         self.windows = windows
         self.frontWindowID = frontWindowID
     }
 
-    private enum CodingKeys: String, CodingKey { case spaceOrder, selectedSpaceID, windows, frontWindowID }
+    private enum CodingKeys: String, CodingKey { case spaceOrder, selectedSpaceID, windows, frontWindowID, lastLaunch }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -29,6 +32,7 @@ public struct AppStateFile: Codable, Equatable, Sendable {
         windows = (try? container.decodeIfPresent([Lenient<BrowserWindowState>].self, forKey: .windows))?
             .compactMap(\.value) ?? []
         frontWindowID = try? container.decodeIfPresent(UUID.self, forKey: .frontWindowID)
+        lastLaunch = (try? container.decodeIfPresent(Date.self, forKey: .lastLaunch)) ?? nil
     }
 }
 

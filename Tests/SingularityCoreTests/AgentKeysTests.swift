@@ -3,6 +3,24 @@ import Testing
 @testable import SingularityCore
 
 @Suite struct AgentKeysTests {
+    @Test func carbonModifiersMatch() throws {
+        #expect(try KeyChord.parse("Command+k").carbonModifiers == 256)
+        #expect(try KeyChord.parse("Shift+k").carbonModifiers == 512)
+        #expect(try KeyChord.parse("Option+k").carbonModifiers == 2048)
+        #expect(try KeyChord.parse("Control+k").carbonModifiers == 4096)
+        #expect(try KeyChord.parse("Control+Option+Space").carbonModifiers == 4096 | 2048)
+        #expect(try KeyChord.parse("k").carbonModifiers == 0)
+    }
+
+    @Test func hotKeyChords() {
+        let space = KeyChord.hotKey("Control+Option+Space")
+        #expect(space?.keyCode == 49)
+        #expect(KeyChord.hotKey("Control+Option+a")?.keyCode == 0) // "a" really is code 0
+        #expect(KeyChord.hotKey("Control+Option+é") == nil)       // no key code: refused
+        #expect(KeyChord.hotKey("Control+Option+") == nil)
+        #expect(KeyChord.hotKey("Space") == nil)                   // no modifier: refused
+    }
+
     @Test func namedKeys() throws {
         #expect(try KeyChord.parse("Escape").keyCode == 53)
         let enter = try KeyChord.parse("Enter")

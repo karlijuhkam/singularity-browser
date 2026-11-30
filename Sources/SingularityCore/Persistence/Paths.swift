@@ -41,6 +41,13 @@ public struct Paths: Sendable {
         return Paths(root: FileManager.default.homeDirectoryForCurrentUser.appending(path: "Singularity", directoryHint: .isDirectory))
     }
 
+    /// The threads folder when settings name none.
+    public var threadsDefaultDirectory: URL { root.appending(path: "threads", directoryHint: .isDirectory) }
+    /// Where a capture waits when the threads folder can't be written (`CaptureRules`).
+    public var threadsPendingDirectory: URL {
+        root.appending(path: CaptureRules.pendingFolderName, directoryHint: .isDirectory)
+    }
+
     public var stateFile: URL { root.appending(path: "state.json") }
     /// App-wide preferences (Settings window).
     public var settingsFile: URL { root.appending(path: "settings.json") }

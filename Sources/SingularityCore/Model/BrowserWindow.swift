@@ -30,14 +30,17 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
     public var sidebarHidden: Bool
     /// nil = let macOS place the window.
     public var frame: WindowFrame?
+    /// The overview (threads across all Spaces) is shown above this window's Space rail.
+    public var showsOverview: Bool
 
     public init(id: UUID = UUID(), spaceID: UUID? = nil, selectedTabIDs: [UUID: UUID] = [:],
-                sidebarHidden: Bool = false, frame: WindowFrame? = nil) {
+                sidebarHidden: Bool = false, frame: WindowFrame? = nil, showsOverview: Bool = false) {
         self.id = id
         self.spaceID = spaceID
         self.selectedTabIDs = selectedTabIDs
         self.sidebarHidden = sidebarHidden
         self.frame = frame
+        self.showsOverview = showsOverview
     }
 
     /// The tab this window has selected in the Space it shows.
@@ -45,7 +48,7 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
         spaceID.flatMap { selectedTabIDs[$0] }
     }
 
-    private enum CodingKeys: String, CodingKey { case id, spaceID, selectedTabIDs, sidebarHidden, frame }
+    private enum CodingKeys: String, CodingKey { case id, spaceID, selectedTabIDs, sidebarHidden, frame, showsOverview }
 
     // `[UUID: UUID]` would be written as a flat array of keys and values (JSON objects need
     // string keys), so the map is written as `{"<space id>": "<tab id>"}` instead.
@@ -61,6 +64,7 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
         selectedTabIDs = map
         sidebarHidden = try container.decodeIfPresent(Bool.self, forKey: .sidebarHidden) ?? false
         frame = try? container.decodeIfPresent(WindowFrame.self, forKey: .frame)
+        showsOverview = (try? container.decodeIfPresent(Bool.self, forKey: .showsOverview)) ?? false
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -72,6 +76,7 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
         try container.encode(raw, forKey: .selectedTabIDs)
         try container.encode(sidebarHidden, forKey: .sidebarHidden)
         try container.encodeIfPresent(frame, forKey: .frame)
+        try container.encode(showsOverview, forKey: .showsOverview)
     }
 }
 

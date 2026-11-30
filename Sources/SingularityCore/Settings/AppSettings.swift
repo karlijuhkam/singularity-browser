@@ -93,6 +93,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// The panel's width in points (see `PluginPanelLayout`).
     public var pluginPanelWidth: Double = PluginPanelLayout.defaultWidth
 
+    /// Where threads live (Settings → Threads); nil = `<root>/threads` (`Paths.threadsDefaultDirectory`).
+    public var threadsFolder: String?
+    /// The global capture hotkey, as `KeyChord` text ("Control+Option+Space"); empty = off.
+    public var captureHotKey: String? = "Control+Option+Space"
+
     public init() {}
 
     public init(from decoder: Decoder) throws {
@@ -115,6 +120,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         sidebarHidden = (try? container.decodeIfPresent(Bool.self, forKey: .sidebarHidden)) ?? defaults.sidebarHidden
         pluginPanel = (try? container.decodeIfPresent(String.self, forKey: .pluginPanel)) ?? nil
         pluginPanelWidth = PluginPanelLayout.clamp((try? container.decodeIfPresent(Double.self, forKey: .pluginPanelWidth)) ?? defaults.pluginPanelWidth)
+        threadsFolder = (try? container.decodeIfPresent(String.self, forKey: .threadsFolder)) ?? nil
+        captureHotKey = (try? container.decodeIfPresent(String.self, forKey: .captureHotKey)) ?? defaults.captureHotKey
     }
 
     /// The search template in effect. A custom template that isn't an http(s) URL containing `%s`
