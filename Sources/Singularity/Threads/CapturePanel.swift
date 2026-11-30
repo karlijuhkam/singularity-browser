@@ -53,9 +53,9 @@ final class CapturePanelController {
     /// How long a pending note shows before the panel closes (tests shorten it).
     @ObservationIgnored var pendingCloseDelay: Duration = CapturePanelController.defaultPendingCloseDelay
     /// Brings Singularity forward (⌘Return). Tests replace it: a test never activates the app.
-    @ObservationIgnored var activateApp: () -> Void = { NSApp.activate() }
+    @ObservationIgnored var activateApp: () -> Void = { NSApplication.shared.activate() }
     /// Whether Singularity is the active app (read when the hotkey fires). Tests replace it.
-    @ObservationIgnored var appIsActive: () -> Bool = { NSApp.isActive }
+    @ObservationIgnored var appIsActive: () -> Bool = { NSApplication.shared.isActive }
     /// Runs after every close, when the panel is off screen (tests watch it).
     @ObservationIgnored var onClose: () -> Void = {}
 
@@ -93,7 +93,7 @@ final class CapturePanelController {
         note = nil
         error = nil
         showCount += 1
-        previousKey = wasActive ? NSApp.keyWindow : nil
+        previousKey = wasActive ? NSApplication.shared.keyWindow : nil
 
         let panel = self.panel ?? makePanel()
         self.panel = panel
