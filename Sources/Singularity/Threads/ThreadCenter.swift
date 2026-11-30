@@ -65,6 +65,10 @@ final class ThreadCenter {
     @ObservationIgnored var now: () -> Date = Date.init
     /// How often a missing folder is looked for.
     @ObservationIgnored var missingFolderPoll: Duration = .seconds(5)
+    /// The owner is changing the threads folder away from this one (`AppState.changeThreadsFolder`):
+    /// nothing more is written here. Captures go to the pending folder (the next center moves them
+    /// in), every other write is refused (overview keys, leave notes), and close / reopen say why.
+    @ObservationIgnored var isRetired = false
 
     /// What was read of each file, by path, so a look re-reads only what changed.
     @ObservationIgnored private var records: [String: FileRecord] = [:]
@@ -308,6 +312,9 @@ final class ThreadCenter {
               let text = CaptureRules.contents(line: line, place: place, id: UUID(), now: now()) else { return .nothing }
         let data = Data(text.utf8)
 
+        // The folder is being changed: the line waits in the pending folder for the next center.
+        if isRetired { return capturePending(data, clean: clean) }
+
         // The default folder is made by the first capture (only its last part: a missing parent
         // means something else is wrong, and the line goes to the pending folder).
         if createsFolderOnCapture, !FileManager.default.fileExists(atPath: folder.path) {
@@ -332,6 +339,11 @@ final class ThreadCenter {
             }
         }
 
+        return capturePending(data, clean: clean)
+    }
+
+    /// The captured file into `<root>/threads-pending/` (moved in when a threads folder takes it).
+    private func capturePending(_ data: Data, clean: String) -> CaptureOutcome {
         try? FileManager.default.createDirectory(at: pendingFolder, withIntermediateDirectories: true)
         let name = ThreadFolder.captureFileName(line: clean, taken: ThreadWriter.names(in: pendingFolder))
         return Self.writeNew(data, into: pendingFolder, name: name) == nil ? .failed : .pending
@@ -377,6 +389,7 @@ final class ThreadCenter {
     /// one the overview knows it by, and `created` if it has none.
     @discardableResult
     func apply(_ patch: ThreadPatch, to id: ThreadSummary.ID, stampsMoved: Bool = true) async -> ThreadWriter.Outcome {
+        guard !isRetired else { return .refused }
         // Looked up now: an outside rename may have moved the file since the caller saw it.
         guard let summary = threads.first(where: { $0.id == id }) else { return .gone }
         guard !tooLarge.contains(id) else { return .refused }
@@ -396,6 +409,7 @@ final class ThreadCenter {
     /// going away). Same rules and stamps as `apply`.
     @discardableResult
     func applyNow(_ patch: ThreadPatch, to id: ThreadSummary.ID) -> ThreadWriter.Outcome {
+        guard !isRetired else { return .refused }
         guard let summary = threads.first(where: { $0.id == id }) else { return .gone }
         guard !tooLarge.contains(id) else { return .refused }
         return writer.write(patch: prepared(patch, for: summary, stampsMoved: true), path: summary.path)
@@ -414,6 +428,10 @@ final class ThreadCenter {
     /// Closes a thread: `status: closed`, `closed` and `moved` now, then the file moves into
     /// `Closed/` (made if missing; never over a file there: " 2").
     func close(_ id: ThreadSummary.ID) async {
+        guard !isRetired else {
+            problem = Self.changingFolder
+            return
+        }
         guard let summary = threads.first(where: { $0.id == id }) else {
             problem = "Couldn't close: the file is gone."
             return
@@ -450,6 +468,10 @@ final class ThreadCenter {
     /// Reopens a thread: `status: open`, `closed` removed, `moved` now, and back to the top level
     /// if it was in `Closed/` (never over a file there: " 2").
     func reopen(_ id: ThreadSummary.ID) async {
+        guard !isRetired else {
+            problem = Self.changingFolder
+            return
+        }
         guard threads.contains(where: { $0.id == id }) else {
             problem = "Couldn't reopen: the file is gone."
             return
@@ -471,6 +493,8 @@ final class ThreadCenter {
         }
         await rescan()
     }
+
+    static let changingFolder = "The threads folder is being changed; try again in a moment."
 
     /// ISO 8601 with the zone's offset, as every app write stamps it.
     private func stamp(_ date: Date) -> String {

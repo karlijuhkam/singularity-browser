@@ -459,7 +459,10 @@ extension AppState {
     /// (refused, the same folder, or a change already under way).
     @discardableResult
     func changeThreadsFolder(to text: String) -> Task<Void, Never>? {
-        guard threadsFolderChange == nil else { return nil }
+        guard threadsFolderChange == nil else {
+            threadsFolderProblem = Self.changeUnderWay
+            return nil
+        }
         let setting: String?
         switch Self.threadsFolderSetting(text) {
         case .failure(let refusal):
@@ -478,17 +481,22 @@ extension AppState {
             updateSettings { $0.threadsFolder = setting }
             return nil
         }
-        if Self.sameFolder(oldFolder.appending(path: ThreadFolder.closedFolder, directoryHint: .isDirectory), newFolder) {
-            threadsFolderProblem = "The threads folder can't be its own Closed folder."
+        // One folder can't be the other's Closed/: its threads would be closed (or opened) by the move.
+        if Self.sameFolder(oldFolder.appending(path: ThreadFolder.closedFolder, directoryHint: .isDirectory), newFolder)
+            || Self.sameFolder(newFolder.appending(path: ThreadFolder.closedFolder, directoryHint: .isDirectory), oldFolder) {
+            threadsFolderProblem = "The threads folder can't be inside the other's Closed folder."
             return nil
         }
 
+        // From here nothing is written into the old folder: a capture (even one made while the
+        // question is up) waits in the pending folder and the new center moves it in; overview keys
+        // and leave notes are refused. The old folder is no longer watched.
+        let old = threads
+        old.isRetired = true
+        old.stop()
+
         let files = Self.threadFiles(in: oldFolder)
         let answer = files.isEmpty ? ThreadsFolderMoveAnswer.leave : askThreadsFolderMove(files.count, newFolder)
-
-        // The old folder is no longer watched from here on.
-        let old = threads
-        old.stop()
         updateSettings { $0.threadsFolder = setting }
 
         let task = Task { @MainActor [weak self] in
@@ -497,14 +505,11 @@ extension AppState {
                 // A note tab with unsaved typing in one of these files writes it first.
                 let oldRoot = oldFolder.resolvingSymlinksInPath()
                 for path in files { await self.notes.flushNotes(showing: oldRoot.appending(path: path)) }
-                let failed = await Task.detached(priority: .userInitiated) {
+                let result = await Task.detached(priority: .userInitiated) {
                     Self.moveThreads(files, from: oldFolder, to: newFolder)
                 }.value
-                if failed > 0 {
-                    self.threadsFolderProblem = failed == 1
-                        ? "1 thread couldn't be moved; it is still in \(oldFolder.path)."
-                        : "\(failed) threads couldn't be moved; they are still in \(oldFolder.path)."
-                }
+                self.notesFollowMovedThreads(result.moved)
+                self.threadsFolderProblem = result.problemText(oldFolder: oldFolder)
             }
             let center = ThreadCenter(folder: newFolder, pendingFolder: self.paths.threadsPendingDirectory,
                                       createsFolderOnCapture: setting == nil)
@@ -514,17 +519,51 @@ extension AppState {
             self.replaceThreadCenter(with: center)
             center.start()
             await center.rescan()
+            if self.threadsFolderProblem == Self.changeUnderWay { self.threadsFolderProblem = nil }
             self.threadsFolderChange = nil
         }
         threadsFolderChange = task
         return task
     }
 
+    static let changeUnderWay = "A folder change is under way."
+
+    /// Note tabs that showed a moved thread file now show it at its new place. Their editors are
+    /// dropped without a last save (they saved before the move; a save now would make the file
+    /// again at the old place); a tab gets a new editor for the new path when it is shown.
+    func notesFollowMovedThreads(_ moved: [(from: URL, to: URL)]) {
+        guard !moved.isEmpty else { return }
+        let byOldPath = Dictionary(moved.map { ($0.from.standardizedFileURL.path, $0.to) }, uniquingKeysWith: { a, _ in a })
+        var dropped: [UUID] = []
+        for space in spaces {
+            let notesRoot = paths.notesDirectory(space.slug)
+            for tab in space.tabs {
+                guard let tabPath = tab.notePath else { continue }
+                let location = NoteFiles.location(tabPath: tabPath, notesRoot: notesRoot)
+                let file = location.root.appending(path: location.path).resolvingSymlinksInPath().standardizedFileURL
+                guard let newFile = byOldPath[file.path],
+                      let newTabPath = NoteFiles.tabPath(forFile: newFile, notesRoot: notesRoot) else { continue }
+                dropped.append(tab.id)
+                mutateSpace(space.id) {
+                    $0.updateTab(tab.id) {
+                        $0.kind = .note(path: newTabPath)
+                        $0.title = NoteFiles.title(ofPath: newTabPath)
+                    }
+                }
+            }
+        }
+        notes.dropHostsWithoutSaving(for: dropped)
+    }
+
     /// Choose… in Settings and Choose Folder… on the overview's "isn't there" banner. Synchronous
     /// for the same reason as `changeThreadsFolder` (the panel is modal).
     @discardableResult
     func chooseThreadsFolder() -> Task<Void, Never>? {
-        guard threadsFolderChange == nil, let folder = chooseFolderPanel(threads.folder) else { return nil }
+        guard threadsFolderChange == nil else {
+            threadsFolderProblem = Self.changeUnderWay
+            return nil
+        }
+        guard let folder = chooseFolderPanel(threads.folder) else { return nil }
         return changeThreadsFolder(to: folder.path)
     }
 
@@ -535,7 +574,8 @@ extension AppState {
     }
 
     /// The thread files of a folder as paths relative to it: `*.md` at the top level and in
-    /// `Closed/`, by `ThreadFolder`'s rules (the same files the center lists).
+    /// `Closed/`, by `ThreadFolder`'s rules (the same files the center lists, links that stay
+    /// inside the folder included: they are counted, and reported when they can't be moved).
     nonisolated static func threadFiles(in folder: URL) -> [String] {
         let manager = FileManager.default
         let top = (try? manager.contentsOfDirectory(atPath: folder.path)) ?? []
@@ -545,25 +585,51 @@ extension AppState {
         return paths.sorted().filter { path in
             guard let file = ThreadFolder.file(path, root: folder),
                   let type = try? manager.attributesOfItem(atPath: file.path)[.type] as? FileAttributeType else { return false }
-            return type == .typeRegular
+            return type == .typeRegular || type == .typeSymbolicLink
+        }
+    }
+
+    /// What a move of the thread files did: each file moved (old and new address), and how many
+    /// stayed behind (links, which may point into the old folder, apart).
+    struct ThreadsMoveResult: Sendable {
+        var moved: [(from: URL, to: URL)] = []
+        var failed = 0
+        var links = 0
+
+        /// The line for Settings, nil when everything moved.
+        func problemText(oldFolder: URL) -> String? {
+            var parts: [String] = []
+            if links > 0 {
+                parts.append(links == 1
+                    ? "1 thread is a link to a file and wasn't moved"
+                    : "\(links) threads are links to files and weren't moved")
+            }
+            if failed > 0 {
+                parts.append(failed == 1 ? "1 thread couldn't be moved" : "\(failed) threads couldn't be moved")
+            }
+            guard !parts.isEmpty else { return nil }
+            return parts.joined(separator: "; ") + ". They are still in \(oldFolder.path)."
         }
     }
 
     /// Moves each file to the same place under `to` (`Closed/` into the new `Closed/`, made when
     /// needed; the new folder itself is made only when it is missing and its parent is there),
     /// coordinated, never over a file of the same name (" 2"). A link is not moved (it may point
-    /// into the old folder). Returns how many stayed behind.
-    nonisolated static func moveThreads(_ files: [String], from: URL, to: URL) -> Int {
+    /// into the old folder): it is counted in `links`.
+    nonisolated static func moveThreads(_ files: [String], from: URL, to: URL) -> ThreadsMoveResult {
         let manager = FileManager.default
         let oldRoot = from.resolvingSymlinksInPath()
         if !manager.fileExists(atPath: to.path) {
             try? manager.createDirectory(at: to, withIntermediateDirectories: false)
         }
         let newRoot = to.resolvingSymlinksInPath()
-        var failed = 0
+        var result = ThreadsMoveResult()
         for path in files {
             let source = oldRoot.appending(path: path)
-            let isLink = (try? manager.destinationOfSymbolicLink(atPath: source.path)) != nil
+            if (try? manager.destinationOfSymbolicLink(atPath: source.path)) != nil {
+                result.links += 1
+                continue
+            }
             let inClosed = path.hasPrefix(ThreadFolder.closedFolder + "/")
             let target = inClosed
                 ? newRoot.appending(path: ThreadFolder.closedFolder, directoryHint: .isDirectory)
@@ -571,11 +637,13 @@ extension AppState {
             if inClosed, !manager.fileExists(atPath: target.path) {
                 try? manager.createDirectory(at: target, withIntermediateDirectories: false)
             }
-            if isLink || ThreadWriter.coordinatedMove(source, into: target, name: source.lastPathComponent) == nil {
-                failed += 1
+            if let name = ThreadWriter.coordinatedMove(source, into: target, name: source.lastPathComponent) {
+                result.moved.append((from: source, to: target.appending(path: name)))
+            } else {
+                result.failed += 1
             }
         }
-        return failed
+        return result
     }
 
     /// Two folder addresses name the same folder (links resolved, "/private" and the like ignored).

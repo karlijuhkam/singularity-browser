@@ -53,8 +53,9 @@ extension AppTests {
         }
 
         let change = f.state.changeThreadsFolder(to: f.newFolder.path)
-        // A second change while the first is under way does nothing and asks nothing.
+        // A second change while the first is under way does nothing, asks nothing and says so.
         #expect(f.state.changeThreadsFolder(to: f.root.appending(path: "other").path) == nil)
+        #expect(f.state.threadsFolderProblem == AppState.changeUnderWay)
         await change?.value
 
         #expect(asked.count == 1)
@@ -169,6 +170,95 @@ extension AppTests {
         f.state.chooseFolderPanel = { _ in nil }
         await f.state.chooseThreadsFolder()?.value
         #expect(f.state.settings.threadsFolder == f.newFolder.path)
+    }
+
+    @Test func captureDuringChangeIsNotLost() async throws {
+        let f = try make()
+        defer { f.cleanUp() }
+        try write("# One\n", "One.md", in: f.oldFolder)
+        await f.state.threads.rescan()
+        let oneID = try #require(f.state.threads.threads.first?.id)
+        var duringQuestion: CaptureOutcome?
+        f.state.askThreadsFolderMove = { _, _ in
+            // The hotkey works while the question is up.
+            duringQuestion = f.state.threads.capture(line: "While asking", place: nil)
+            return .move
+        }
+
+        let change = try #require(f.state.changeThreadsFolder(to: f.newFolder.path))
+        #expect(duringQuestion == .pending)
+        // Between the answer and the end of the move: still the old center, which writes nothing there.
+        let old = f.state.threads
+        #expect(old.capture(line: "While moving", place: nil) == .pending)
+        #expect(await old.apply(ThreadPatch(set: [.holder: "someone"]), to: oneID) == .refused)
+        await old.close(oneID)
+        #expect(old.problem == ThreadCenter.changingFolder)
+        await change.value
+
+        #expect(read("While asking.md", in: f.oldFolder) == nil)
+        #expect(read("While moving.md", in: f.oldFolder) == nil)
+        #expect(read("While asking.md", in: f.newFolder) != nil)
+        #expect(read("While moving.md", in: f.newFolder) != nil)
+        #expect(read("One.md", in: f.newFolder) == "# One\n")
+        #expect(Set(f.state.threads.threads.map(\.path)) == ["One.md", "While asking.md", "While moving.md"])
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: f.state.paths.threadsPendingDirectory.path)) ?? [] == [])
+    }
+
+    @Test func linksAreCountedAndReported() async throws {
+        let f = try make()
+        defer { f.cleanUp() }
+        try write("# Real\n", "Real.md", in: f.oldFolder)
+        try FileManager.default.createSymbolicLink(atPath: f.oldFolder.appending(path: "Link.md").path,
+                                                   withDestinationPath: "Real.md")
+        var count = 0
+        f.state.askThreadsFolderMove = { n, _ in
+            count = n
+            return .move
+        }
+        await f.state.changeThreadsFolder(to: f.newFolder.path)?.value
+        #expect(count == 2)
+        #expect(read("Real.md", in: f.newFolder) == "# Real\n")
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: f.oldFolder.appending(path: "Link.md").path)) == "Real.md")
+        let problem = try #require(f.state.threadsFolderProblem)
+        #expect(problem.contains("1 thread is a link to a file and wasn't moved"))
+        #expect(problem.contains(f.oldFolder.path))
+    }
+
+    @Test func noteTabFollowsMovedFile() async throws {
+        let f = try make()
+        defer { f.cleanUp() }
+        try write("# One\n", "One.md", in: f.oldFolder)
+        f.state.openMarkdownFile(f.oldFolder.appending(path: "One.md"))
+        let space = try #require(f.state.selectedSpace)
+        let tab = try #require(space.tabs.first { $0.isNote })
+        f.state.askThreadsFolderMove = { _, _ in .move }
+
+        await f.state.changeThreadsFolder(to: f.newFolder.path)?.value
+
+        let path = try #require(f.state.space(space.id)?.tab(tab.id)?.notePath)
+        #expect(ThreadsFolderPath.same(URL(filePath: path).deletingLastPathComponent(), f.newFolder))
+        #expect(URL(filePath: path).lastPathComponent == "One.md")
+        #expect(f.state.notes.existingHost(tab.id) == nil)
+        #expect(read("One.md", in: f.oldFolder) == nil)
+    }
+
+    @Test func nestedClosedFolderIsRefused() async throws {
+        let f = try make()
+        defer { f.cleanUp() }
+        let outer = f.root.appending(path: "outer", directoryHint: .isDirectory)
+        let inner = outer.appending(path: "Closed", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        await f.state.changeThreadsFolder(to: inner.path)?.value
+        #expect(f.state.settings.threadsFolder == inner.path)
+        // The new folder's Closed/ would be the old folder.
+        #expect(f.state.changeThreadsFolder(to: outer.path) == nil)
+        #expect(f.state.settings.threadsFolder == inner.path)
+        #expect(f.state.threadsFolderProblem == "The threads folder can't be inside the other's Closed folder.")
+        // And the other way round.
+        await f.state.changeThreadsFolder(to: "")?.value
+        let defaultClosed = f.oldFolder.appending(path: "Closed", directoryHint: .isDirectory)
+        #expect(f.state.changeThreadsFolder(to: defaultClosed.path) == nil)
+        #expect(f.state.settings.threadsFolder == nil)
     }
 
     @Test func hotKeyChangeReregisters() throws {

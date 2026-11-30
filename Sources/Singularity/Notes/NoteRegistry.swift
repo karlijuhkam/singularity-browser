@@ -59,6 +59,16 @@ final class NoteRegistry {
         dropUnusedWatchers()
     }
 
+    /// Lets go of the tabs' editors *without* a last save: their file was moved away (the threads
+    /// folder changed, after `flushNotes`), and a save now would make it again at the old place.
+    /// A tab shown again gets a new editor for the path it says.
+    func dropHostsWithoutSaving(for tabIDs: [UUID]) {
+        for id in tabIDs {
+            hosts.removeValue(forKey: id)?.tearDown()
+        }
+        dropUnusedWatchers()
+    }
+
     /// Every open editor writes what it hasn't saved yet (before the app quits).
     func flushAll() async {
         // All at once, then wait for each (an editor gives up after 2 s).
