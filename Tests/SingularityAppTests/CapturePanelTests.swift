@@ -133,6 +133,72 @@ extension AppTests {
         clock += 10 * 60 + 1
         f.panel.show(wasActive: false)
         #expect(f.panel.text == "")
+
+        // Only spaces: nothing worth keeping, no draft.
+        f.panel.setText("   ")
+        f.panel.cancel()
+        clock += 60
+        f.panel.show(wasActive: false)
+        #expect(f.panel.text == "")
+    }
+
+    @Test func commandKeysStayInThePanel() throws {
+        let f = make()
+        defer { f.cleanUp() }
+        f.state.openHome()
+        let space = try #require(f.state.selectedSpace)
+        let tabs = space.tabs.map(\.id)
+        #expect(!tabs.isEmpty)
+        f.panel.show(wasActive: true)
+        f.panel.setText("Still typing")
+        let window = try #require(f.panel.window)
+        #expect(!window.canBecomeKey)
+        #expect(!window.isKeyWindow)
+
+        func key(_ characters: String, code: UInt16, _ flags: NSEvent.ModifierFlags) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                             windowNumber: window.windowNumber, context: nil, characters: characters,
+                             charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+        }
+        // ⌘W, ⌘Q, ⌘T, ⌘K offered as key equivalents: the panel takes them, nothing else moves.
+        for (character, code) in [("w", UInt16(13)), ("q", 12), ("t", 17), ("k", 40)] {
+            #expect(window.performKeyEquivalent(with: key(character, code: code, .command)))
+        }
+        #expect(f.state.selectedSpace?.tabs.map(\.id) == tabs)
+        #expect(f.state.palette == nil)
+        #expect(f.panel.isShown)
+        #expect(f.panel.text == "Still typing")
+        // Editing chords map to the field's actions; other keys are no editing chord.
+        #expect(CaptureWindow.editingAction(key("v", code: 9, .command)) == "paste:")
+        #expect(CaptureWindow.editingAction(key("z", code: 6, [.command, .shift])) == "redo:")
+        #expect(CaptureWindow.editingAction(key("w", code: 13, .command)) == nil)
+        // A plain key is not a key equivalent of the panel's.
+        #expect(!window.performKeyEquivalent(with: key("w", code: 13, [])))
+        // ⌘Return as a key equivalent saves (and would open the overview).
+        var opened = false
+        f.panel.activateApp = { opened = true }
+        #expect(window.performKeyEquivalent(with: key("\r", code: 36, .command)))
+        #expect(!f.panel.isShown)
+        #expect(opened)
+        #expect(read("Still typing.md", in: f.threads) != nil)
+    }
+
+    @Test func pendingCloseFreezesTheLine() async throws {
+        let f = make()
+        defer { f.cleanUp() }
+        f.panel.pendingCloseDelay = .milliseconds(200)
+        try FileManager.default.createDirectory(at: f.root, withIntermediateDirectories: true)
+        try Data().write(to: f.root.appending(path: "threads"))
+        f.panel.show(wasActive: true)
+        f.panel.setText("Frozen")
+        f.panel.save()
+        #expect(f.panel.note != nil)
+        let line = f.panel.placeLine
+        f.panel.togglePlace()
+        f.panel.setText("Changed")
+        #expect(f.panel.placeLine == line)
+        #expect(f.panel.text == "Frozen")
+        try await waitUntil("the panel closes") { !f.panel.isShown }
     }
 
     @Test func newlinesBecomeSpaces() throws {

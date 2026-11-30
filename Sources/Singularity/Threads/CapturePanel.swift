@@ -60,6 +60,8 @@ final class CapturePanelController {
     @ObservationIgnored var onClose: () -> Void = {}
 
     @ObservationIgnored private var panel: CaptureWindow?
+    /// The panel's window (tests deliver key events to it).
+    var window: CaptureWindow? { panel }
     @ObservationIgnored private var draft: (text: String, at: Date)?
     @ObservationIgnored private var pendingClose: Task<Void, Never>?
     /// The window that had the keyboard when the panel opened over Singularity itself.
@@ -96,6 +98,8 @@ final class CapturePanelController {
         let panel = self.panel ?? makePanel()
         self.panel = panel
         // A fresh SwiftUI view each time: its field takes the focus when it appears.
+        // Decided at every show, so a test flag set after the first show still holds.
+        panel.allowsKey = !staysOffScreen
         panel.contentView = Self.contentView(for: self)
         panel.setFrame(frame(), display: false)
         isShown = true
@@ -111,6 +115,8 @@ final class CapturePanelController {
 
     /// The field's text changed (typing or pasting): newlines become spaces, cut at the limit.
     func setText(_ newText: String) {
+        // Saved and waiting to close (pending note): the line is no longer the owner's to change.
+        guard pendingClose == nil else { return }
         let line = Self.oneLine(newText)
         if line != text { text = line }
         error = nil
@@ -118,7 +124,7 @@ final class CapturePanelController {
 
     /// Tab: between the place and no place. With no place to offer, nothing changes.
     func togglePlace() {
-        guard isShown, place != nil else { return }
+        guard isShown, place != nil, pendingClose == nil else { return }
         usesPlace.toggle()
     }
 
@@ -223,7 +229,6 @@ final class CapturePanelController {
     private func makePanel() -> CaptureWindow {
         let panel = CaptureWindow(contentRect: NSRect(x: 0, y: 0, width: Self.width, height: Self.height),
                                   styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true)
-        panel.allowsKey = !staysOffScreen
         // Singularity is usually *not* the active app here: the panel must not hide with it.
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
@@ -271,8 +276,9 @@ final class CapturePanelController {
 }
 
 /// The panel window. Borderless windows can't become key by default; this one can (except in
-/// tests). Every key goes through `sendEvent` first, so Return, Esc and Tab are the panel's own and
-/// ⌘-keys never reach Singularity's menu (⌘W would close a tab in the browser window behind).
+/// tests). Return, Esc and Tab are caught in `sendEvent`, before the field; ⌘-keys are caught in
+/// `performKeyEquivalent` (and again in `sendEvent`), so they never reach Singularity's menu
+/// (⌘W would close a tab in the browser window behind).
 final class CaptureWindow: NSPanel {
     var allowsKey = true
     /// (event, the field is composing text with an input method) → handled.
@@ -283,26 +289,51 @@ final class CaptureWindow: NSPanel {
 
     override func sendEvent(_ event: NSEvent) {
         guard event.type == .keyDown else { return super.sendEvent(event) }
-        let editor = firstResponder as? NSTextView
-        let composing = editor?.hasMarkedText() ?? false
+        let composing = isComposing
         if onKey(event, composing) { return }
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if flags.contains(.command), !composing {
-            // Only the editing chords, sent straight to the field; every other ⌘-key is dropped.
-            let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
-            let shift = flags.contains(.shift)
-            let action: String? = switch key {
-            case "a": "selectAll:"
-            case "c": "copy:"
-            case "x": "cut:"
-            case "v": "paste:"
-            case "z": shift ? "redo:" : "undo:"
-            default: nil
-            }
-            if let action, let editor { _ = editor.tryToPerform(Selector(action), with: nil) }
-            return
-        }
+        if !composing, handleCommandKey(event) { return }
         super.sendEvent(event)
+    }
+
+    /// AppKit offers ⌘-keys here (and then to the main menu) *before* `sendEvent`'s key-down
+    /// reaches the field. The panel never becomes main, so the browser window stays main and the
+    /// menu's ⌘W, ⌘Q, ⌘T, ⌘K would act on it while the owner types here: every ⌘-key stops here.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return super.performKeyEquivalent(with: event) }
+        // ⌘Return saves and opens the overview, as in `sendEvent`. (Plain keys are left to `sendEvent`.)
+        let command = event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command)
+        if command, onKey(event, isComposing) { return true }
+        if handleCommandKey(event) { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    /// The field editor is composing text with an input method (Japanese, Chinese…).
+    private var isComposing: Bool { (firstResponder as? NSTextView)?.hasMarkedText() ?? false }
+
+    /// A ⌘-key: the editing chords go straight to the field, every other one is dropped. Returns
+    /// false only for keys without ⌘.
+    func handleCommandKey(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard flags.contains(.command) else { return false }
+        if let action = Self.editingAction(event), let editor = firstResponder as? NSTextView {
+            _ = editor.tryToPerform(Selector(action), with: nil)
+        }
+        return true
+    }
+
+    /// The field's own action for an editing chord (⌘A, ⌘C, ⌘X, ⌘V, ⌘Z, ⇧⌘Z); nil for any other key.
+    static func editingAction(_ event: NSEvent) -> String? {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard flags.contains(.command), !flags.contains(.control), !flags.contains(.option) else { return nil }
+        let shift = flags.contains(.shift)
+        switch event.charactersIgnoringModifiers?.lowercased() ?? "" {
+        case "a" where !shift: return "selectAll:"
+        case "c" where !shift: return "copy:"
+        case "x" where !shift: return "cut:"
+        case "v" where !shift: return "paste:"
+        case "z": return shift ? "redo:" : "undo:"
+        default: return nil
+        }
     }
 
     override func cancelOperation(_ sender: Any?) {
