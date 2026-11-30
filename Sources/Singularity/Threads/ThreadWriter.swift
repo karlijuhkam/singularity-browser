@@ -121,8 +121,12 @@ final class ThreadWriter: @unchecked Sendable {
     /// it as a thread) with `mode`. nil when the folder can't be written.
     static func writeTemp(_ data: Data, in folder: URL, mode: Int = 0o644) -> URL? {
         let temp = folder.appending(path: ".sg-\(UUID().uuidString).tmp")
-        guard FileManager.default.createFile(atPath: temp.path, contents: data,
-                                             attributes: [.posixPermissions: NSNumber(value: mode)]) else { return nil }
+        guard FileManager.default.createFile(atPath: temp.path, contents: data) else { return nil }
+        // Set after creating: a mode given at creation is cut by the process's umask.
+        guard chmod(temp.path, mode_t(mode & 0o7777)) == 0 else {
+            try? FileManager.default.removeItem(at: temp)
+            return nil
+        }
         return temp
     }
 
@@ -163,6 +167,14 @@ final class ThreadWriter: @unchecked Sendable {
                 continue
             case EXDEV:
                 return copyAcrossVolumes(source, into: folder, name: candidate)
+            case ENOTSUP, EINVAL:
+                // A volume without exclusive rename (exFAT, some network shares): check, then rename.
+                // A file made in the instant between the two would be replaced; accepted there.
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    taken.insert(candidate)
+                    continue
+                }
+                return Darwin.rename(source.path, destination.path) == 0 ? candidate : nil
             default:
                 return nil
             }

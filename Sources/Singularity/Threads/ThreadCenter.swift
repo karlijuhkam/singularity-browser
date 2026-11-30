@@ -228,14 +228,28 @@ final class ThreadCenter {
             return (path: summary.path, id: fileID, created: summary.created)
         })
         var owners = Set<String>()
+        var used = Set<UUID>()
         for index in summaries.indices {
-            let path = summaries[index].path
-            if case .some(.some(let id)) = kept[path] {
+            if case .some(.some(let id)) = kept[summaries[index].path] {
                 summaries[index].id = id
-                owners.insert(path)
-            } else {
-                summaries[index].id = ThreadSummary.derivedID(path: path)
+                owners.insert(summaries[index].path)
+                used.insert(id)
             }
+        }
+        // A derived id must not be one another file already carries: the app writes derived ids
+        // into files, so after an outside rename a new file of the old name would derive the same
+        // id ("Untitled.md"), and a write meant for one would land on the other. Salted until free.
+        for index in summaries.indices where !owners.contains(summaries[index].path) {
+            let path = summaries[index].path
+            var id = ThreadSummary.derivedID(path: path)
+            var salt = 1
+            while used.contains(id) {
+                id = ThreadSummary.derivedID(path: path + "\u{0}\(salt)")
+                salt += 1
+            }
+            if large.remove(summaries[index].id) != nil { large.insert(id) }
+            summaries[index].id = id
+            used.insert(id)
         }
         ownsID = owners
         if summaries != threads { threads = summaries }
@@ -401,7 +415,10 @@ final class ThreadCenter {
         }
         // The folder entry itself is moved (a link stays a link).
         let entry = root.appending(path: now.path)
-        if ThreadWriter.coordinatedMove(entry, into: closedFolder, name: entry.lastPathComponent) == nil {
+        let moved = await Task.detached(priority: .userInitiated) {
+            ThreadWriter.coordinatedMove(entry, into: closedFolder, name: entry.lastPathComponent)
+        }.value
+        if moved == nil {
             problem = "Couldn't move the thread into Closed."
         }
         await rescan()
@@ -423,7 +440,10 @@ final class ThreadCenter {
               ThreadFolder.file(now.path, root: folder) != nil else { return }
         let root = folder.resolvingSymlinksInPath()
         let entry = root.appending(path: now.path)
-        if ThreadWriter.coordinatedMove(entry, into: root, name: entry.lastPathComponent) == nil {
+        let moved = await Task.detached(priority: .userInitiated) {
+            ThreadWriter.coordinatedMove(entry, into: root, name: entry.lastPathComponent)
+        }.value
+        if moved == nil {
             problem = "Couldn't move the thread out of Closed."
         }
         await rescan()

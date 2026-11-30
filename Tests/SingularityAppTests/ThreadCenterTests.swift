@@ -151,6 +151,10 @@ extension AppTests {
         // Between the writer's read and its rename, another program appends a line (the size
         // changes). The first attempt must be thrown away and the patch applied to the new text.
         let file = f.folder.appending(path: "Race.md")
+        // The file's mode is kept through the temp file and rename.
+        try FileManager.default.setAttributes([.posixPermissions: 0o666], ofItemAtPath: file.path)
+        var flushed: [URL] = []
+        f.center.beforeWrite = { flushed.append($0) }
         let calls = Counter()
         f.center.writer.beforeRename = { _ in
             if calls.next() == 1 {
@@ -168,6 +172,10 @@ extension AppTests {
         #expect(text.contains("The owner's text.\n"))
         #expect(text.contains("next: Call Anna"))
         #expect(text.contains("moved: \"\(Self.stamp)\"") || text.contains("moved: \(Self.stamp)"))
+        let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber
+        #expect(mode?.intValue == 0o666)
+        // Open note editors of the file were asked to save first, with the file itself.
+        #expect(flushed.map { $0.resolvingSymlinksInPath().path } == [file.resolvingSymlinksInPath().path])
 
         // A patch that can't be applied (the frontmatter is never closed) writes nothing.
         let broken = "---\nid: \(UUID().uuidString)\n# Never closed\n"
@@ -260,6 +268,27 @@ extension AppTests {
         #expect(!open.contains("closed:"))
         #expect(f.center.threads.first { $0.id == id }?.path == "Ship the invoice 2.md")
         #expect(f.center.threads.first { $0.id == id }?.fields[.status] == "open")
+    }
+
+    @Test func derivedIDsNeverCollide() async throws {
+        let f = try make()
+        defer { f.cleanUp() }
+        // "Untitled.md" got its derived id written by the app, was renamed elsewhere to "A.md", and a
+        // new bare "Untitled.md" appeared: it must not share the id, or a write could hit "A.md".
+        let carried = ThreadSummary.derivedID(path: "Untitled.md")
+        try write("---\nid: \(carried.uuidString)\n---\n# Renamed one\n", "A.md", in: f.folder)
+        try write("# A new untitled\n", "Untitled.md", in: f.folder)
+        f.center.start()
+        try await waitUntil("both are listed") { f.center.threads.count == 2 }
+        let ids = f.center.threads.map(\.id)
+        #expect(Set(ids).count == 2)
+        #expect(f.center.threads.first { $0.path == "A.md" }?.id == carried)
+        let fresh = try #require(f.center.threads.first { $0.path == "Untitled.md" }?.id)
+        #expect(await f.center.apply(ThreadPatch(set: [.next: "Sort it"]), to: fresh) == .written)
+        #expect(read("Untitled.md", in: f.folder)?.contains("next: Sort it") == true)
+        #expect(read("A.md", in: f.folder)?.contains("next:") == false)
+        // After the write it keeps that id (now its own).
+        #expect(f.center.threads.first { $0.path == "Untitled.md" }?.id == fresh)
     }
 
     @Test func neverDeletes() async throws {
