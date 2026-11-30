@@ -20,6 +20,9 @@ struct PaletteItem: Identifiable {
     let hint: String
     let icon: Icon
     let action: Action
+
+    /// Commands that act on the overview itself: choosing them doesn't leave it.
+    static let keepsOverview: Set<String> = ["cmd-show-overview", "cmd-close-thread"]
 }
 
 /// Builds the palette's result list for a query: open tabs, this Space's history and commands,
@@ -122,6 +125,9 @@ enum PaletteResults {
         // Taken before anything else, so a home waits for at most one picker choice.
         let pickerHome = state.takeHomeAwaitingPicker()
         state.palette = nil
+        // A choice goes somewhere in the window (a tab, a page, a terminal): the overview steps
+        // aside, except for the overview's own commands.
+        if !PaletteItem.keepsOverview.contains(item.id) { state.leaveOverview() }
         // The user chose something: the welcome flow must not stay over it. (`showPalette` closed
         // the flow already; this keeps it true for the URL actions, which `openInNewTab` no longer does.)
         state.closeWelcome()
@@ -272,6 +278,16 @@ enum PaletteResults {
             state.toggleSidebar()
         })
         items.append(command("show-inbox", "Show Inbox", "tray") { state.inbox.showPanel(takingFocus: true) })
+        items.append(command("show-overview", state.showsOverview(in: nil) ? "Hide Overview" : "Show Overview",
+                             "list.bullet.rectangle") { state.toggleOverview() })
+        if state.showsOverview(in: nil), let id = state.overview.selectedID,
+           let thread = state.threads.threads.first(where: { $0.id == id }) {
+            items.append(command("close-thread", "Close Thread: \(OverviewModel.clean(thread.title, limit: 80))",
+                                 "checkmark.circle") { state.overview.press(.close) })
+        } else if let thread = state.threadToClose() {
+            items.append(command("close-thread", "Close Thread: \(OverviewModel.clean(thread.title, limit: 80))",
+                                 "checkmark.circle") { state.closeThreadInFront() })
+        }
         items += pluginPageItems(state: state, command: command)
         if !space.projects.isEmpty {
             items.append(command("new-terminal-in", "New Terminal in…", "terminal") { state.openTerminalChoosingProject() })

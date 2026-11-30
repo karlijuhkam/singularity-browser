@@ -139,8 +139,54 @@ extension MainView {
         return PaletteLayout.frame(windowWidth: Double(windowWidth), pageLeading: leading, pageTrailing: trailing)
     }
 
+    /// The window's content: the overview (rail and overview) or the sidebar and the page, with the
+    /// ⌃⌘⌫ strip over the bottom of the front window while it is there.
     @ViewBuilder
     private func browser(windowWidth: CGFloat) -> some View {
+        Group {
+            if state.showsOverview(in: windowID) {
+                overview(windowWidth: windowWidth)
+            } else {
+                sidebarAndPage(windowWidth: windowWidth)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if state.isFront(windowID), let strip = state.overview.closedStrip {
+                ClosedThreadStrip(strip: strip)
+            }
+        }
+    }
+
+    /// The overview: the Space rail stays at the left (with the inbox tray), and the overview takes
+    /// the place of the tab list and the page, full height. A plugin's panel stays beside it.
+    private func overview(windowWidth: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                // The same 40 pt as the sidebar's navigation row: the rail starts below the
+                // window's buttons and its title-bar strip.
+                Color.clear.frame(height: 40)
+                SpaceRail()
+                    .frame(width: 48)
+                    .frame(maxHeight: .infinity, alignment: .top)
+            }
+            OverviewView()
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
+                .padding([.top, .bottom, .trailing], 8)
+            if let pluginID = panelPlugin, let panelWidth = shownPanelWidth(windowWidth: windowWidth) {
+                PluginPanel(pluginID: pluginID, width: panelWidth)
+            }
+        }
+        .background {
+            ZStack {
+                VisualEffectBackground()
+                spaceTint
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sidebarAndPage(windowWidth: CGFloat) -> some View {
         let width = CGFloat(state.sidebarWidth)
         let hidden = state.sidebarHidden(in: windowID)
         // Only the front window's hidden sidebar slides out (one slide-out controller).

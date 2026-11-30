@@ -65,6 +65,11 @@ final class AppState {
     let captureHotKey: CaptureHotKey
     /// The capture field the hotkey opens (Threads/CapturePanel.swift).
     let capturePanel = CapturePanelController()
+    /// The overview's own state: selection, filter, inline edits, undo (Threads/OverviewModel.swift).
+    let overview = OverviewModel()
+    /// The Spaces' ids, names and folders as last seen, so thread pointers are resolved again only
+    /// when one of those changed (not on every tab title): `threadPlacesMayHaveChanged`.
+    @ObservationIgnored var threadPlacesSignature = ""
     /// Why the capture shortcut in the settings isn't registered, for Settings; nil when it is (or is off).
     var captureHotKeyProblem: String? { captureHotKey.problem }
     let artifacts: ArtifactHosts
@@ -353,6 +358,8 @@ final class AppState {
         threads.spaces = { [weak self] in self?.spaces ?? [] }
         threads.beforeWrite = { [weak self] file in await self?.notes.flushNotes(showing: file) }
         threads.start()
+        overview.state = self
+        threadPlacesSignature = threadPlacesSignatureNow()
 
         // The capture hotkey: a press opens the capture field over whatever app is in front.
         capturePanel.state = self
@@ -392,11 +399,14 @@ final class AppState {
         return CapturePlace(spaceID: space.id, spaceName: space.name, folderID: folder?.id, folderName: folder?.name)
     }
 
-    /// Opens the overview on the thread at `path` (relative to the threads folder; nil = no thread
-    /// to focus). STUB for Task 9, which builds the overview: for now it only brings the browser
-    /// window forward. A path, not an id: a just-captured thread has no summary until the rescan.
+    /// Opens the overview in the front browser window, on the thread at `path` (relative to the
+    /// threads folder; nil = no thread to focus). A path, not an id: a just-captured thread has no
+    /// summary until the folder is read again, so the selection waits for that look.
     func showOverview(focus path: String?) {
+        closeWelcome()
         showMainWindow()
+        openOverview(in: frontWindowID)
+        if let path { overview.focus(path: path) }
     }
 
     /// The threads folder the settings name (`~` expanded), else `<root>/threads`.
@@ -422,6 +432,9 @@ final class AppState {
         // A terminal tab whose pane shows one of its child terminals is not itself on screen:
         // what its own program asks must still reach the inbox.
         guard shownChild[tabID] == nil else { return false }
+        // The overview covers the front window's page: its tab is not on screen, so what its
+        // program asks still makes an inbox entry (and shows as "needs you" in the overview).
+        guard !showsOverview(in: frontWindowID) else { return false }
         return selectedSpace?.visibleTabIDs.contains(tabID) ?? false
     }
 
@@ -447,6 +460,7 @@ final class AppState {
         let space = Space(name: name, slug: slug, colorHex: colorHex, workingDirectory: workingDirectory,
                           agentsEnabled: agentsEnabled, agentPolicy: agentPolicy)
         spaces.append(space)
+        threadPlacesMayHaveChanged()
         markDirty(space.id)
         stateFileDirty = true
         selectSpace(space.id)
@@ -466,6 +480,7 @@ final class AppState {
             let fallback = SpaceColors.presets.first { !used.contains($0) } ?? SpaceColors.presets[0]
             let space = ArcImport.makeSpace(from: arc, slug: slug, fallbackColorHex: fallback, options: options)
             spaces.append(space)
+            threadPlacesMayHaveChanged()
             markDirty(space.id)
             first = first ?? space.id
         }
@@ -523,6 +538,7 @@ final class AppState {
     /// this leaves the flow first.
     func userSelectSpace(_ id: UUID) {
         closeWelcome()
+        leaveOverview()
         selectSpace(id)
     }
 
@@ -759,6 +775,7 @@ final class AppState {
         knownArtifactPages[id] = nil
         activeTerminalBySpace[id] = nil
         spaces.removeAll { $0.id == id }
+        threadPlacesMayHaveChanged()
         dirtySpaceIDs.remove(id) // don't recreate the folder with a pending save
         historyCache[id] = nil
         if selectedSpaceID == id {
@@ -802,6 +819,8 @@ final class AppState {
 
     func selectTab(_ tabID: UUID) {
         guard let spaceID = selectedSpaceID else { return }
+        // Going to a tab (the palette, the inbox's Go, Show Tab) shows it: the overview steps aside.
+        leaveOverview()
         if let current = space(spaceID)?.selectedTabID, current != tabID {
             previousTabBySpace[spaceID] = current
         }
@@ -922,6 +941,7 @@ final class AppState {
     /// tab lands where New Tab puts a tab (at the end of Tabs) and is selected.
     func openHome() {
         closeWelcome()
+        leaveOverview()
         guard let spaceID = selectedSpaceID, let space = space(spaceID) else { return }
         if let homeID = HomeRules.reusableHome(in: space) {
             selectTab(homeID)
@@ -1652,6 +1672,7 @@ final class AppState {
             lastOtherPaneByGroup[group.id] = selected.id
         }
         noteHomeOnScreen(space)
+        noteThreadTab()
         plugins.frontDidChange()
         extensions.selectionChanged(in: space.id)
     }
@@ -2119,6 +2140,7 @@ final class AppState {
         if id == firstRunPlaceholderID, !spaces[index].tabs.isEmpty { firstRunPlaceholderID = nil }
         // Same turn as the change: a tab this window took must leave the others before SwiftUI draws.
         reconcileWindows()
+        threadPlacesMayHaveChanged()
     }
 
     func markSpaceDirty(_ id: UUID) { markDirty(id) }
@@ -2217,7 +2239,9 @@ final class AppState {
     /// The same for one window: only the front window's sidebar ever slides out.
     func sidebarIsOffScreen(in windowID: UUID?) -> Bool {
         let isFront = windowID == nil || windowID == frontWindowID
+        // The overview always shows the rail (with the inbox tray), also with the sidebar hidden.
         return sidebarHidden(in: windowID) && !(isFront && sidebarPeek.isPeeking) && !welcomeCovers(windowID)
+            && !showsOverview(in: windowID)
     }
 
     /// View → Hide Sidebar / Show Sidebar (⌘S), and the palette: the front window's sidebar.

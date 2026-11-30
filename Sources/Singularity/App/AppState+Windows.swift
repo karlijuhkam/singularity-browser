@@ -93,6 +93,24 @@ extension AppState {
         record(windowID ?? frontWindowID)?.sidebarHidden ?? settings.sidebarHidden
     }
 
+    /// The window shows the overview instead of its tab list and page. Kept in the window's own
+    /// record for every window, the front one included (like `sidebarHidden`): a record keeps it
+    /// across a swap of the front window and saves it with the window, with no live copy to swap.
+    func showsOverview(in windowID: UUID?) -> Bool {
+        record(windowID ?? frontWindowID)?.showsOverview ?? false
+    }
+
+    /// Turns a window's overview on or off (nil: the front window). Saved with the window.
+    func setShowsOverview(_ on: Bool, in windowID: UUID?) {
+        guard let id = windowID ?? frontWindowID, let index = windows.firstIndex(where: { $0.id == id }),
+              windows[index].showsOverview != on else { return }
+        windows[index].showsOverview = on
+        stateFileDirty = true
+        scheduleSave()
+        // The overview shows the rail even with the sidebar hidden, and with it the window's buttons.
+        applyWindowButtons()
+    }
+
     /// The welcome flow covers this window (the one it was opened in).
     func welcomeCovers(_ windowID: UUID?) -> Bool {
         guard onboarding != nil else { return false }

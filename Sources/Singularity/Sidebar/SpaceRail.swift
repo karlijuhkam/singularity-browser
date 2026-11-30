@@ -9,6 +9,7 @@ struct SpaceRail: View {
 
     var body: some View {
         VStack(spacing: 10) {
+            OverviewButton()
             InboxRailButton()
 
             let running = state.runningAgentCounts // once per body, not per Space

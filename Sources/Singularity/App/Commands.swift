@@ -32,16 +32,16 @@ struct SingularityCommands: Commands {
                 .keyboardShortcut("n")
             Button("New Tab") { inMainWindow { state.openHome() } }
                 .keyboardShortcut("t")
-            Button("New Terminal") { inMainWindow { state.openTerminal() } }
+            Button("New Terminal") { inMainWindow { state.leaveOverview(); state.openTerminal() } }
                 .keyboardShortcut("t", modifiers: [.command, .option])
             // Shows the project picker even inside a folder that has a project. In a Space
             // without projects there is nothing to pick, and it opens a terminal like New Terminal.
-            Button("New Terminal in…") { inMainWindow { state.openTerminalChoosingProject() } }
+            Button("New Terminal in…") { inMainWindow { state.leaveOverview(); state.openTerminalChoosingProject() } }
                 .keyboardShortcut("t", modifiers: [.command, .option, .shift])
-            Button("New Note") { inMainWindow { state.newNote() } }
+            Button("New Note") { inMainWindow { state.leaveOverview(); state.newNote() } }
                 .keyboardShortcut("n", modifiers: [.command, .control])
             // The day's journal note (notes/Journal/<date>.md), made when it isn't there yet.
-            Button("Today's Note") { inMainWindow { state.openTodayNote() } }
+            Button("Today's Note") { inMainWindow { state.leaveOverview(); state.openTodayNote() } }
                 .keyboardShortcut("n", modifiers: [.command, .option])
             // From anywhere: also over a little window or the welcome flow.
             Button("New Private Window") { state.openPrivateWindow() }
@@ -113,6 +113,38 @@ struct SingularityCommands: Commands {
                 .disabled(selectedController == nil)
         }
 
+        // Threads (spec 2026-11-30, "Keyboard"). The overview's own keys (X, N, W, …) are plain
+        // letters handled by its list only: as menu shortcuts they would fire in terminals and
+        // text fields too, so these items have none. Close Thread (⌃⌘⌫) also works outside the
+        // overview, on the thread the owner is in.
+        CommandMenu("Thread") {
+            let inOverview = state.showsOverview(in: nil) && !littleInFront && !covered
+            let overview = state.overview
+            Button("Go to Thread") { overview.press(.go) }
+                .disabled(!inOverview)
+            Button("Close Thread") {
+                if inOverview { overview.press(.close) } else { state.closeThreadInFront() }
+            }
+                .keyboardShortcut(.delete, modifiers: [.control, .command])
+                .disabled(littleInFront || covered || (!inOverview && state.threadToClose() == nil))
+            Divider()
+            Button("Next Step…") { overview.press(.next) }
+                .disabled(!inOverview)
+            Button("Waiting On…") { overview.press(.waitingOn) }
+                .disabled(!inOverview)
+            Button("Mine") { overview.press(.mine) }
+                .disabled(!inOverview)
+            Button("Not Now") { overview.press(.snooze) }
+                .disabled(!inOverview)
+            Button("Open as Note") { overview.press(.openNote) }
+                .disabled(!inOverview)
+            Divider()
+            Button(overview.detailShown ? "Hide Details" : "Show Details") { overview.press(.detail) }
+                .disabled(!inOverview)
+            Button("Filter…") { overview.press(.filter) }
+                .disabled(!inOverview)
+        }
+
         // Spaces: ⌘1…⌘8 pick that Space, ⌘9 the last one (as tabs do in other browsers).
         CommandMenu("Spaces") {
             ForEach(Array(state.spaces.enumerated()), id: \.element.id) { index, space in
@@ -136,6 +168,11 @@ struct SingularityCommands: Commands {
             // Opened by the owner, so the panel takes the keyboard (Tab moves through its buttons).
             Button("Show Inbox") { state.inbox.showPanel(takingFocus: true) }
                 .keyboardShortcut("i", modifiers: [.control, .command])
+            // The threads across all Spaces, in place of this window's tab list and page.
+            Button(state.showsOverview(in: nil) ? "Hide Overview" : "Show Overview") {
+                inMainWindow { state.closeWelcome(); state.toggleOverview() }
+            }
+                .keyboardShortcut("o", modifiers: [.control, .command])
             // Hidden, the sidebar slides out while the pointer is at the window's left edge.
             Button(state.settings.sidebarHidden ? "Show Sidebar" : "Hide Sidebar") { state.toggleSidebar() }
                 .keyboardShortcut("s")
