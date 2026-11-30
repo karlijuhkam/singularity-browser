@@ -61,6 +61,12 @@ final class AppState {
     let notes = NoteRegistry()
     /// Threads: the Markdown files of the threads folder, watched (see Threads/ThreadCenter.swift).
     let threads: ThreadCenter
+    /// The global capture hotkey (Carbon; registered only where `HotKeyPolicy` allows it).
+    let captureHotKey: CaptureHotKey
+    /// The capture field the hotkey opens (Threads/CapturePanel.swift).
+    let capturePanel = CapturePanelController()
+    /// Why the capture shortcut in the settings isn't registered, for Settings; nil when it is (or is off).
+    var captureHotKeyProblem: String? { captureHotKey.problem }
     let artifacts: ArtifactHosts
     let favicons: FaviconStore
     /// Approval policy checks for agent actions; the questions wait as inbox entries.
@@ -187,8 +193,10 @@ final class AppState {
     /// keychain (a file in a copy with its own data folder), tests pass one in memory.
     init(paths: Paths, discardFolder: @escaping SpaceStore.DiscardFolder = SpaceStore.moveToTrash,
          updateAvailability: UpdateAvailability = AppUpdates.currentAvailability(), pluginManager: PluginManager? = nil,
-         appRuntime: (runtime: URL, hostFolder: URL)? = nil, appKeyStore: AppKeyStore? = nil) {
+         appRuntime: (runtime: URL, hostFolder: URL)? = nil, appKeyStore: AppKeyStore? = nil,
+         hotKeyRegistrar: HotKeyRegistrar? = CaptureHotKey.defaultRegistrar()) {
         self.paths = paths
+        self.captureHotKey = CaptureHotKey(registrar: hotKeyRegistrar)
         self.store = SpaceStore(paths: paths, discardFolder: discardFolder)
         self.web = WebViewRegistry()
         self.terminals = TerminalRegistry()
@@ -346,6 +354,11 @@ final class AppState {
         threads.beforeWrite = { [weak self] file in await self?.notes.flushNotes(showing: file) }
         threads.start()
 
+        // The capture hotkey: a press opens the capture field over whatever app is in front.
+        capturePanel.state = self
+        captureHotKey.onPress = { [weak self] in self?.capturePanel.hotKeyPressed() }
+        captureHotKey.apply(loadedSettings.captureHotKey)
+
         // When the app quits: deny waiting approvals, hand held hook requests back to their
         // terminals, write pending changes, hang up all shells, kill plugin processes.
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
@@ -360,6 +373,7 @@ final class AppState {
                 self?.herdr.stop()
                 self?.notes.stopAll()
                 self?.threads.stop()
+                self?.captureHotKey.stop()
                 self?.mcp?.stop()
                 self?.plugins.terminateAll()
             }
@@ -368,6 +382,21 @@ final class AppState {
         AgentInput.installSwallower()
         // Everything is wired: tabs other windows show may load now (`loadBackgroundWindows`).
         initFinished = true
+    }
+
+    /// Where a line captured now attaches: the front browser window's Space and the folder its
+    /// selected tab (or that tab's split) is in. nil when there is no Space.
+    func capturePlace() -> CapturePlace? {
+        guard let space = selectedSpace else { return nil }
+        let folder = selectedTab.flatMap { space.folderShowing($0) }.flatMap { space.folder($0) }
+        return CapturePlace(spaceID: space.id, spaceName: space.name, folderID: folder?.id, folderName: folder?.name)
+    }
+
+    /// Opens the overview on the thread at `path` (relative to the threads folder; nil = no thread
+    /// to focus). STUB for Task 9, which builds the overview: for now it only brings the browser
+    /// window forward. A path, not an id: a just-captured thread has no summary until the rescan.
+    func showOverview(focus path: String?) {
+        showMainWindow()
     }
 
     /// The threads folder the settings name (`~` expanded), else `<root>/threads`.
@@ -2161,6 +2190,9 @@ final class AppState {
         }
         if settings.terminalUsesHerdrCore != before.terminalUsesHerdrCore {
             herdr.updateRunning()
+        }
+        if settings.captureHotKey != before.captureHotKey {
+            captureHotKey.apply(settings.captureHotKey)
         }
     }
 

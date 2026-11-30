@@ -21,7 +21,8 @@ enum TestAppState {
     /// bundle), and their keys live in `keys` (memory), never in the keychain.
     static func make(root: URL, plugins: PluginManager? = nil, keys: AppKeyStore = MemoryAppKeyStore()) -> AppState {
         let state = AppState(paths: Paths(root: root), discardFolder: removeInside(root), pluginManager: plugins,
-                             appRuntime: (repositoryBun, repositoryHostFolder), appKeyStore: keys)
+                             appRuntime: (repositoryBun, repositoryHostFolder), appKeyStore: keys,
+                             hotKeyRegistrar: RecordingHotKeyRegistrar())
         // Never reach Chrome Web Store from a test.
         state.extensions.automaticUpdates = false
         return state
@@ -46,6 +47,7 @@ enum TestAppState {
         state.plugins.terminateAll()
         state.artifacts.stopAll()
         state.threads.stop()
+        state.captureHotKey.stop()
     }
 
     private struct OutsideTheTestFolder: Error, CustomStringConvertible {
