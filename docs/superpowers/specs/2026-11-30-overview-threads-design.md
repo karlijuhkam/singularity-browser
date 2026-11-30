@@ -1,8 +1,8 @@
 
 # Overview and threads: design
 
-Date: 2026-11-30. Status: **design, not approved. No code until the owner approves it.** Open questions answered
-2026-11-30 (see "Decided by the owner").
+Date: 2026-11-30. Status: **approved by the owner 2026-11-30** (design and scope change). Not built yet; phase 1
+plan `docs/superpowers/plans/2026-11-30-threads-phase1.md`.
 Lines marked **owner** are the owner's decisions of 2026-11-30; everything else is the writer's
 proposal and open to change. Read with: the agent inbox (2026-11-11), notes (2026-11-16), Space
 home (2026-11-17) and Assistant part 3 (2026-11-14) specs, their "As built" sections first.
@@ -522,7 +522,7 @@ Removing or disabling the Assistant (or any phase-2 plugin) leaves threads, capt
 Go, closing, snoozing, the stale rule and the plain "where I left off" exactly as in phase 1.
 Text it already wrote stays in the files. No phase-1 code path waits for, or checks, a plugin.
 
-## Scope change (draft, for `CLAUDE.md`)
+## Scope change (in `CLAUDE.md`)
 
 > **Scope change (owner decision, 2026-11-30):** threads and the overview are in (spec
 > `docs/superpowers/specs/2026-11-30-overview-threads-design.md`). A thread is one open loop, one
@@ -630,5 +630,3 @@ The open questions of the first draft, answered:
 7. **Closing:** the file moves into `Closed/`.
 8. **Phase 2 without a card:** as proposed, including `waiting on someone`; the place only as a
    suggestion the owner accepts.
-
-Still to approve: the design as a whole, and the draft scope-change paragraph.

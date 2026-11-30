@@ -45,6 +45,27 @@ sync of any kind · built-in AI or chat UI (AI only inside plugins, round 2) · 
 
 **Scope change (owner decision, 2026-11-17):** the Space home is in (spec `docs/superpowers/specs/2026-11-17-space-home-design.md`, its "As built" section overrides the design): a new tab (⌘T, New Tab) opens as the Space's home, a tab type (`TabKind.home`) with one row (the palette's search inline, plus "Ask Assistant") and an overview of the Space (waiting inbox entries, terminals with their state, projects, recent files). It is not orchestration and not AI: it shows facts the app already has, and the only thing that leaves it is text the owner chose to send to a plugin with the new `ask` permission. Still out: a "Summarise" button (approved for later, `IDEAS.md`), browsing history on the home, answering inbox cards there, customising it, a home in little windows, a home agents can read.
 
+**Scope change (owner decision, 2026-11-30):** threads and the overview are in (spec
+`docs/superpowers/specs/2026-11-30-overview-threads-design.md`). A thread is one open loop, one
+Markdown file in one threads folder outside every Space; the overview, above the Space rail,
+lists them across all Spaces with live facts the inbox and the terminal board already have.
+Neither is a tab type. This lifts, for threads only: **"All data lives under `~/Singularity/`"**
+(the threads folder is a setting and may be the owner's vault: a sixth known exception;
+Singularity writes there only thread files, and only as the spec says); **the app reaching
+outside its own windows** with a **global hotkey** for capture (Carbon `RegisterEventHotKey`,
+no Accessibility permission, never in a test copy unless set by hand); **"notes integration"**
+as far as reading and writing Markdown files in a folder another app (Obsidian, the phone)
+also writes; and, in phase 2, **"every write through the door asks or follows the Space policy
+on a card"** for one tool: the Assistant's `update_thread` writes "where I left off", `next`,
+the holder and a captured line's title **without a card**, logged, rate-limited, never closing,
+deleting, renaming or touching the owner's own text, and only for threads in Spaces switched on
+for it; and **"the Assistant does nothing between the owner's messages"** (part 3's non-goal):
+it may run on a thread's leave or capture, in a separate session, switchable off. Still out:
+starting, assigning or watching agents (holder "agent" is shown, never acted on), mail and
+calendar, per-Space shapes, sync (a folder some other program syncs is that program's
+business), a second machine, a database or index of threads, outside agents reading threads,
+notifications for threads or suggestions.
+
 ## Hard constraints
 - Swift + SwiftUI (AppKit where SwiftUI falls short). No Electron, no web-based app chrome.
 - WKWebView only. macOS 15.4+ (since 2026-11-17, for `WKWebExtension`), Apple Silicon first.
