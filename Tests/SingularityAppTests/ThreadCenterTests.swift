@@ -239,6 +239,23 @@ extension AppTests {
         }
     }
 
+    @Test func pendingMovesAfterLaterCaptureSucceeds() async throws {
+        let f = try make(makeFolder: false, createsFolderOnCapture: false)
+        defer { f.cleanUp() }
+        // A slow poll, so only the second capture can find the folder back.
+        f.center.missingFolderPoll = .seconds(60)
+        f.center.start()
+        try await waitUntil("the folder is missing") { f.center.folderMissing != nil }
+        #expect(f.center.capture(line: "Waited first", place: nil) == .pending)
+
+        try FileManager.default.createDirectory(at: f.folder, withIntermediateDirectories: true)
+        #expect(f.center.capture(line: "Came second", place: nil) == .saved("Came second.md"))
+        // The earlier capture moved in with it, not stranded until the next launch.
+        #expect(mdFiles(f.pending).isEmpty)
+        #expect(mdFiles(f.folder) == ["Came second.md", "Waited first.md"])
+        try await waitUntil("both are listed") { f.center.threads.count == 2 && f.center.folderMissing == nil }
+    }
+
     @Test func closeMovesIntoClosedAndReopenBack() async throws {
         let f = try make()
         defer { f.cleanUp() }

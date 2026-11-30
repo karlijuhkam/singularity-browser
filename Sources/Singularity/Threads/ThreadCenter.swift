@@ -319,10 +319,14 @@ final class ThreadCenter {
                 .union(ThreadWriter.names(in: root.appending(path: ThreadFolder.closedFolder)))
             let name = ThreadFolder.captureFileName(line: clean, taken: taken)
             if let used = Self.writeNew(data, into: root, name: name) {
+                // The folder was thought missing: captures that waited meanwhile move in now, not
+                // at the next launch (the poll that would have moved them is cancelled here).
+                let wasMissing = folderMissing != nil || poll != nil
                 folderMissing = nil
                 poll?.cancel()
                 poll = nil
                 startWatching()
+                if wasMissing { movePending() }
                 scheduleRescan()
                 return .saved(used)
             }
