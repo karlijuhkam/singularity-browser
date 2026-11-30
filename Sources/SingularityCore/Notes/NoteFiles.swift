@@ -203,7 +203,7 @@ public enum NoteFiles {
 
     /// `relative` inside `root`, checked after symlinks are followed. For a file that doesn't
     /// exist yet, the nearest existing folder above it is what gets checked.
-    private static func contained(_ relative: String, root: URL) -> URL? {
+    static func contained(_ relative: String, root: URL) -> URL? {
         let rootPath = root.resolvingSymlinksInPath().standardizedFileURL.path
         var candidate = URL(fileURLWithPath: rootPath, isDirectory: true)
         for part in relative.split(separator: "/") { candidate.append(path: String(part)) }
