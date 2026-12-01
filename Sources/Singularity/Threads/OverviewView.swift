@@ -113,7 +113,9 @@ struct OverviewView: View {
 
     @ViewBuilder
     private var banners: some View {
-        if let missing = state.threads.folderMissing {
+        // The default folder is made by the first capture: until then it is not a problem.
+        if let missing = state.threads.folderMissing,
+           missing.standardizedFileURL.path != state.paths.threadsDefaultDirectory.standardizedFileURL.path {
             OverviewBanner(text: "The threads folder isn't there: \(missing.path)",
                            action: ("Choose Folder…", { state.chooseThreadsFolder() }))
         }

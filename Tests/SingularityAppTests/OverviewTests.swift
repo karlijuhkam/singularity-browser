@@ -531,13 +531,15 @@ extension AppTests {
     // MARK: - Rendering
 
     /// The overview in a window far off screen that is never made key.
-    func render(_ f: Fixture, appearance: NSAppearance.Name = .aqua) -> (NSWindow, NSView) {
+    /// `wholeWindow`: the main window's view in overview mode (rail and overview), not the overview alone.
+    func render(_ f: Fixture, appearance: NSAppearance.Name = .aqua, wholeWindow: Bool = false) -> (NSWindow, NSView) {
         let size = NSSize(width: 1100, height: 720)
         let window = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: size.width, height: size.height),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: appearance)
-        let host = NSHostingView(rootView: OverviewView().environment(f.state)
+        let root: AnyView = wholeWindow ? AnyView(MainView()) : AnyView(OverviewView())
+        let host = NSHostingView(rootView: root.environment(f.state)
             .frame(width: size.width, height: size.height))
         window.contentView = host
         window.orderFront(nil) // never made key or active
@@ -547,7 +549,8 @@ extension AppTests {
     }
 
     /// Not a check: with SG_OVERVIEW_SNAPSHOT=<file.png> it writes a picture of a filled overview
-    /// in light appearance to that file and in dark to `<file>-dark.png`.
+    /// in light appearance to that file, in dark to `<file>-dark.png`, and the whole window in overview
+    /// mode (rail and overview) to `<file>-window.png`.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SG_OVERVIEW_SNAPSHOT"] != nil))
     func snapshot() async throws {
         let target = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SG_OVERVIEW_SNAPSHOT"]!)
@@ -566,9 +569,15 @@ extension AppTests {
         f.model.selectedID = try thread(f, titled: "Invoice export for Firma").id
         f.model.detailShown = true
 
-        let dark = target.deletingLastPathComponent().appending(path: target.deletingPathExtension().lastPathComponent + "-dark.png")
-        for (appearance, file) in [(NSAppearance.Name.aqua, target), (.darkAqua, dark)] {
-            let (window, host) = render(f, appearance: appearance)
+        f.state.openOverview(in: nil)
+
+        func named(_ suffix: String) -> URL {
+            target.deletingLastPathComponent().appending(path: target.deletingPathExtension().lastPathComponent + suffix + ".png")
+        }
+        // The overview alone, light and dark, and the whole window around it.
+        for (appearance, file, whole) in [(NSAppearance.Name.aqua, target, false), (.darkAqua, named("-dark"), false),
+                                          (.darkAqua, named("-window"), true)] {
+            let (window, host) = render(f, appearance: appearance, wholeWindow: whole)
             try await Task.sleep(for: .milliseconds(500)) // the detail pane reads the file off the main actor
             let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: rep)
