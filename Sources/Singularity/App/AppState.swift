@@ -202,6 +202,9 @@ final class AppState {
     @ObservationIgnored private(set) var terminalEnvironments: [UUID: [String: String?]] = [:]
     /// What a topic's agent's tools remember per topic: the start limit and `topic_update`'s merge.
     @ObservationIgnored let topicTools = TopicToolMemory()
+    /// The topic plugin's card data: change events sent, their limit, reported connectors, the
+    /// snapshot seam (`AppState+TopicCards`).
+    @ObservationIgnored let topicCards = TopicCardMemory()
     /// The MCP server agents connect to (set at the end of init, since it needs `self`).
     @ObservationIgnored private(set) var mcp: MCPHub?
     /// The socket Claude Code's hook (`singularity-hook`) talks to: questions and permission
@@ -375,6 +378,11 @@ final class AppState {
         inbox.pluginPageOnScreen = { [weak self] id in self?.pluginPageOnScreen(id) ?? false }
         inbox.topicPageOnScreen = { [weak self] id, topic in self?.topicPageOnScreen(pluginID: id, topic: topic) ?? false }
         plugins.topicIsShown = { [weak self] topic in self?.topicIsShownInAnyWindow(topic) ?? false }
+        plugins.topicRequestHandler = { [weak self] id, name, fields in
+            await self?.answerTopicRequest(pluginID: id, name: name, fields: fields)
+                ?? .object(["ok": .bool(false), "error": .string("not available")])
+        }
+        watchTopicStrips()
         threads.onChange = { [weak self] in self?.endGoneTopicAgents() }
         sidebarPeek.state = self
         // The notifier sets itself as the notification centre's delegate here, in init, so a click

@@ -64,6 +64,9 @@ public enum PluginWire: Codable, Equatable, Sendable {
     /// `{"slug","name"}` when that Space is switched on for the plugin, else null. One-way: the
     /// plugin sends no reply. Built by `AskRules.wireMessage`.
     case ask(text: String, space: JSONValue)
+    /// A topic's strip changed (`singularity.topic.onChange`, `permissions.topics`): `topic` is the
+    /// topic's id (a UUID string), `items` what `singularity.topic.items` would answer now. One-way.
+    case topicChanged(topic: String, items: JSONValue)
 
     // Plugin to app
     case reply(requestID: Int, payload: JSONValue)
@@ -103,7 +106,7 @@ public enum PluginWire: Codable, Equatable, Sendable {
     private enum Key: String, CodingKey {
         case kind, requestID, tabID, frameHost, payload, callID, result, command, arguments, level, message, name
         case programID, program, environment, data, signal, status, reason, bytes, topic
-        case text, space
+        case text, space, items
     }
 
     public init(from decoder: Decoder) throws {
@@ -171,6 +174,9 @@ public enum PluginWire: Codable, Equatable, Sendable {
         case "ask":
             self = .ask(text: try c.decode(String.self, forKey: .text),
                         space: try c.decodeIfPresent(JSONValue.self, forKey: .space) ?? .null)
+        case "topicChanged":
+            self = .topicChanged(topic: try c.decode(String.self, forKey: .topic),
+                                 items: try c.decodeIfPresent(JSONValue.self, forKey: .items) ?? .array([]))
         case "frontRequest":
             self = .frontRequest(requestID: try c.decode(Int.self, forKey: .requestID))
         case "browserServerRequest":
@@ -269,6 +275,10 @@ public enum PluginWire: Codable, Equatable, Sendable {
             try c.encode("ask", forKey: .kind)
             try c.encode(text, forKey: .text)
             try c.encode(space, forKey: .space)
+        case let .topicChanged(topic, items):
+            try c.encode("topicChanged", forKey: .kind)
+            try c.encode(topic, forKey: .topic)
+            try c.encode(items, forKey: .items)
         case let .frontRequest(requestID):
             try c.encode("frontRequest", forKey: .kind)
             try c.encode(requestID, forKey: .requestID)

@@ -35,6 +35,7 @@
 //                   {"kind":"frontChanged","payload":…}                          (a FrontTab, or null)
 //                   {"kind":"ask","text":"…","space":{"slug":"work","name":"Work"}}  (needs permissions.ask; space is null
 //                                                                                 where the Space isn't switched on for the plugin)
+//                   {"kind":"topicChanged","topic":"<uuid>","items":[…]}       (needs permissions.topics: a topic's strip changed)
 //   plugin -> app   {"kind":"reply","requestID":1,"payload":…}
 //                   {"kind":"runCommand","callID":1,"command":"op","arguments":["item","list"]}
 //                   {"kind":"log","level":"info","message":"…"}
@@ -51,6 +52,11 @@
 //                                                                                (needs permissions.openTerminals; "notify" with
 //                                                                                 {"title","body"} needs permissions.notifications;
 //                                                                                 answered with a reply: {"ok":true} or {"ok":false,"error":…})
+//                   {"kind":"appRequest","requestID":6,"name":"topic.items","payload":{"topicID":"<uuid>"}}
+//                                                                                (needs permissions.topics; also "topic.card" {tabID},
+//                                                                                 "topic.stage" {topicID, tabID}, "topic.context" {topicID},
+//                                                                                 "topic.reportConnectors" {topicID, connectors}; answered
+//                                                                                 {"ok":true,…} or {"ok":false,"error":…})
 //
 // Limits: Singularity buffers at most 16 MB of messages that the plugin hasn't read yet. If more
 // would be waiting (the plugin is stuck, or a single message is larger than 16 MB), the plugin is
@@ -282,6 +288,26 @@ const storage = Object.freeze({
 // sends to that topic's page only (dropped when it has none). singularity.panel.post reaches none
 // of them.
 //
+// The page draws cards from what singularity.topic gives (each resolves with { ok: true, … } or
+// { ok: false, error }, never rejects for a refusal; every id is a UUID string):
+//   items(topicID)        → { ok, items: [{ tabID, kind, title, oneOff?, state? }] }: the topic's strip,
+//                           for a topic whose page the plugin shows. Notes, homes, plugin pages and pages
+//                           on a site switched off for the plugin are left out.
+//   card(tabID)           → { ok, card }: a page { kind: "page", title, host, jpeg? } (jpeg: base64, at
+//                           most 480 px wide and 60 KB; missing when the page can't be drawn), or a terminal
+//                           { kind: "terminal", title, state, rows } (its last 12 rows). Only for a tab of a
+//                           topic whose page the plugin shows; one a second per tab (a faster ask gets the last).
+//   stage(topicID, tabID) → { ok, shown }: the tab goes on the topic's stage, as the topic agent's
+//                           topic_show does: it never takes the keyboard.
+//   context(topicID)      → { ok, context: { title, spaceSlug, connectors: [url], cwd } }: the Space's
+//                           connector addresses and the folder the topic's program starts in.
+//   reportConnectors(topicID, [{ name, url }]) → { ok, kept }: the claude.ai connectors found for that
+//                           Space's account (http(s) only, 50 at most), so the owner sees their names.
+//   onChange(cb)          → cb({ topicID, items }) when a strip of a topic whose page the plugin shows
+//                           changes (a tab added or closed, a title, a terminal's state); at most 4 a
+//                           second per topic, the newest state last.
+// All of it comes from pages, terminals and the account: untrusted text, to be drawn as text only.
+//
 // Backpressure: the app sends at most about 1 MB of output that the plugin hasn't read yet. stdout
 // reports what its reader has taken (in _read), and the app reads the program further only then,
 // so a slow reader slows the program down instead of filling memory. The other way round there is
@@ -476,6 +502,55 @@ const topic = Object.freeze({
     if (Buffer.byteLength(json) > PANEL_POST_MAX_BYTES) throw new RangeError("topic.post: the message is larger than 256 KB");
     writeToStdout('{"kind":"topicPost","topic":' + JSON.stringify(topicID) + ',"payload":' + json + "}\n");
   },
+
+  /** The topic's strip (see "The page draws cards" above). */
+  items(topicID: string): Promise<any> {
+    if (typeof topicID !== "string") return Promise.reject(new TypeError("topic.items(topicID: string)"));
+    if (!reach.topics) return Promise.resolve({ ok: false, error: "needs the topics permission" });
+    return requestAppData("topic.items", { topicID });
+  },
+
+  /** One tab's card: a page's picture, or a terminal's last rows. */
+  card(tabID: string): Promise<any> {
+    if (typeof tabID !== "string") return Promise.reject(new TypeError("topic.card(tabID: string)"));
+    if (!reach.topics) return Promise.resolve({ ok: false, error: "needs the topics permission" });
+    return requestAppData("topic.card", { tabID });
+  },
+
+  /** Puts a tab of the topic on its stage (a click on a card). */
+  stage(topicID: string, tabID: string): Promise<any> {
+    if (typeof topicID !== "string" || typeof tabID !== "string") {
+      return Promise.reject(new TypeError("topic.stage(topicID: string, tabID: string)"));
+    }
+    if (!reach.topics) return Promise.resolve({ ok: false, error: "needs the topics permission" });
+    return requestAppData("topic.stage", { topicID, tabID });
+  },
+
+  /** The topic's title, its Space's slug and connector addresses, and its program's folder. */
+  context(topicID: string): Promise<any> {
+    if (typeof topicID !== "string") return Promise.reject(new TypeError("topic.context(topicID: string)"));
+    if (!reach.topics) return Promise.resolve({ ok: false, error: "needs the topics permission" });
+    return requestAppData("topic.context", { topicID });
+  },
+
+  /** The claude.ai connectors found for the topic's Space account: `[{ name, url }]`. */
+  reportConnectors(topicID: string, connectors: { name: string; url: string }[]): Promise<any> {
+    if (typeof topicID !== "string" || !Array.isArray(connectors)
+        || !connectors.every((c) => c && typeof c === "object" && typeof c.url === "string"
+          && (c.name === undefined || typeof c.name === "string"))) {
+      return Promise.reject(new TypeError("topic.reportConnectors(topicID: string, connectors: { name: string, url: string }[])"));
+    }
+    if (!reach.topics) return Promise.resolve({ ok: false, error: "needs the topics permission" });
+    const list = connectors.map((c) => ({ name: c.name ?? "", url: c.url }));
+    return requestAppData("topic.reportConnectors", { topicID, connectors: list });
+  },
+
+  /** Called with `{ topicID, items }` when the strip of a topic whose page the plugin shows changes. */
+  onChange(handler: (change: { topicID: string; items: unknown[] }) => void): void {
+    if (!reach.topics) throw new Error("needs the topics permission");
+    if (typeof handler !== "function") throw new TypeError("topic.onChange needs a function");
+    topicChangeHandler = handler;
+  },
 });
 
 // ---- The `singularity` API --------------------------------------------------------------------
@@ -513,6 +588,7 @@ let frontChangeHandler: ((front: FrontTab | null) => void) | null = null;
 /** What the owner typed into a new tab's Ask row; `space` is null where the plugin may not know the Space. */
 type Ask = { text: string; space: { slug: string; name: string } | null };
 let askHandler: ((ask: Ask) => void) | null = null;
+let topicChangeHandler: ((change: { topicID: string; items: unknown[] }) => void) | null = null;
 
 /** Asks the app for one of the small things a permission allows; resolves with `{ ok, error? }`. */
 function requestApp(name: "openTerminal" | "notify", payload: unknown): Promise<AppAnswer> {
@@ -527,6 +603,19 @@ function requestApp(name: "openTerminal" | "notify", payload: unknown): Promise<
 }
 
 type AppAnswer = { ok: true } | { ok: false; error: string };
+
+/** Like requestApp, but the app's whole answer comes back: `{ ok: true, … }` or `{ ok: false, error }`. */
+function requestAppData(name: string, payload: unknown): Promise<any> {
+  const requestID = nextAppRequestID++;
+  return new Promise((resolve) => {
+    pendingAppRequests.set(requestID, (answer) => {
+      const a = answer as any;
+      if (a && typeof a === "object" && a.ok === true) resolve(a);
+      else resolve({ ok: false, error: a && typeof a.error === "string" ? a.error : "refused" });
+    });
+    send({ kind: "appRequest", requestID, name, payload });
+  });
+}
 
 const terminal = Object.freeze({
   /**
@@ -741,6 +830,16 @@ function handleLine(line: string): void {
         frontChangeHandler?.(message.payload ?? null);
       } catch (error) {
         log("error", ["onFrontChange handler threw: " + describeError(error)]);
+      }
+    });
+  } else if (message.kind === "topicChanged") {
+    // Like frontChanged: wait for the plugin's top-level code, so a handler registered there gets it.
+    void pluginLoaded.then(() => {
+      if (!topicChangeHandler || typeof message.topic !== "string" || !Array.isArray(message.items)) return;
+      try {
+        topicChangeHandler({ topicID: message.topic, items: message.items });
+      } catch (error) {
+        log("error", ["topic.onChange handler threw: " + describeError(error)]);
       }
     });
   } else if (message.kind === "ask") {

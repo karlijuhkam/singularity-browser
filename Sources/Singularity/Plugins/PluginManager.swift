@@ -158,6 +158,12 @@ final class PluginManager {
     /// Space's Claude account folder, the topic folder's project); nil when it isn't an open topic
     /// in a Space with Topics on. Set by `AppState`.
     @ObservationIgnored var topicContextProvider: ((UUID) -> ProgramTopicContext?)?
+    /// Answers a `topic.*` request once the plugin's `topics` was checked (plugin id, name, the
+    /// request's fields). Set by `AppState`.
+    @ObservationIgnored var topicRequestHandler: ((String, String, [String: JSONValue]) async -> JSONValue)?
+    /// The last card per tab, per plugin: one a second (`singularity.topic.card`). Dropped when the
+    /// plugin stops.
+    @ObservationIgnored private var topicCardMemos: [String: TopicCards.CardMemo] = [:]
     /// Is that tab still open? Set by `AppState`.
     @ObservationIgnored var terminalIsOpen: ((UUID) -> Bool)?
     /// The terminal tabs each plugin opened in this run, to cap how many are open at once.
@@ -449,7 +455,18 @@ final class PluginManager {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, let supervisor, self.supervisors[id] === supervisor else { return }
-                    supervisor.send(.reply(requestID: requestID, payload: self.answerAppRequest(pluginID: id, name: name, payload: payload)))
+                    guard name.hasPrefix("topic.") else {
+                        supervisor.send(.reply(requestID: requestID, payload: self.answerAppRequest(pluginID: id, name: name, payload: payload)))
+                        return
+                    }
+                    // A topic's card waits for a page's snapshot: answered when that is done,
+                    // and only to the background that asked.
+                    Task { @MainActor [weak self, weak supervisor] in
+                        guard let self else { return }
+                        let answer = await self.answerTopicRequest(pluginID: id, name: name, payload: payload)
+                        guard let supervisor, self.supervisors[id] === supervisor else { return }
+                        supervisor.send(.reply(requestID: requestID, payload: answer))
+                    }
                 }
             }
         }
@@ -514,6 +531,7 @@ final class PluginManager {
         guard let supervisor = supervisors.removeValue(forKey: id) else { return }
         supervisor.stop()
         frontSent[id] = nil
+        topicCardMemos[id] = nil
         frontTimers.removeValue(forKey: id)?.cancel()
         update(id) { $0.runState = .stopped }
         failRequests(of: id)
@@ -574,6 +592,56 @@ final class PluginManager {
         default:
             return refuse("unknown request")
         }
+    }
+
+    // MARK: - A topic's card data (`singularity.topic.*`)
+
+    /// Answers `singularity.topic.items`, `.card`, `.stage`, `.context` and `.reportConnectors`
+    /// (`name` "topic.items" …) for the running plugin `id`. Refused unless the plugin is approved
+    /// with `topics` (its manifest and its approval, read here whatever host.ts thought); the rest
+    /// (an open topic in a Space with Topics on, the topic's own tabs, a page the plugin shows) is
+    /// the app's (`topicRequestHandler`, `AppState.answerTopicRequest`).
+    func answerTopicRequest(pluginID id: String, name: String, payload: JSONValue) async -> JSONValue {
+        func refuse(_ why: String) -> JSONValue { .object(["ok": .bool(false), "error": .string(why)]) }
+        guard let plugin = plugin(id), plugin.status == .approved, plugin.validManifest != nil,
+              case .object(let fields) = payload else { return refuse("not allowed") }
+        guard topicsApproved(id) else { return refuse("needs the topics permission") }
+        guard let handler = topicRequestHandler else { return refuse("not available") }
+        let answer = await handler(id, name, fields)
+        // Checked again after any wait: a plugin that stopped or lost `topics` meanwhile gets nothing.
+        guard self.plugin(id)?.status == .approved, topicsApproved(id) else { return refuse("needs the topics permission") }
+        return answer
+    }
+
+    /// The page the plugin shows for `topic` (`onTopicPost`'s rule: an existing host only; this
+    /// never makes one, so it never evicts another).
+    func showsTopicPage(_ id: String, topic: UUID) -> Bool {
+        pageHosts[PageKey(pluginID: id, topic: topic)] != nil
+    }
+
+    /// The topics whose page plugin `id` shows now.
+    func shownTopicPages(_ id: String) -> [UUID] {
+        pageHosts.keys.compactMap { $0.pluginID == id ? $0.topic : nil }
+    }
+
+    /// Plugins whose topic card data and change events count now: approved with `topics` and running.
+    func pluginsWithTopicCards() -> [String] {
+        plugins.map(\.id).filter { topicsApproved($0) && plugin($0)?.status == .approved && supervisors[$0]?.state == .running }
+    }
+
+    /// `singularity.topic.onChange`: the topic's strip as `topic.items` would answer it now.
+    func sendTopicChange(_ id: String, topic: UUID, items: JSONValue) {
+        guard topicsApproved(id), let supervisor = supervisors[id], supervisor.state == .running else { return }
+        supervisor.send(.topicChanged(topic: topic.uuidString, items: items))
+    }
+
+    /// A card given less than a second ago for this plugin and tab (`TopicCards.CardMemo`).
+    func recentTopicCard(_ id: String, tab: UUID) -> JSONValue? {
+        topicCardMemos[id]?.recent(tab, now: now())
+    }
+
+    func storeTopicCard(_ id: String, tab: UUID, answer: JSONValue) {
+        topicCardMemos[id, default: TopicCards.CardMemo()].store(tab, answer: answer, now: now())
     }
 
     /// Sends a page script's message to the plugin's background program and waits for its reply.

@@ -37,7 +37,8 @@ public enum InboxText {
         return shorten(trimmed, limit: limit)
     }
 
-    private static func isForbidden(_ s: Unicode.Scalar) -> Bool {
+    /// A control character, a direction override or invisible formatting: never shown.
+    public static func isForbidden(_ s: Unicode.Scalar) -> Bool {
         if s.properties.generalCategory == .control { return true }
         switch s.value {
         case 0x200B...0x200F, 0x202A...0x202E, 0x2060, 0x2066...0x2069, 0xFEFF: return true

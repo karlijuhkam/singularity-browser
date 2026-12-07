@@ -441,7 +441,7 @@ public final class PluginProcess: @unchecked Sendable {
                 send(.reply(requestID: requestID, payload: .object(["ok": .bool(false), "error": .string("not available")])))
             }
         case .pageMessage, .commandResult, .panelMessage, .programStarted, .programFailed, .programOutput, .programExit,
-             .frontChanged:
+             .frontChanged, .topicChanged:
             let line = (try? JSONEncoder().encode(message)).map { String(decoding: $0.prefix(200), as: UTF8.self) } ?? ""
             log("error", "ignored a message the app sends, not the plugin: \(line)")
         case .ask:
@@ -576,12 +576,7 @@ public final class PluginProcess: @unchecked Sendable {
             }
             environment["CLAUDE_CONFIG_DIR"] = configDirectory
             // The topic folder's project, while it is a folder; else the data folder.
-            if let project = context.workingDirectory.map({ ProgramTopicContext.expand($0, home: home) }) {
-                var isDirectory: ObjCBool = false
-                if FileManager.default.fileExists(atPath: project, isDirectory: &isDirectory), isDirectory.boolValue {
-                    directory = project
-                }
-            }
+            directory = context.directory(home: home, dataFolder: directory)
         }
         let running: RunningProgram
         do {
@@ -711,7 +706,7 @@ public final class PluginProcess: @unchecked Sendable {
 
     /// realpath(3): absolute, symlinks resolved, /var -> /private/var. (URL.resolvingSymlinksInPath
     /// does the opposite for /private/var, which the sandbox would not match.)
-    static func realPath(_ url: URL) throws -> String {
+    public static func realPath(_ url: URL) throws -> String {
         var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
         guard realpath(url.path, &buffer) != nil else { throw PluginError.missingFile(url.path) }
         return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)

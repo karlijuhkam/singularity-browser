@@ -1,0 +1,259 @@
+import AppKit
+import SingularityCore
+
+/// In memory, per run: what the topic plugin's card data remembers (`AppState+TopicCards`).
+@MainActor
+final class TopicCardMemory {
+    /// What each (plugin, topic) was last sent by `onChange`, and the 4-a-second limit per plugin.
+    var lastSent: [String: [UUID: JSONValue]] = [:]
+    var gates: [String: TopicCards.ChangeGate] = [:]
+    var waits: [String: [UUID: Task<Void, Never>]] = [:]
+    /// The claude.ai connectors a topic plugin reported for each Space's account (R-2).
+    var reportedConnectors: [UUID: [ReportedConnector]] = [:]
+    /// Tests only: a page's picture without a live web view (never renders a window).
+    var snapshotOverride: ((UUID) async -> CGImage?)?
+}
+
+/// The data a plugin with `topics` draws its stream page's cards from (plan 2, Task 7):
+/// `singularity.topic.items(topicID)`, `.card(tabID)`, `.stage(topicID, tabID)`,
+/// `.context(topicID)`, `.reportConnectors(topicID, list)` and `.onChange(cb)`.
+///
+/// Every request needs `topics` approved (`PluginManager.answerTopicRequest`) and an open topic in
+/// a Space with Topics on (`topicProgramContext`, else "not a topic"). The tabs it reaches are the
+/// ones its topic agent reaches (`topicTabIDs`, `TopicScope`), less what agents never see: notes,
+/// homes, plugin pages and pages on a site the owner switched the plugin off for (as `topic_info`).
+/// `items` and `card` also need a page of that topic the plugin shows (an existing page host;
+/// never made here). Everything from a page or a terminal is untrusted and is cleaned
+/// (`TopicCards`); the plugin's page must still draw it as text.
+extension AppState {
+    static let topicCardNotATopic = "not a topic"
+    static let topicCardNoPage = "no page for this topic"
+    /// `AgentToolbox.notInTopic`'s words: nothing about the tab, the same for every tab.
+    static let topicCardNotInTopic = "That tab is not in this topic."
+
+    func answerTopicRequest(pluginID: String, name: String, fields: [String: JSONValue]) async -> JSONValue {
+        func refuse(_ why: String) -> JSONValue { .object(["ok": .bool(false), "error": .string(why)]) }
+        func uuid(_ key: String) -> UUID? {
+            guard case .string(let text)? = fields[key] else { return nil }
+            return UUID(uuidString: text)
+        }
+        switch name {
+        case "topic.items":
+            guard let topic = uuid("topicID"), topicProgramContext(topic) != nil else { return refuse(Self.topicCardNotATopic) }
+            guard plugins.showsTopicPage(pluginID, topic: topic) else { return refuse(Self.topicCardNoPage) }
+            guard let items = topicCardItems(topic, pluginID: pluginID) else { return refuse(Self.topicCardNotATopic) }
+            return .object(["ok": .bool(true), "items": TopicCards.itemsJSON(items)])
+        case "topic.card":
+            guard let tab = uuid("tabID"), let topic = shownTopic(of: tab, pluginID: pluginID) else {
+                return refuse(Self.topicCardNotInTopic)
+            }
+            // The gates first, then the last answer: a tab that left the topic gets nothing kept.
+            if let recent = plugins.recentTopicCard(pluginID, tab: tab) { return recent }
+            guard let card = await topicCard(tab, topic: topic, pluginID: pluginID) else { return refuse(Self.topicCardNotInTopic) }
+            let answer: JSONValue = .object(["ok": .bool(true), "card": card])
+            plugins.storeTopicCard(pluginID, tab: tab, answer: answer)
+            return answer
+        case "topic.stage":
+            guard let topic = uuid("topicID"), topicProgramContext(topic) != nil else { return refuse(Self.topicCardNotATopic) }
+            guard let tab = uuid("tabID"), topicCardItems(topic, pluginID: pluginID)?.contains(where: { $0.tabID == tab }) == true else {
+                return refuse(Self.topicCardNotInTopic)
+            }
+            // A click on a card, but the plugin may call this at any time: an agent's selection
+            // (R-24), never the owner's. No keyboard, nothing held handed back.
+            let shown = showTopicTab(tab, topic: topic) == .shown
+            return .object(["ok": .bool(true), "shown": .bool(shown)])
+        case "topic.context":
+            guard let topic = uuid("topicID"), let context = topicProgramContext(topic),
+                  let space = space(context.spaceID),
+                  let thread = threads.threads.first(where: { $0.id == topic }) else { return refuse(Self.topicCardNotATopic) }
+            // As `PluginProcess` names it when it starts the topic's program there.
+            let dataURL = plugins.paths.pluginsDataDirectory(pluginID)
+            let dataFolder = (try? PluginProcess.realPath(dataURL)) ?? dataURL.path
+            return .object(["ok": .bool(true), "context": .object([
+                "title": .string(InboxText.clean(thread.title, limit: TopicCards.titleLimit)),
+                "spaceSlug": .string(space.slug),
+                "connectors": .array(space.topicConnectors.map(JSONValue.string)),
+                "cwd": .string(context.directory(home: NSHomeDirectory(), dataFolder: dataFolder)),
+            ])])
+        case "topic.reportConnectors":
+            guard let topic = uuid("topicID"), let context = topicProgramContext(topic) else { return refuse(Self.topicCardNotATopic) }
+            guard case .array(let list)? = fields["connectors"] else { return refuse("connectors must be a list of {name, url}") }
+            // Only well-formed entries, and no more than a few hundred are looked at.
+            let given: [(name: String, url: String)] = list.prefix(500).compactMap { entry in
+                guard case .object(let item) = entry, case .string(let url)? = item["url"] else { return nil }
+                if case .string(let name)? = item["name"] { return (name, url) }
+                return ("", url)
+            }
+            let kept = TopicCards.cleanConnectors(given)
+            topicCards.reportedConnectors[context.spaceID] = kept
+            return .object(["ok": .bool(true), "kept": .number(Double(kept.count))])
+        default:
+            return refuse("unknown request")
+        }
+    }
+
+    /// Read-only: the connectors a topic plugin last reported for the Space's account (names next
+    /// to the Edit Space list's addresses). Empty until one reported.
+    func reportedConnectors(spaceID: UUID) -> [(name: String, url: String)] {
+        (topicCards.reportedConnectors[spaceID] ?? []).map { ($0.name, $0.url) }
+    }
+
+    // MARK: - The topic's items
+
+    /// The topic's strip as plugin `pluginID` may know it: its topic agent's tabs (`topicTabIDs`),
+    /// less what agents never see. nil when it isn't an open topic in a Space with Topics on.
+    func topicCardItems(_ topic: UUID, pluginID: String) -> [TopicItem]? {
+        guard let context = topicProgramContext(topic), let space = space(context.spaceID),
+              let thread = threads.threads.first(where: { $0.id == topic }),
+              case .resolved(_, let folderID) = thread.pointer,
+              let allowed = topicTabIDs(topic, spaceID: space.id) else { return nil }
+        return TopicRules.strip(folderID: folderID, space: space, board: threadFacts.board).filter { item in
+            guard allowed.contains(item.tabID), let tab = space.tab(item.tabID) else { return false }
+            return topicCardMayShow(tab, in: space, pluginID: pluginID)
+        }
+    }
+
+    /// Not hidden from agents (a note, a home, a plugin's page), and not on a site the owner
+    /// switched the plugin off for (by the live address and the stored one, as the door does).
+    private func topicCardMayShow(_ tab: BrowserTab, in space: Space, pluginID: String) -> Bool {
+        guard !tab.isHiddenFromAgents else { return false }
+        let addresses: [URL]
+        switch tab.kind {
+        case .web, .artifact: addresses = [web.existingController(tab.id)?.webView.url, tab.url].compactMap { $0 }
+        case .terminal, .plugin, .note, .home: addresses = []
+        }
+        return !addresses.contains { PluginReach.siteIsOff(space, pluginID: pluginID, url: $0) }
+    }
+
+    /// The topic whose page the plugin shows and whose items hold `tab`, else nil.
+    private func shownTopic(of tab: UUID, pluginID: String) -> UUID? {
+        plugins.shownTopicPages(pluginID).first { topic in
+            topicCardItems(topic, pluginID: pluginID)?.contains(where: { $0.tabID == tab }) == true
+        }
+    }
+
+    // MARK: - A card
+
+    /// A page: `{kind: "page", title, host, jpeg?}`; a terminal: `{kind: "terminal", title, state,
+    /// rows}`. nil when the tab left the topic (or its page) while the picture was taken.
+    private func topicCard(_ tabID: UUID, topic: UUID, pluginID: String) async -> JSONValue? {
+        guard let item = topicCardItems(topic, pluginID: pluginID)?.first(where: { $0.tabID == tabID }),
+              let tab = space(topicProgramContext(topic)?.spaceID ?? UUID())?.tab(tabID) else { return nil }
+        let title = JSONValue.string(InboxText.clean(item.title, limit: TopicCards.titleLimit))
+        switch tab.kind {
+        case .terminal:
+            let rows = terminalHandle(tabID).map { $0.isRunning ? $0.lastRows(TopicCards.terminalRows * 3) : [] } ?? []
+            return .object([
+                "kind": .string("terminal"), "title": title,
+                "state": .string((item.board?.state ?? .unknown).rawValue),
+                "rows": .array(TopicCards.cleanRows(rows).map(JSONValue.string)),
+            ])
+        case .web, .artifact:
+            let image = await topicSnapshot(tabID)
+            // As things are now, after the wait: still this topic's, still on its shown page.
+            guard plugins.showsTopicPage(pluginID, topic: topic),
+                  let now = topicCardItems(topic, pluginID: pluginID)?.first(where: { $0.tabID == tabID }),
+                  let current = space(topicProgramContext(topic)?.spaceID ?? UUID())?.tab(tabID) else { return nil }
+            let address = web.existingController(tabID)?.webView.url ?? current.url
+            var card: [String: JSONValue] = [
+                "kind": .string("page"),
+                "title": .string(InboxText.clean(now.title, limit: TopicCards.titleLimit)),
+                "host": .string(InboxText.clean(address?.host ?? "", limit: TopicCards.hostLimit)),
+            ]
+            if let image, let jpeg = await Self.fitJPEGOffMain(image) {
+                card["jpeg"] = .string(jpeg.base64EncodedString())
+            }
+            return .object(card)
+        case .plugin, .note, .home:
+            return nil
+        }
+    }
+
+    /// The page's picture as it is drawn now. Only a web view that already exists: a card never
+    /// makes or loads a page. nil when there is none or WebKit can't draw it.
+    private func topicSnapshot(_ tabID: UUID) async -> CGImage? {
+        if let override = topicCards.snapshotOverride { return await override(tabID) }
+        guard let controller = web.existingController(tabID),
+              let image = try? await controller.webView.takeSnapshot(configuration: nil) else { return nil }
+        return image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
+
+    private nonisolated static func fitJPEGOffMain(_ image: CGImage) async -> Data? {
+        await Task.detached(priority: .userInitiated) { TopicCards.fitJPEG(image) }.value
+    }
+
+    // MARK: - Change events
+
+    /// Watches what the strips of the topics whose page a plugin shows are made of (the Spaces'
+    /// tabs, the threads, the terminal board) and sends `topicChanged` when one changes, at most
+    /// 4 a second per topic, the newest state last. Re-arms itself: `withObservationTracking`
+    /// fires once per registration.
+    func watchTopicStrips() {
+        let strips = withObservationTracking {
+            currentTopicStrips()
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.watchTopicStrips() }
+        }
+        deliverTopicStrips(strips)
+    }
+
+    /// Per plugin with `topics`, per topic whose page it shows: the items JSON now.
+    private func currentTopicStrips() -> [String: [UUID: JSONValue]] {
+        // Read whatever happens, so a later change is seen even while no page is open now.
+        _ = spaces
+        _ = threads.threads
+        _ = inbox.boardRevision
+        var strips: [String: [UUID: JSONValue]] = [:]
+        for pluginID in plugins.pluginsWithTopicCards() {
+            for topic in plugins.shownTopicPages(pluginID) {
+                guard let items = topicCardItems(topic, pluginID: pluginID) else { continue }
+                strips[pluginID, default: [:]][topic] = TopicCards.itemsJSON(items)
+            }
+        }
+        return strips
+    }
+
+    private func deliverTopicStrips(_ strips: [String: [UUID: JSONValue]]) {
+        // Gone pages and stopped plugins: forget them (a page made again starts over).
+        for (pluginID, sent) in topicCards.lastSent {
+            for topic in sent.keys where strips[pluginID]?[topic] == nil {
+                topicCards.lastSent[pluginID]?[topic] = nil
+                topicCards.gates[pluginID]?.forget(topic)
+                topicCards.waits[pluginID]?.removeValue(forKey: topic)?.cancel()
+            }
+        }
+        for (pluginID, topics) in strips {
+            for (topic, items) in topics where topicCards.lastSent[pluginID]?[topic] != items {
+                offerTopicChange(pluginID, topic: topic, items: items)
+            }
+        }
+    }
+
+    private func offerTopicChange(_ pluginID: String, topic: UUID, items: JSONValue) {
+        var gate = topicCards.gates[pluginID] ?? TopicCards.ChangeGate()
+        let offer = gate.offer(topic, now: plugins.now())
+        topicCards.gates[pluginID] = gate
+        switch offer {
+        case .sendNow:
+            topicCards.lastSent[pluginID, default: [:]][topic] = items
+            plugins.sendTopicChange(pluginID, topic: topic, items: items)
+        case .later(let due):
+            topicCards.waits[pluginID, default: [:]][topic] = Task { @MainActor [weak self] in
+                let wait = max(0, due.timeIntervalSince(self?.plugins.now() ?? due))
+                try? await Task.sleep(for: .milliseconds(Int(wait * 1000) + 5))
+                guard !Task.isCancelled, let self else { return }
+                self.topicCards.waits[pluginID]?[topic] = nil
+                self.topicCards.gates[pluginID]?.sent(topic, now: self.plugins.now())
+                // What the strip is now, if the page is still there and it differs from the last sent.
+                guard self.plugins.pluginsWithTopicCards().contains(pluginID),
+                      self.plugins.showsTopicPage(pluginID, topic: topic),
+                      let items = self.topicCardItems(topic, pluginID: pluginID).map(TopicCards.itemsJSON),
+                      self.topicCards.lastSent[pluginID]?[topic] != items else { return }
+                self.topicCards.lastSent[pluginID, default: [:]][topic] = items
+                self.plugins.sendTopicChange(pluginID, topic: topic, items: items)
+            }
+        case .alreadyWaiting:
+            break
+        }
+    }
+}

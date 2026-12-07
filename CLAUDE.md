@@ -153,7 +153,9 @@ Sources/
                      others / agent working, a topic's strip of tabs in sidebar order, the first stage item),
                      TopicMemory (per topic: which tab is on the stage and whether the stage is open; each
                      window's back/forward history, 50 long), TopicScope (what a topic's agent may reach), TopicToolRules
-                     (its `topic_*` tools: Esc/Ctrl-C only, the start command, its file's cleaning, the 10 s merge)
+                     (its `topic_*` tools: Esc/Ctrl-C only, the start command, its file's cleaning, the 10 s merge),
+                     TopicCards (the topic plugin's card data: the 480 px / 60 KB JPEG, a terminal's last 12 clean
+                     rows, the items' JSON, one card a second per tab, 4 change events a second per topic, reported connectors)
     Plugins/         PluginManifest, SitePattern, CommandPolicy, PluginPackages, PluginApproval (fingerprint, status,
                      development mode), SandboxProfile, PluginProcess (supervised Bun), CommandBroker, FillGuard,
                      PluginScan (scan → status, launch decision, status texts), PluginPage (page-message checks),
@@ -250,7 +252,8 @@ Sources/
                      plugin's page for that topic, one page host per topic, the last six entered kept, with its
                      agent's approval cards; "Where I left off" while no plugin with `topics` is installed;
                      "Shown in another window" when another window has it live). `AppState+Topics` (entering, making and closing topics, the stage, a
-                     selection in topic mode, repin after a Space switch), `AppState+TopicCommands` (⌃⌘T,
+                     selection in topic mode, repin after a Space switch), `AppState+TopicCards` (`singularity.topic.items/card/stage/context/reportConnectors/onChange`: a topic agent's
+                     tabs less what agents never see; stage is an agent's selection, R-24), `AppState+TopicCommands` (⌃⌘T,
                      Previous/Next Topic ⌃⌘[ ⌃⌘], Topic Above/Below ⌃⌘↑↓, palette items, Make Topic, Edit Space save)
     Split/           SplitViews (recursive panes + draggable gaps), PaneContainerView (hosts a tab's view; drop
                      overlay during tab drags; click-to-focus monitor), PaneDragHandle (pane header drag source;
