@@ -4,7 +4,7 @@
 
 **Goal:** A window can switch from classic to **topics mode**: the sidebar lists the Space's topics (threads with `topic: true`) grouped by who holds them, and entering one shows the topic view — header, strip of the topic's items, a stream column and a stage that shows one item live — with instant switching that keeps each topic's place.
 
-**Architecture:** A topic is a thread file plus its sidebar folder (spec "Topic"). Pure rules go in `SingularityCore/Topics/` (which threads are topics, groups, the strip, per-topic view memory); the window's mode and selected topic go in `BrowserWindowState`; the view is a new per-window layout in `MainView`, like the overview. The stage hosts the selected item's existing tab view (`WebViewRegistry` / `TerminalRegistry`), so the live view moves, nothing is duplicated. The stream column in this plan shows the topic's "Where I left off" and a placeholder; plan 2 puts the topic agent's plugin page there.
+**Architecture:** A topic is a thread file plus its sidebar folder (spec "Topic"). Pure rules go in `SingularityCore/Topics/` (which threads are topics, groups, the strip, per-topic view memory); the window's mode and selected topic go in `BrowserWindowState`; the view is a new per-window layout in `MainView`, like the overview. The stage hosts the selected item's existing tab view (`WebViewRegistry` / `TerminalRegistry`), so the live view moves, nothing is duplicated. The stream column is a slot (`TopicStreamSlot`) that plan 2 fills with the topic agent's plugin page; plans 1 and 2 ship together, so the owner never sees the topic view without the agent.
 
 **Tech Stack:** Swift 6, SwiftUI + AppKit, Swift Testing; no new dependencies.
 
@@ -206,7 +206,7 @@
 ### Task 7: The topic view and topic sidebar
 
 **Files:**
-- Create: `Sources/Singularity/Topics/TopicView.swift` (header + strip + stream column + stage), `Sources/Singularity/Topics/TopicStrip.swift`, `Sources/Singularity/Topics/TopicSidebar.swift`, `Sources/Singularity/Topics/TopicStreamPlaceholder.swift`
+- Create: `Sources/Singularity/Topics/TopicView.swift` (header + strip + stream column + stage), `Sources/Singularity/Topics/TopicStrip.swift`, `Sources/Singularity/Topics/TopicSidebar.swift`, `Sources/Singularity/Topics/TopicStreamSlot.swift`
 - Modify: `Sources/Singularity/App/MainView.swift` (`browser(windowWidth:)`: overview, else topics layout when `windowMode == .topics`, else `sidebarAndPage`)
 - Test: `Tests/SingularityAppTests/TopicViewTests.swift`
 
@@ -216,7 +216,7 @@
   - Header row: `<Space> › <title>`, right side "waiting on: you / <name> / agent" from holder/waiting-on.
   - Strip under the header: one pill per `TopicItem`; page pill = favicon + title (cut to 40); terminal pill = state dot (accent working, orange waiting, grey otherwise) + title; one-off = dashed border with a "Keep" button on hover; a pill click calls `putOnStage`. A "+" at the end opens the palette in the topic (new tabs from it land in the topic folder; mark `isOneOff` only for pages opened from a link elsewhere — plan 3; here every new tab is kept).
   - Body: stage closed → stream column full width; stage open → stream column 40% (min 320 pt) | stage. The stage hosts the selected tab exactly as `ContentArea` hosts a lone tab (reuse its pane view; no new hosting code). A close button on the stage calls `closeStage`.
-  - Stream column (this plan): `TopicStreamPlaceholder` shows "Where I left off" (`Text(verbatim:)`, cleaned), the `## Sources` lines, and the line "The topic agent comes here in the next step." (plain, not a TODO in code).
+  - Stream column: `TopicStreamSlot(topicID:)`, a view plan 2 Task 5 fills with the topic agent's page. Until then it draws only the topic's "Where I left off" (`Text(verbatim:)`, cleaned) so the view is testable; it is never released on its own (plans 1 and 2 ship together).
   - Sidebar: Space rail unchanged; the tab list's place shows `TopicSidebar`: a "New topic" field at the top (Return → `makeTopic`), then groups "Waiting on you · n", "Agent working · n", "Waiting on others · n", each collapsible; only "Waiting on you" is open by default. Collapsed state per group lives in `AppSettings` (`collapsedTopicGroups: [String]`), so it is the same in every window.
   - Animations: entering a topic and stage open/close use one `.easeInOut(duration: 0.18)`; no animation when Reduce Motion is on.
   - Empty state (Space with Topics on and no topics): the New topic field centred with one line "Write a ticket, a PR link or a few words."
