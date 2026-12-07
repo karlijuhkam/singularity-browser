@@ -374,6 +374,73 @@ struct TopicPageTests {
         #expect(rig.manager.topicPageHosts(of: id).isEmpty)
     }
 
+    /// A topic file that fails to read in one scan (an iCloud file while offline) is not a closed
+    /// topic: its program and page stay. A file closed in the same scan still ends.
+    @Test(.timeLimit(.minutes(2))) func unreadableTopicFileKeepsAgent() async throws {
+        let rig = try await makeRig(topicCount: 2)
+        defer { finish(rig) }
+        let (a, b) = (rig.topics[0], rig.topics[1])
+        let pageA = try enter(rig, a)
+        let pageB = try enter(rig, b)
+        for topic in [a, b] { try await startProgram(rig, topic) }
+
+        // t0 changed elsewhere (new size and date, so it must be read again), then can't be read.
+        let fm = FileManager.default
+        let t0 = rig.threads.appending(path: "t0.md")
+        let handle = try FileHandle(forWritingTo: t0)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("More.\n".utf8))
+        try handle.close()
+        try fm.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: t0.path)
+        try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: t0.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: t0.path) }
+        #expect((try? Data(contentsOf: t0)) == nil)
+        // t1 closed in the same scan: the list does change, so the check runs.
+        let closed = rig.threads.appending(path: "Closed", directoryHint: .isDirectory)
+        try fm.createDirectory(at: closed, withIntermediateDirectories: true)
+        try fm.moveItem(at: rig.threads.appending(path: "t1.md"), to: closed.appending(path: "t1.md"))
+
+        await rig.state.threads.rescan()
+        try await waitUntil("t1's program to end") { rig.manager.topicPrograms(of: id)[b] == nil }
+        #expect(isTornDown(pageB))
+        #expect(rig.state.threads.threads.contains { $0.id == a })
+        #expect(rig.manager.topicPrograms(of: id)[a] != nil)
+        #expect(rig.manager.topicPageHosts(of: id)[a] === pageA)
+        #expect(!isTornDown(pageA))
+    }
+
+    /// Moving the threads folder (with its files) keeps every topic's program and page.
+    @Test(.timeLimit(.minutes(2))) func movingThreadsFolderKeepsTopicAgents() async throws {
+        let rig = try await makeRig(topicCount: 2)
+        defer { finish(rig) }
+        let a = rig.topics[0]
+        let pageA = try enter(rig, a)
+        try await startProgram(rig, a)
+        try await startProgram(rig, rig.topics[1])
+
+        let newFolder = rig.appRoot.appending(path: "vault", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: newFolder, withIntermediateDirectories: true)
+        rig.state.askThreadsFolderMove = { _, _ in .move }
+        let change = try #require(rig.state.changeThreadsFolder(to: newFolder.path))
+        // Right after the swap, before the new folder is read, nothing has ended.
+        #expect(rig.manager.topicPrograms(of: id)[a] != nil)
+        await change.value
+
+        #expect(rig.state.threads.threads.contains { $0.id == a })
+        #expect(rig.manager.topicPrograms(of: id)[a] != nil)
+        #expect(rig.manager.topicPrograms(of: id)[rig.topics[1]] != nil)
+        #expect(rig.manager.topicPageHosts(of: id)[a] === pageA)
+        #expect(!isTornDown(pageA))
+
+        // A topic closed in the new folder still ends.
+        let closed = newFolder.appending(path: "Closed", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: closed, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: newFolder.appending(path: "t0.md"), to: closed.appending(path: "t0.md"))
+        await rig.state.threads.rescan()
+        try await waitUntil("t0's program to end") { rig.manager.topicPrograms(of: id)[a] == nil }
+        #expect(isTornDown(pageA))
+    }
+
     @Test(.timeLimit(.minutes(3))) func pagesCappedAtSix() async throws {
         let rig = try await makeRig(topicCount: 7)
         defer { finish(rig) }

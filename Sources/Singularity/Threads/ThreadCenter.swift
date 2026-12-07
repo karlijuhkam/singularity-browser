@@ -167,7 +167,10 @@ final class ThreadCenter {
     }
 
     /// Reads the thread files of `root`; nil when the folder isn't there or can't be listed.
-    /// Files whose date and size match `cache` are not read again.
+    /// Files whose date and size match `cache` are not read again. A listed file that can't be
+    /// read now (an iCloud file while offline, a coordinated read that failed) keeps its last-read
+    /// record: it is still there, and dropping it would look like a closed topic and end its agent.
+    /// A file that is no longer listed is gone.
     nonisolated static func read(root: URL, cache: [String: FileRecord]) -> [String: FileRecord]? {
         let manager = FileManager.default
         var isDirectory: ObjCBool = false
@@ -179,9 +182,12 @@ final class ThreadCenter {
         var result: [String: FileRecord] = [:]
         for path in paths where ThreadFolder.isThreadFile(relativePath: path) {
             // Containment: no "..", no link that leaves the folder (`NoteFiles`' rules).
-            guard let file = ThreadFolder.file(path, root: root),
-                  let attributes = try? manager.attributesOfItem(atPath: file.path),
-                  attributes[.type] as? FileAttributeType == .typeRegular else { continue }
+            guard let file = ThreadFolder.file(path, root: root) else { continue }
+            guard let attributes = try? manager.attributesOfItem(atPath: file.path) else {
+                if let known = cache[path] { result[path] = known }
+                continue
+            }
+            guard attributes[.type] as? FileAttributeType == .typeRegular else { continue }
             let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
             let modified = attributes[.modificationDate] as? Date ?? .distantPast
             let created = attributes[.creationDate] as? Date ?? modified
@@ -193,7 +199,10 @@ final class ThreadCenter {
                 result[path] = FileRecord(path: path, text: nil, modified: modified, created: created, size: size)
                 continue
             }
-            guard let data = coordinatedRead(file) else { continue }
+            guard let data = coordinatedRead(file) else {
+                if let known = cache[path] { result[path] = known }
+                continue
+            }
             // Not UTF-8: read what can be read (the writer refuses to write such a file).
             let text = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
             result[path] = FileRecord(path: path, text: text, modified: modified, created: created, size: size)

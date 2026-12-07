@@ -520,6 +520,9 @@ extension AppState {
             self.replaceThreadCenter(with: center)
             center.start()
             await center.rescan()
+            // The new folder has been read: topics not in it (left behind, not moved) end now, even
+            // if its list didn't change from empty. Not while it is missing: that proves nothing.
+            if center.folderMissing == nil { self.endGoneTopicAgents() }
             if self.threadsFolderProblem == Self.changeUnderWay { self.threadsFolderProblem = nil }
             self.threadsFolderChange = nil
         }

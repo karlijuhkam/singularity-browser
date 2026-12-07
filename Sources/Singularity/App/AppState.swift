@@ -466,11 +466,12 @@ final class AppState {
     }
 
     /// Puts a new threads center in place of the old one, which must already be stopped
-    /// (`changeThreadsFolder`; `threads` can only be set here).
+    /// (`changeThreadsFolder`; `threads` can only be set here). Ends no topic agent: the new
+    /// center's list is empty until its first scan, and threads moved with the folder keep their
+    /// ids. `changeThreadsFolder` checks once the new folder has been read.
     func replaceThreadCenter(with center: ThreadCenter) {
         threads = center
         center.onChange = { [weak self] in self?.endGoneTopicAgents() }
-        endGoneTopicAgents()
     }
 
     /// Where a line captured now attaches: the front browser window's Space and the folder its

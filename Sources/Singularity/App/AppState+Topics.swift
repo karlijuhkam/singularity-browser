@@ -395,7 +395,8 @@ extension AppState {
     /// folder that exists in a Space with Topics on (`topicProgramContext` nil), whatever the path:
     /// its file closed, moved to `Closed/` or deleted by someone else, Topics switched off, its
     /// Space or folder deleted. Called when the thread list changes, when a Space's Topics switch
-    /// changes, after a Space is deleted, and when the threads folder is replaced.
+    /// changes, after a Space is deleted, and once a new threads folder has been read. A file that
+    /// merely failed to read stays in the list (`ThreadCenter.read`), so it ends nothing.
     func endGoneTopicAgents() {
         plugins.endTopics { [weak self] topic in self?.topicProgramContext(topic) == nil }
     }
