@@ -39,13 +39,17 @@ struct TopicView: View {
                             Divider()
                             TopicStage(space: space)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                // Inserted inside an animated change, SwiftUI would fade it in by
+                                // default; the live page appears at once and only the stream's
+                                // width moves.
+                                .transition(.identity)
                         }
                     }
                 }
             }
             .background(.background)
-            // The column's width moves, the live view is not rebuilt: no `.transition` or `.id` on
-            // the stage (that would reload the page or flash blank).
+            // The column's width moves, the live view is not rebuilt: no `.id` on the stage and no
+            // fade (that would reload the page or flash blank).
             .animation(reduceMotion ? nil : Self.motion, value: stageOpen)
             .animation(reduceMotion ? nil : Self.motion, value: topic.id)
         } else {
@@ -133,10 +137,14 @@ private struct TopicStage: View {
                     // The same pane a lone tab gets in classic mode: no new hosting code.
                     TabContentView(tab: tab)
                 } else {
-                    Color.clear
+                    // Not expected (a selection in topic mode goes on the stage:
+                    // `followSelectionOntoStage`), but never a blank stage: name it and offer it.
+                    StageNote(title: tab.displayTitle, line: "Not on the stage", button: "Show") {
+                        state.putOnStage(stageID, in: windowID)
+                    }
                 }
             } else {
-                Color.clear
+                StageNote(title: nil, line: "Nothing on the stage", button: nil) {}
             }
             Button {
                 state.closeStage(in: windowID)
@@ -160,14 +168,30 @@ private struct ShownElsewhere: View {
     let tab: BrowserTab
 
     var body: some View {
+        StageNote(title: tab.displayTitle, line: "Shown in another window", button: "Show Here") {
+            state.bringStageHere(in: windowID)
+        }
+    }
+}
+
+/// A native note in the stage's place: the item's title (untrusted: cleaned), one line, a button.
+private struct StageNote: View {
+    let title: String?
+    let line: String
+    let button: String?
+    let action: () -> Void
+
+    var body: some View {
         VStack(spacing: 10) {
-            Text(verbatim: InboxText.clean(tab.displayTitle, limit: 120))
-                .font(.headline)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-            Text(verbatim: "Shown in another window")
+            if let title {
+                Text(verbatim: InboxText.clean(title, limit: 120))
+                    .font(.headline)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+            }
+            Text(verbatim: line)
                 .foregroundStyle(.secondary)
-            Button("Show Here") { state.bringStageHere(in: windowID) }
+            if let button { Button(button, action: action) }
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

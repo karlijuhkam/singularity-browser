@@ -77,6 +77,12 @@ final class AppState {
     @ObservationIgnored var topicEntry: Task<Void, Never>?
     /// Browser windows, the front one first, then the ones that were front before it (in memory).
     @ObservationIgnored var recentFronts: [UUID] = []
+    /// Per window: the Space and selected tab `followSelectionOntoStage` saw last, so it acts only
+    /// on a change of tab within one Space.
+    @ObservationIgnored var topicSelectionSeen: [UUID: (space: UUID, tab: UUID?)] = [:]
+    /// While set (a palette choice from the topic strip's "+"), `followSelectionOntoStage` waits:
+    /// `intoTopicFolder` moves the new tab into the topic and puts it on the stage itself.
+    @ObservationIgnored var topicFollowPaused = false
     /// Asks before closing terminals with a program in front (a tab, a topic): title, warning.
     /// Tests replace it: no real alert.
     @ObservationIgnored var askToCloseTerminals: @MainActor (_ title: String, _ warning: String) -> Bool
@@ -1740,7 +1746,8 @@ final class AppState {
         noteThreadTab()
         feedThreadLeaves()
         plugins.frontDidChange()
-        extensions.selectionChanged(in: space.id)
+        extensions.selectionChanged(in: space.id)        // In topic mode the newly selected tab goes on the stage (or the window follows it).
+        followSelectionOntoStage()
     }
 
     func loadTab(_ tab: BrowserTab, in space: Space) {

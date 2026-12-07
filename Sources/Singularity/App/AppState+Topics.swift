@@ -374,6 +374,42 @@ extension AppState {
         }
     }
 
+    // MARK: - A selection in topic mode
+
+    /// Called at the end of `loadSelectedTab`, where every change of the selected tab ends (New
+    /// Tab, New Terminal, a launcher, the inbox's Go to terminal, a ⌘-click). In a topic-mode front
+    /// window the live view is always on the stage, so a tab selected there must be the stage:
+    /// - an item of the window's topic goes on the stage, and the stage opens;
+    /// - an item of another topic of the Space: the window enters that topic with it on the stage;
+    /// - a tab in no topic: the window goes back to classic, which shows it.
+    /// It acts only when the selected tab changed within one Space since it last looked (per
+    /// window): switching the mode on, a window coming forward or a Space switch (going to a Space,
+    /// not to a tab; `repinFrontStage` handles it) change nothing. The stage tab itself (entering a
+    /// topic, `repinFrontStage`) is left as it is.
+    func followSelectionOntoStage() {
+        guard !topicFollowPaused, let window = frontWindowID, let space = selectedSpace else { return }
+        let seen = topicSelectionSeen[window]
+        topicSelectionSeen[window] = (space.id, space.selectedTabID)
+        guard let selected = space.selectedTabID, let seen, seen.space == space.id, seen.tab != selected,
+              windowMode(in: window) == .topics, selected != stageTabID(in: window) else { return }
+        if let topic = selectedTopic(in: window), topicItems(topic)?.items.contains(where: { $0.tabID == selected }) == true {
+            topicMemory.places[topic.id, default: TopicPlace()].stageTabID = selected
+            topicMemory.places[topic.id]?.stageOpen = true
+            return
+        }
+        let other = TopicRules.topics(in: space, threads: threads.threads).first { topic in
+            topicItems(topic)?.items.contains { $0.tabID == selected } == true
+        }
+        if let other {
+            // `enterTopic` takes the remembered stage when it is one of the topic's items.
+            topicMemory.places[other.id, default: TopicPlace()].stageTabID = selected
+            topicMemory.places[other.id]?.stageOpen = true
+            enterTopic(other.id, in: window)
+        } else {
+            setWindowMode(.classic, in: window)
+        }
+    }
+
     // MARK: - For the topic view
 
     /// What a browser window draws: the overview, the topic view, or classic sidebar and page.
@@ -432,19 +468,23 @@ extension AppState {
             action()
             return
         }
+        topicFollowPaused = true
         action()
+        topicFollowPaused = false
         if palette != nil {
             paletteTargetFolder = folderID
             return
         }
         guard let after = space(spaceID) else { return }
         let made = after.tabs.map(\.id).filter { !before.contains($0) }
-        guard !made.isEmpty else { return }
+        // No new tab (the choice went to an existing tab): the usual rule for a selection.
+        guard !made.isEmpty else { return followSelectionOntoStage() }
         mutateSpace(spaceID) { space in
             for id in made { space.moveTab(id, to: .folder(folderID), atRow: .max) }
         }
         let selected = space(spaceID)?.selectedTabID
         let staged = made.first { $0 == selected } ?? made[0]
+        // The palette is shown only in the front window, so nil (the front window) is its window.
         if spaceID == selectedSpaceID { putOnStage(staged, in: nil) }
     }
 

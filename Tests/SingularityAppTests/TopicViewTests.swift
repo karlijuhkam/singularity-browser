@@ -207,10 +207,79 @@ extension AppTests {
         #expect(TopicLayout.streamWidth(total: 300, stageOpen: true) == 300)
     }
 
+    // MARK: - A selection in topic mode (review fix: the live view is always on the stage)
+
+    /// The bottom row's New Terminal: it lands in the stage tab's folder, the topic's, and goes on
+    /// the stage (never a blank stage with the terminal shown nowhere).
+    @Test func newTerminalInTopicModeEndsOnStage() async throws {
+        let f = try make()
+        defer { finish(f) }
+        try await enterTopic(f, stage: f.page)
+        f.state.closeStage(in: nil)
+        let before = Set(f.work.tabs.map(\.id))
+        f.state.openTerminal()
+        let made = try #require(f.work.tabs.first { !before.contains($0.id) })
+        #expect(made.folderID == f.folderID)
+        #expect(f.state.windowMode(in: nil) == .topics)
+        #expect(f.state.stageTabID(in: nil) == made.id)
+        #expect(f.state.stageIsOpen(in: nil))
+        #expect(f.state.selectedSpace?.selectedTabID == made.id)
+        #expect(f.state.topicStrip(in: nil).contains { $0.tabID == made.id })
+    }
+
+    /// The inbox's Go to a tab in no topic: the window goes back to classic, which shows it.
+    @Test func goToTabOutsideTopicShowsIt() async throws {
+        let f = try make()
+        defer { finish(f) }
+        try await enterTopic(f, stage: f.page)
+        f.state.inbox.goToTerminal(tabID: f.loose, spaceID: f.workID)
+        #expect(f.state.selectedSpace?.selectedTabID == f.loose)
+        #expect(f.state.windowMode(in: nil) == .classic)
+        #expect(f.state.browserLayout(in: nil) == .classic)
+        let (window, host) = try await render(f)
+        defer { close(window) }
+        #expect(hasTabList(host))
+        #expect(panes(host).count == 1) // the loose page, drawn
+    }
+
+    /// Go to a tab of another topic of the Space: the window enters that topic with it on the stage.
+    @Test func goToTabOfAnotherTopicEntersIt() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let first = try await enterTopic(f, stage: f.page)
+        let other = Folder(name: "PLAT-460")
+        f.state.mutateSpace(f.workID) { space in
+            space.folders.append(other)
+            space.moveTab(f.loose, to: .folder(other.id), atRow: .max)
+        }
+        let set: [ThreadKey: String] = [.id: UUID().uuidString, .status: "open", .topic: "true",
+                                        .space: "GWB", .spaceID: f.workID.uuidString,
+                                        .folder: "PLAT-460", .folderID: other.id.uuidString,
+                                        .moved: OverviewModel.stamp(Self.clock), .created: OverviewModel.stamp(Self.clock)]
+        let framed = try #require(ThreadFile.apply(ThreadPatch(set: set), to: ""))
+        try Data((framed + "\n# Second topic\n").utf8).write(to: f.threads.appending(path: "plat-460.md"))
+        await f.state.threads.rescan()
+        let second = try #require(f.state.threads.threads.first { $0.title == "Second topic" })
+        f.state.inbox.goToTerminal(tabID: f.loose, spaceID: f.workID)
+        #expect(f.state.windowMode(in: nil) == .topics)
+        #expect(f.state.selectedTopic(in: nil)?.id == second.id)
+        #expect(f.state.stageTabID(in: nil) == f.loose)
+        #expect(f.state.stageIsOpen(in: nil))
+        #expect(f.state.selectedSpace?.selectedTabID == f.loose)
+        // Back goes to the first topic.
+        #expect(f.state.topicMemory.canGoBack(window: try #require(f.state.frontWindowID)))
+        _ = first
+    }
+
     // MARK: - The sidebar
 
     @Test func collapsedGroupsPersistInSettings() throws {
         let f = try make()
+        var again: AppState?
+        defer {
+            if let again { TestAppState.shutDown(again) } else { TestAppState.shutDown(f.state) }
+            try? FileManager.default.removeItem(at: f.root)
+        }
         // Only "waiting on you" is open by default (R-12).
         #expect(f.state.topicGroupIsOpen(.waitingOnYou))
         #expect(!f.state.topicGroupIsOpen(.waitingOnOthers))
@@ -223,14 +292,11 @@ extension AppTests {
         #expect(Set(f.state.settings.collapsedTopicGroups) == ["waitingOnOthers", "waitingOnYou"])
         // Saved in settings.json: a new app state on the same root reads it back.
         TestAppState.shutDown(f.state)
-        let again = TestAppState.make(root: f.root)
-        defer {
-            TestAppState.shutDown(again)
-            try? FileManager.default.removeItem(at: f.root)
-        }
-        #expect(!again.topicGroupIsOpen(.waitingOnYou))
-        #expect(!again.topicGroupIsOpen(.waitingOnOthers))
-        #expect(again.topicGroupIsOpen(.agentWorking))
+        let reread = TestAppState.make(root: f.root)
+        again = reread
+        #expect(!reread.topicGroupIsOpen(.waitingOnYou))
+        #expect(!reread.topicGroupIsOpen(.waitingOnOthers))
+        #expect(reread.topicGroupIsOpen(.agentWorking))
         // A file without the key gets the default; an empty list stays empty (all open).
         let missing = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
         #expect(missing.collapsedTopicGroups == ["waitingOnOthers", "agentWorking"])
