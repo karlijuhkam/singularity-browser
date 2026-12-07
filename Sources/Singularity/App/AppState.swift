@@ -1714,9 +1714,10 @@ final class AppState {
         let fromAgent = (web.existingController(sourceTabID)?.agentActions ?? 0) > 0
         var tab = BrowserTab.web(url ?? URL(string: "about:blank")!)
         tab.openedByAgent = fromAgent
-        // An agent's pop-up stays in the folder its page is in: a topic's agent may use only its
-        // topic's tabs (`TopicScope`), so one landing among the classic tabs would be out of its reach.
-        if fromAgent, let space = space(spaceID), let source = space.tab(sourceTabID) {
+        // In a Space with Topics on, an agent's pop-up stays in the folder its page is in: a topic's
+        // agent may use only its topic's tabs (`TopicScope`), so one landing among the classic tabs
+        // would be out of its reach. Spaces with Topics off keep classic's place (the Tabs section).
+        if fromAgent, let space = space(spaceID), space.topicsEnabled, let source = space.tab(sourceTabID) {
             tab.folderID = space.folderShowing(source)
         }
         mutateSpace(spaceID) {

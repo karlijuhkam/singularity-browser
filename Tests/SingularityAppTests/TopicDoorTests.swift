@@ -654,5 +654,56 @@ struct TopicDoorTests {
                                    "got \(clicked)")
         #expect(rig.state.space(rig.workID)?.tab(popupID)?.folderID == rig.alphaFolder)
     }
+
+    /// A tab the owner moves out of the topic while the agent's card waits: after the Allow the
+    /// call is refused with the plain answer, and nothing is clicked.
+    @Test(.timeLimit(.minutes(1))) func tabMovedOutWhileCardWaitsIsRefused() async throws {
+        let bench = try BenchServer.start()
+        defer { bench.stop() }
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let alpha = try await alphaCalls(rig)
+        let opened = Self.text(await alpha.call("open", ["url": .string(bench.url("form.html").absoluteString)]))
+        let tabText = try #require(opened.firstMatch(of: /tab_id ([0-9a-f-]{36})/).map { String($0.1) }, "got \(opened)")
+        let tabID = try #require(UUID(uuidString: tabText))
+        let page = Self.text(await alpha.call("read_page", ["tab_id": .string(tabText)]))
+        let ref = try #require(page.firstMatch(of: /\[(\d+)\] checkbox/).map { Int($0.1)! }, "got \(page)")
+        let call = Task { await alpha.call("click", ["tab_id": .string(tabText), "ref": .int(ref)]) }
+        try await waitUntil("the click's approval", limit: .seconds(10)) { !rig.state.inbox.approvals(forPlugin: TopicDoorWorkspace.id).isEmpty }
+        let entry = try #require(rig.state.inbox.approvals(forPlugin: TopicDoorWorkspace.id).first)
+        rig.state.mutateSpace(rig.workID) { $0.moveTab(tabID, to: .open) }
+        try await Task.sleep(for: .milliseconds(600))
+        rig.state.inbox.decideApproval(entry.id, .approved)
+        let result = await call.value
+        #expect(result.isError == true && Self.text(result) == Self.notInTopic, "got \(Self.text(result))")
+        let controller = try #require(rig.state.web.existingController(tabID))
+        let checked = try await controller.webView.evaluateJavaScript("document.querySelector('[name=news]').checked") as? Bool
+        #expect(checked == false)
+    }
+
+    /// Carry (a), the toolbox side: a topic caller whose plugin has no approval (the lookup failed,
+    /// so `pluginOwning` still named the topic) gets no Space and no tool. No Bun, no program.
+    @Test func unapprovedTopicCallerGetsNothing() async throws {
+        MainRunLoopGuard.start
+        let appRoot = TestAppState.makeRoot()
+        defer { try? FileManager.default.removeItem(at: appRoot) }
+        let store = SpaceStore(paths: Paths(root: appRoot))
+        var work = Space(name: "Work", slug: "work", colorHex: "#5E81F4", workingDirectory: "~")
+        work.topicsEnabled = true
+        try store.save(work)
+        try store.save(AppStateFile(spaceOrder: [work.id], selectedSpaceID: work.id))
+        let state = TestAppState.make(root: appRoot)
+        defer { TestAppState.shutDown(state) }
+        let topic = UUID()
+        state.plugins.topicProgramPIDOverride = ["ghost": [topic: 4242]]
+        let caller = AgentCaller.plugin(id: "ghost", title: "ghost", topic: topic)
+        let toolbox = AgentToolbox(state: state)
+        #expect(toolbox.listTools(for: caller, program: 4242).map(\.name) == [AgentToolName.listSpaces])
+        let result = await toolbox.call("work.list_tabs", arguments: [:], client: "x", caller: caller, program: 4242)
+        #expect(Self.text(result) == "Unknown tool work.list_tabs. Call list_spaces to see what is available.")
+        let opened = await toolbox.call("work.open", arguments: ["url": "https://example.com/"], client: "x", caller: caller, program: 4242)
+        #expect(Self.text(opened) == "Unknown tool work.open. Call list_spaces to see what is available.")
+        #expect(state.space(work.id)?.tabs.isEmpty == true)
+    }
 }
 }
