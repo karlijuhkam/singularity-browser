@@ -90,9 +90,19 @@ final class MCPHub {
     /// running one (it ended, or the plugin stopped): "a plugin's connection ends with its program".
     /// A launcher such a program left behind (in its own process group) is cut off here; its calls
     /// were already refused (`AgentToolbox.isOpen`).
-    func closeStaleConnections(ofPlugin pluginID: String) {
-        let running = state?.plugins.programPID(of: pluginID)
-        for connection in servers.values where connection.caller.pluginID == pluginID && connection.program != running {
+    ///
+    /// Per (plugin, topic): each connection is compared with the running program of its own topic
+    /// (none: the plugin's own program), so one topic's program ending never closes another
+    /// topic's connection or the plugin's own, and the other way round.
+    /// - Parameter topic: the topic whose program ended: only that topic's connections are looked
+    ///   at. nil (the plugin's own program, or the whole plugin stopped): every connection of the
+    ///   plugin is, each against its own program.
+    func closeStaleConnections(ofPlugin pluginID: String, topic: UUID? = nil) {
+        guard let plugins = state?.plugins else { return }
+        for connection in servers.values where connection.caller.pluginID == pluginID {
+            let own = connection.caller.topicID
+            if let topic, own != topic { continue }
+            guard connection.program != plugins.programPID(of: pluginID, topic: own) else { continue }
             // The connection's own task sees end of input, stops its server and closes the fd.
             shutdown(connection.fd, SHUT_RDWR)
         }
@@ -109,7 +119,7 @@ final class MCPHub {
     /// program's pid, else an outside agent. A peer whose pid can't be read is an outside agent.
     private func caller(peer: pid_t?) -> (AgentCaller, pid_t?) {
         guard let peer, let owner = state?.plugins.pluginOwning(pid: peer) else { return (.outside, nil) }
-        return (.plugin(id: owner.id, title: owner.title), owner.program)
+        return (.plugin(id: owner.id, title: owner.title, topic: owner.topic), owner.program)
     }
 
     // MARK: - One connection
@@ -125,8 +135,8 @@ final class MCPHub {
         var connection = Connection(server: server, fd: fd, caller: caller, program: program, known: [])
         if caller != .outside { connection.known = toolSignature(connection) }
         servers[id] = connection
-        if case .plugin(let pluginID, _) = caller {
-            mcpLog.notice("plugin \(pluginID, privacy: .public) connected")
+        if case .plugin(let pluginID, _, let topic) = caller {
+            mcpLog.notice("plugin \(pluginID, privacy: .public) connected\(topic == nil ? "" : " for a topic", privacy: .public)")
         } else {
             mcpLog.notice("agent connected")
         }
@@ -219,7 +229,7 @@ final class MCPHub {
     private static func instructions(for caller: AgentCaller, terminals: Bool) -> String {
         switch caller {
         case .outside: return instructions
-        case .plugin(_, let title): return pluginInstructions(title: title, terminals: terminals)
+        case .plugin(_, let title, _): return pluginInstructions(title: title, terminals: terminals)
         }
     }
 

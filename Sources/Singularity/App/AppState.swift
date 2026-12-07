@@ -340,7 +340,7 @@ final class AppState {
         plugins.noticePoster = { [weak self] title, body in self?.inboxNotifier?.post(title: title, body: body) }
         // A plugin's Space switches change only what its own connection sees, never an outside agent's.
         plugins.onSpacesChanged = { [weak self] in self?.mcp?.toolsChanged(pluginsOnly: true) }
-        plugins.onProgramEnded = { [weak self] id in self?.mcp?.closeStaleConnections(ofPlugin: id) }
+        plugins.onProgramEnded = { [weak self] id, topic in self?.mcp?.closeStaleConnections(ofPlugin: id, topic: topic) }
         plugins.onSpaceSwitchedOff = { [weak self] id, space in self?.inbox.denyApprovals(ofPlugin: id, inSpace: space) }
         // A Space's Terminals switch going off denies that plugin's waiting terminal requests there.
         plugins.onTerminalsSwitchedOff = { [weak self] id, space in
@@ -847,6 +847,8 @@ final class AppState {
         artifacts.stop(id)
         apps.spaceWillBeDeleted(id) // its apps' keys leave the keychain
         plugins.spaceRemoved(id)
+        // Its topics' agents end with it (their connections close when the programs exit).
+        plugins.stopTopicPrograms(spaceID: id)
         knownArtifactPages[id] = nil
         activeTerminalBySpace[id] = nil
         spaces.removeAll { $0.id == id }

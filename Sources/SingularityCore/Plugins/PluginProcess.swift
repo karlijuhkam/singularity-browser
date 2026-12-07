@@ -71,7 +71,7 @@ public final class PluginProcess: @unchecked Sendable {
     private var _onFrontRequest: (@Sendable (Int) -> Void)?
     private var _onBrowserServerRequest: (@Sendable (Int) -> Void)?
     private var _onAppRequest: (@Sendable (Int, String, JSONValue) -> Void)?
-    private var _onProgramExit: (@Sendable () -> Void)?
+    private var _onProgramExit: (@Sendable (UUID?) -> Void)?
     private var _onSend: (@Sendable (PluginWire) -> Void)?
     /// One running program: reserved (`running` nil) while it starts, cleared when its exit has
     /// been sent. `topic` and `space` are set for a topic's program.
@@ -144,9 +144,9 @@ public final class PluginProcess: @unchecked Sendable {
         get { lock.withLock { _onAppRequest } }
         set { lock.withLock { _onAppRequest = newValue } }
     }
-    /// The plugin's program ended (after `programPID` became nil). The agent door then closes the
-    /// connections that came from it.
-    public var onProgramExit: (@Sendable () -> Void)? {
+    /// One of the plugin's programs ended (after its pid became nil), with its topic (nil: the
+    /// plugin's own program). The agent door then closes the connections that came from it.
+    public var onProgramExit: (@Sendable (UUID?) -> Void)? {
         get { lock.withLock { _onProgramExit } }
         set { lock.withLock { _onProgramExit = newValue } }
     }
@@ -603,8 +603,11 @@ public final class PluginProcess: @unchecked Sendable {
             log("info", "\(name): " + String(line.prefix(Self.maxProgramLogLine)))
         case let .exit(status, signal):
             // Cleared before the plugin hears of the exit, so it may start the next one at once.
-            lock.withLock { programs[programID] = nil }
-            lock.withLock { _onProgramExit }?()
+            let topic: UUID? = lock.withLock {
+                defer { programs[programID] = nil }
+                return programs[programID]?.topic
+            }
+            lock.withLock { _onProgramExit }?(topic)
             send(.programExit(programID: programID, status: status, signal: signal.map(ProgramSignal.name)))
         }
     }
@@ -806,7 +809,7 @@ public final class PluginSupervisor: @unchecked Sendable {
     private var _onFrontRequest: (@Sendable (Int) -> Void)?
     private var _onBrowserServerRequest: (@Sendable (Int) -> Void)?
     private var _onAppRequest: (@Sendable (Int, String, JSONValue) -> Void)?
-    private var _onProgramExit: (@Sendable () -> Void)?
+    private var _onProgramExit: (@Sendable (UUID?) -> Void)?
 
     /// - Parameters:
     ///   - restartDelay: pause before a restart.
@@ -859,9 +862,9 @@ public final class PluginSupervisor: @unchecked Sendable {
         get { lock.withLock { _onAppRequest } }
         set { lock.withLock { _onAppRequest = newValue } }
     }
-    /// The plugin's program ended (after `programPID` became nil). The agent door then closes the
-    /// connections that came from it.
-    public var onProgramExit: (@Sendable () -> Void)? {
+    /// One of the plugin's programs ended (after its pid became nil), with its topic (nil: the
+    /// plugin's own program). The agent door then closes the connections that came from it.
+    public var onProgramExit: (@Sendable (UUID?) -> Void)? {
         get { lock.withLock { _onProgramExit } }
         set { lock.withLock { _onProgramExit = newValue } }
     }
@@ -965,7 +968,7 @@ public final class PluginSupervisor: @unchecked Sendable {
         process.onLog = { [weak self] level, message in self?.record(level, message) }
         process.onPanelPost = { [weak self] payload in self?.onPanelPost?(payload) }
         process.onFrontRequest = { [weak self] id in self?.onFrontRequest?(id) }
-        process.onProgramExit = { [weak self] in self?.onProgramExit?() }
+        process.onProgramExit = { [weak self] topic in self?.onProgramExit?(topic) }
         process.onBrowserServerRequest = { [weak self] id in self?.onBrowserServerRequest?(id) }
         process.onAppRequest = { [weak self] id, name, payload in self?.onAppRequest?(id, name, payload) }
         process.onExit = { [weak self] status in self?.processExited(status: status, generation: generation) }

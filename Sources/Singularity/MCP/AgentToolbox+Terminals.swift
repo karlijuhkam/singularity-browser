@@ -32,18 +32,19 @@ extension AgentToolbox {
     // MARK: - Who may see terminals
 
     /// The plugin's connection gets the `terminals` tool: it still comes from the plugin's running
-    /// program, and the plugin is approved with `browser` and `terminals`. Never an outside agent.
+    /// program, and the plugin is approved with `browser` and `terminals`. Never an outside agent,
+    /// and never a topic's connection (its terminals are not the Assistant's; plan 2 gives it its own).
     func terminalsPermitted(_ caller: AgentCaller, program: pid_t?) -> Bool {
-        guard case .plugin(let id, _) = caller, let plugins = state?.plugins,
+        guard case .plugin(let id, _, nil) = caller, let plugins = state?.plugins,
               let program, plugins.programPID(of: id) == program else { return false }
         return plugins.terminalsApproved(id)
     }
 
     /// The plugin's connection may see the terminals of `space` now: the Space is open to it
     /// (`isOpen`) and its Terminals switch counts (`PluginManager.terminalsAreOpen`). Never an
-    /// outside agent.
+    /// outside agent, never a topic's connection.
     func terminalsOpen(_ space: Space, for caller: AgentCaller, program: pid_t?) -> Bool {
-        guard case .plugin(let id, _) = caller, isOpen(space, for: caller, program: program) else { return false }
+        guard case .plugin(let id, _, nil) = caller, isOpen(space, for: caller, program: program) else { return false }
         return state?.plugins.terminalsAreOpen(id, space: space) ?? false
     }
 
@@ -118,7 +119,7 @@ extension AgentToolbox {
 
     /// The overview. A read: no card. Logged once per listed Space, with the count only.
     func listTerminals(_ record: CallRecord) throws -> String {
-        guard let state, case .plugin(_, let title) = record.caller,
+        guard let state, case .plugin(_, let title, _) = record.caller,
               terminalsPermitted(record.caller, program: record.program) else {
             throw Self.unknownTool(AgentToolName.terminals)
         }

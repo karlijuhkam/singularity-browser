@@ -11,14 +11,18 @@ import Foundation
 ///   started at its pinned path; what a client calls itself counts for nothing). It sees only the
 ///   Spaces switched on for that plugin, whatever their "agents" switch says, and nothing on sites
 ///   the owner switched the plugin off for.
-public enum AgentCaller: Equatable, Sendable {
+///   With a `topic`, the connection descends from the program the plugin runs for that topic
+///   (a plugin with `topics`): it sees exactly the topic's Space, while that Space has Topics on and
+///   the topic is still open, whatever the plugin's Space switches say.
+public enum AgentCaller: Hashable, Sendable {
     case outside
-    /// `title`: the manifest's panel title, else its name (`title(of:)`).
-    case plugin(id: String, title: String)
+    /// `title`: the manifest's panel title, else its name (`title(of:)`). `topic`: the topic whose
+    /// program the connection came from; nil for the plugin's own program (the Assistant's).
+    case plugin(id: String, title: String, topic: UUID? = nil)
 
     /// Which Spaces this caller gets tools for, in the order given.
-    /// - Parameter isOpenForPlugin: for a plugin caller, whether the Space is switched on for it
-    ///   (`PluginReach.spaceIsOpen` with its current approval and status). Unused for `outside`.
+    /// - Parameter isOpenForPlugin: for a plugin caller, whether the Space is open to it now (its
+    ///   Space switch, or for a topic's caller its topic's Space). Unused for `outside`.
     public static func spaces(_ all: [Space], caller: AgentCaller, isOpenForPlugin: (Space) -> Bool) -> [Space] {
         switch caller {
         case .outside: return all.filter(\.agentsEnabled)
@@ -31,12 +35,19 @@ public enum AgentCaller: Equatable, Sendable {
     public func clientName(introducedAs: String) -> String {
         switch self {
         case .outside: return introducedAs
-        case .plugin(_, let title): return title
+        case .plugin(_, let title, _): return title
         }
     }
 
     public var pluginID: String? {
-        if case .plugin(let id, _) = self { return id }
+        if case .plugin(let id, _, _) = self { return id }
+        return nil
+    }
+
+    /// The topic whose program this connection came from; nil for an outside agent and for a
+    /// plugin's own program.
+    public var topicID: UUID? {
+        if case .plugin(_, _, let topic) = self { return topic }
         return nil
     }
 

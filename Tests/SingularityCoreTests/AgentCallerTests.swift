@@ -54,4 +54,17 @@ import Testing
         #expect(AgentCaller.noSpaces(title: "Assistant")
                 == "No Spaces are open to Assistant. The user can switch it on for a Space with the button under the chat, or in Settings → Plugins.")
     }
+
+    @Test func aTopicsCallerCarriesItsTopic() {
+        let topic = UUID()
+        let caller = AgentCaller.plugin(id: "assistant", title: "Assistant", topic: topic)
+        #expect(caller.topicID == topic)
+        #expect(caller.pluginID == "assistant")
+        #expect(caller.clientName(introducedAs: "claude-code") == "Assistant")
+        #expect(caller != .plugin(id: "assistant", title: "Assistant"))
+        // The plugin's own program: no topic, the same caller as before topics existed.
+        #expect(AgentCaller.plugin(id: "assistant", title: "Assistant").topicID == nil)
+        #expect(AgentCaller.plugin(id: "assistant", title: "Assistant") == .plugin(id: "assistant", title: "Assistant", topic: nil))
+        #expect(AgentCaller.outside.topicID == nil)
+    }
 }

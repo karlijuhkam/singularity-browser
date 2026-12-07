@@ -338,7 +338,7 @@ final class AgentToolbox {
             return entry
         }
         if spaces.isEmpty {
-            if case .plugin(_, let title) = caller { return AgentCaller.noSpaces(title: title) }
+            if case .plugin(_, let title, _) = caller { return AgentCaller.noSpaces(title: title) }
             return "No Spaces are open to agents. The user can allow agents per Space in the Space's settings (right-click the Space → Edit Space…)."
         }
         var note = "policy: readOnly = you may only look; ask = the user confirms each action (open, navigate, close, click, type, press_key, handle_dialog, drag) in a dialog; allowAll = no confirmation. file_upload always asks."
@@ -740,7 +740,7 @@ final class AgentToolbox {
 
     /// A plugin never sees or answers a dialog or chooser from a frame of a site switched off for it.
     private func refuseModalSite(_ modal: PendingModal, _ space: Space, _ record: CallRecord) throws {
-        guard case .plugin(_, let title) = record.caller, siteIsOff(modal.origin, space, record.caller) else { return }
+        guard case .plugin(_, let title, _) = record.caller, siteIsOff(modal.origin, space, record.caller) else { return }
         throw ToolError(AgentCaller.siteOff(title: title))
     }
 
@@ -773,7 +773,7 @@ final class AgentToolbox {
                 }
                 return FocusInfo(description: info.description, inForm: true, isPassword: true, frameToken: nil)
             }
-            if case .plugin(_, let title) = record.caller, siteIsOff(AgentFrames.origin(of: entry.frame), space, record.caller) {
+            if case .plugin(_, let title, _) = record.caller, siteIsOff(AgentFrames.origin(of: entry.frame), space, record.caller) {
                 throw ToolError(AgentCaller.siteOff(title: title))
             }
             let json = try await controller.callPageAgent("focusInfo()", arguments: [:], frame: entry.frame, key: entry.key)
@@ -939,7 +939,7 @@ final class AgentToolbox {
         record.decision = outcome.logValue
         if let refusal = outcome.refusal { throw ToolError(refusal) }
         // A plugin's switches may have changed while the owner was asked: they count as they are now.
-        if case .plugin(_, let title) = record.caller {
+        if case .plugin(_, let title, _) = record.caller {
             let now = state.space(space.id)
             guard let now, isOpen(now, for: record.caller, program: record.program) else {
                 throw ToolError(AgentCaller.spaceOff(title: title, space: space.name))
@@ -1089,7 +1089,7 @@ final class AgentToolbox {
             throw ToolError("No element with ref \(ref.text) on the current page (it may have changed). Call read_page again.")
         }
         // A plugin never acts in a frame of a site the owner switched it off for.
-        if case .plugin(_, let title) = record.caller, siteIsOff(AgentFrames.origin(of: entry.frame), space, record.caller) {
+        if case .plugin(_, let title, _) = record.caller, siteIsOff(AgentFrames.origin(of: entry.frame), space, record.caller) {
             throw ToolError(AgentCaller.siteOff(title: title))
         }
         return RefTarget(frame: entry.frame, key: entry.key, number: number, local: ref.local)
@@ -1116,10 +1116,17 @@ final class AgentToolbox {
     /// also once the plugin runs a new one), and the Space is switched on for that plugin now
     /// (approved with `browser`, Space in its switches). Outside agents: always true (their gate is
     /// `agentsEnabled`).
+    ///
+    /// A topic's connection (`AgentCaller.topicID`): it still comes from that topic's running
+    /// program, the plugin is approved with `browser` and `topics`, and the Space is the topic's
+    /// own while the topic is open there and the Space has Topics on (`topicProgramContext`, the
+    /// same rule that let the program start). The plugin's Space switches (the Assistant's) don't
+    /// count for it, either way.
     func isOpen(_ space: Space, for caller: AgentCaller, program: pid_t?) -> Bool {
-        guard case .plugin(let id, _) = caller else { return true }
-        guard let plugins = state?.plugins, let program, plugins.programPID(of: id) == program else { return false }
-        return plugins.browserSpaceIsOpen(id, space: space)
+        guard case .plugin(let id, _, let topic) = caller else { return true }
+        guard let state, let program, state.plugins.programPID(of: id, topic: topic) == program else { return false }
+        guard let topic else { return state.plugins.browserSpaceIsOpen(id, space: space) }
+        return state.plugins.topicsApproved(id) && state.topicProgramContext(topic)?.spaceID == space.id
     }
 
     /// Where a web or artifact tab is now: its live page's address (an artifact tab's page can leave
@@ -1140,7 +1147,7 @@ final class AgentToolbox {
     /// For a plugin's connection: the owner switched that plugin off for the site of `url` in the
     /// Space (as the Space is now). Never for an outside agent.
     private func siteIsOff(_ url: URL?, _ space: Space, _ caller: AgentCaller) -> Bool {
-        guard case .plugin(let id, _) = caller, let url else { return false }
+        guard case .plugin(let id, _, _) = caller, let url else { return false }
         return PluginReach.siteIsOff(state?.space(space.id) ?? space, pluginID: id, url: url)
     }
 
@@ -1150,7 +1157,7 @@ final class AgentToolbox {
     }
 
     private func refuseOffSite(_ tab: BrowserTab, _ space: Space, _ record: CallRecord) throws {
-        guard case .plugin(_, let title) = record.caller, tabIsOff(tab, space, record.caller) else { return }
+        guard case .plugin(_, let title, _) = record.caller, tabIsOff(tab, space, record.caller) else { return }
         throw ToolError(AgentCaller.siteOff(title: title))
     }
 
@@ -1158,7 +1165,7 @@ final class AgentToolbox {
     /// for it (`refuseIfSpaceClosed`), or the tab's live page is on a switched-off site now.
     private func refuseIfNowOff(_ controller: WebTabController, _ space: Space, _ record: CallRecord) throws {
         try refuseIfSpaceClosed(space, record)
-        guard case .plugin(_, let title) = record.caller, siteIsOff(controller.webView.url, space, record.caller) else { return }
+        guard case .plugin(_, let title, _) = record.caller, siteIsOff(controller.webView.url, space, record.caller) else { return }
         throw ToolError(AgentCaller.siteOff(title: title))
     }
 
@@ -1182,7 +1189,7 @@ final class AgentToolbox {
     }
 
     private func refuseAddress(_ url: URL, _ space: Space, _ record: CallRecord) throws {
-        guard case .plugin(_, let title) = record.caller, siteIsOff(url, space, record.caller) else { return }
+        guard case .plugin(_, let title, _) = record.caller, siteIsOff(url, space, record.caller) else { return }
         throw ToolError(AgentCaller.siteOff(title: title))
     }
 
@@ -1205,7 +1212,7 @@ final class AgentToolbox {
     /// "Now at: <url>" plus the page title, with the title marked as page content. For a plugin's
     /// connection on a site it is switched off for: only that it is there.
     private func pageSummary(_ controller: WebTabController, _ space: Space, _ record: CallRecord) -> String {
-        if case .plugin(_, let title) = record.caller, siteIsOff(controller.webView.url, space, record.caller) {
+        if case .plugin(_, let title, _) = record.caller, siteIsOff(controller.webView.url, space, record.caller) {
             return "Now at a site \(title) is switched off for."
         }
         let url = controller.webView.url?.absoluteString ?? "(no URL)"

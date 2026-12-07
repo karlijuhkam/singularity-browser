@@ -162,9 +162,10 @@ final class PluginManager {
     /// (`setTerminalsEnabled`), or the Space itself was switched off while that switch was on
     /// (`setEnabled`). What the plugin's connection is waiting for there in terminals is denied.
     @ObservationIgnored var onTerminalsSwitchedOff: ((_ pluginID: String, _ space: UUID) -> Void)?
-    /// A plugin's program ended or its background stopped: the agent door closes the connections
-    /// that came from a program that isn't the plugin's running one any more.
-    @ObservationIgnored var onProgramEnded: ((String) -> Void)?
+    /// A plugin's program ended (with its topic; nil for the plugin's own program) or its
+    /// background stopped (nil): the agent door closes the connections that came from a program
+    /// that isn't the running one of their (plugin, topic) any more.
+    @ObservationIgnored var onProgramEnded: ((_ pluginID: String, _ topic: UUID?) -> Void)?
     /// At most one `frontChanged` this often per plugin; a change inside the window is sent when it ends.
     static let frontChangeInterval: Duration = .milliseconds(500)
     /// What each running plugin was last told (by a reply or a `frontChanged`), and when.
@@ -446,8 +447,8 @@ final class PluginManager {
                 }
             }
         }
-        supervisor.onProgramExit = { [weak self] in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.onProgramEnded?(id) } }
+        supervisor.onProgramExit = { [weak self] topic in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.onProgramEnded?(id, topic) } }
         }
         supervisor.onStateChange = { [weak self, weak supervisor] state in
             DispatchQueue.main.async {
@@ -456,7 +457,7 @@ final class PluginManager {
                     self.update(id) { $0.runState = state }
                     if state == .running { self.appendLog(id, "info", "started") }
                     if state != .running {
-                        self.onProgramEnded?(id)
+                        self.onProgramEnded?(id, nil)
                         self.failRequests(of: id)
                         // Crashed for good or couldn't start: no background, so no page.
                         self.tearDownPage(id)
@@ -491,7 +492,7 @@ final class PluginManager {
         frontTimers.removeValue(forKey: id)?.cancel()
         update(id) { $0.runState = .stopped }
         failRequests(of: id)
-        onProgramEnded?(id)
+        onProgramEnded?(id, nil)
         appendLog(id, "info", reason.map { "stopped: \($0)" } ?? "stopped")
     }
 
@@ -736,13 +737,31 @@ final class PluginManager {
     /// can't be a recycled pid.
     /// `program` is the program's pid: the connection is the plugin's only while that program is
     /// still the plugin's running one (`programPID(of:)`), checked at every call.
-    func pluginOwning(pid: pid_t) -> (id: String, title: String, program: pid_t)? {
+    ///
+    /// A plugin with `topics` (approved) runs one program per topic too: a descendant of one of
+    /// those is that topic's caller (`topic` set, `program` that topic's program), checked against
+    /// `programPID(of:topic:)` at every call. The plugin's own program comes first; programs are
+    /// started by the app as siblings, so a process descends from one of them at most.
+    func pluginOwning(pid: pid_t) -> (id: String, title: String, program: pid_t, topic: UUID?)? {
         for (id, supervisor) in supervisors.sorted(by: { $0.key < $1.key }) {
-            guard let manifest = browserManifest(id), let program = supervisor.programPID,
-                  ProcessInspector.isDescendant(pid, of: program) else { continue }
-            return (id, AgentCaller.title(of: manifest), program)
+            guard let manifest = browserManifest(id) else { continue }
+            if let program = supervisor.programPID, ProcessInspector.isDescendant(pid, of: program) {
+                return (id, AgentCaller.title(of: manifest), program, nil)
+            }
+            guard topicsApproved(id) else { continue }
+            for (topic, program) in supervisor.topicProgramPIDs.sorted(by: { $0.value < $1.value })
+            where ProcessInspector.isDescendant(pid, of: program) {
+                return (id, AgentCaller.title(of: manifest), program, topic)
+            }
         }
         return nil
+    }
+
+    /// Whether a topic's connection of plugin `id` may use the door at all: approved with `browser`
+    /// and `topics`, in its manifest and its approval. Which Space: the topic's own (`AgentToolbox.isOpen`).
+    func topicsApproved(_ id: String) -> Bool {
+        guard let manifest = browserManifest(id), manifest.permissions.topics else { return false }
+        return plugin(id)?.approval?.permissions.topics == true
     }
 
     /// Whether a plugin's connection may use `space` now: the plugin is approved with `browser`
