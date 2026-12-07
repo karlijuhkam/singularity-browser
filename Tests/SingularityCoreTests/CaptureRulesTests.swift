@@ -14,6 +14,30 @@ import Testing
         #expect(CaptureRules.contents(line: " ", place: nil, id: UUID(), now: Date()) == nil)
     }
 
+    @Test func topicContentsHasTopicKeyAndNoCaptured() throws {
+        let id = UUID(), space = UUID(), folder = UUID()
+        let place = CapturePlace(spaceID: space, spaceName: "Work", folderID: folder, folderName: "Offer")
+        let text = try #require(CaptureRules.contents(line: "Plan the launch", place: place, id: id,
+                                                      now: Date(timeIntervalSince1970: 0), topic: true))
+        let file = ThreadFile(text: text)
+        #expect(file.unreadable.isEmpty)
+        #expect(file.fields[.topic] == "true")
+        #expect(file.fields[.captured] == nil)
+        #expect(file.fields[.id] == id.uuidString)
+        #expect(file.fields[.folderID] == folder.uuidString)
+        #expect(text.contains("# Plan the launch\n"))
+        // A plain capture still has `captured` and no `topic`.
+        let plain = ThreadFile(text: try #require(CaptureRules.contents(line: "x", place: place, id: id, now: Date())))
+        #expect(plain.fields[.captured] == "x")
+        #expect(plain.fields[.topic] == nil)
+    }
+
+    @Test func topicContentsNeedsAFolder() {
+        let noFolder = CapturePlace(spaceID: UUID(), spaceName: "Work")
+        #expect(CaptureRules.contents(line: "x", place: noFolder, id: UUID(), now: Date(), topic: true) == nil)
+        #expect(CaptureRules.contents(line: "x", place: nil, id: UUID(), now: Date(), topic: true) == nil)
+    }
+
     @Test func contentsParseBack() throws {
         let id = UUID(), space = UUID(), folder = UUID()
         let place = CapturePlace(spaceID: space, spaceName: "Work: main", folderID: folder, folderName: "Offer")

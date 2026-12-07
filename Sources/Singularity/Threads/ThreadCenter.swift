@@ -345,6 +345,37 @@ final class ThreadCenter {
         return capturePending(data, clean: clean)
     }
 
+    /// Makes a topic's thread file in the threads folder, synchronously, and gives back its id (the
+    /// caller enters the topic once the scan lists it). Same file naming as `capture`, but never the
+    /// pending folder: `.nothing` for an empty line (or a place with no folder), `.failed` when the
+    /// threads folder can't be written (the caller keeps the line).
+    func createTopic(line: String, place: CapturePlace) -> (outcome: CaptureOutcome, id: UUID?) {
+        guard let clean = CaptureRules.clean(line) else { return (.nothing, nil) }
+        let id = UUID()
+        guard !isRetired,
+              let text = CaptureRules.contents(line: line, place: place, id: id, now: now(), topic: true) else {
+            return (place.folderID == nil || place.folderName == nil ? .nothing : .failed, nil)
+        }
+        if createsFolderOnCapture, !FileManager.default.fileExists(atPath: folder.path) {
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        }
+        guard Self.isDirectory(folder) else { return (.failed, nil) }
+        let root = folder.resolvingSymlinksInPath()
+        let taken = ThreadWriter.names(in: root)
+            .union(ThreadWriter.names(in: root.appending(path: ThreadFolder.closedFolder)))
+        let name = ThreadFolder.captureFileName(line: clean, taken: taken)
+        guard let used = Self.writeNew(Data(text.utf8), into: root, name: name) else { return (.failed, nil) }
+        // Same as a capture that found the folder back: stop polling, watch, and move waiting captures in.
+        let wasMissing = folderMissing != nil || poll != nil
+        folderMissing = nil
+        poll?.cancel()
+        poll = nil
+        startWatching()
+        if wasMissing { movePending() }
+        scheduleRescan()
+        return (.saved(used), id)
+    }
+
     /// The captured file into `<root>/threads-pending/` (moved in when a threads folder takes it).
     private func capturePending(_ data: Data, clean: String) -> CaptureOutcome {
         try? FileManager.default.createDirectory(at: pendingFolder, withIntermediateDirectories: true)

@@ -33,8 +33,12 @@ public enum CaptureRules {
 
     /// The whole new file: frontmatter (id, status, holder, place, created, moved, captured), then `# <line>`.
     /// nil when the line is empty after cleaning. Dates are ISO 8601 with the zone's offset.
-    public static func contents(line: String, place: CapturePlace?, id: UUID, now: Date, timeZone: TimeZone = .current) -> String? {
+    /// With `topic: true` the file gets `topic: true` and no `captured` (a topic is placed, not a
+    /// captured line), and needs a place with a folder: nil otherwise.
+    public static func contents(line: String, place: CapturePlace?, id: UUID, now: Date, timeZone: TimeZone = .current,
+                                topic: Bool = false) -> String? {
         guard let line = clean(line) else { return nil }
+        if topic, place?.folderID == nil || place?.folderName == nil { return nil }
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
         formatter.timeZone = timeZone
@@ -46,8 +50,8 @@ public enum CaptureRules {
             .holder: "me",
             .created: stamp,
             .moved: stamp,
-            .captured: line,
         ]
+        if topic { set[.topic] = "true" } else { set[.captured] = line }
         if let place {
             set[.space] = place.spaceName
             set[.spaceID] = place.spaceID.uuidString

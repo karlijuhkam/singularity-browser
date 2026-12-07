@@ -219,6 +219,39 @@ extension AppTests {
         try await waitUntil("the captured thread is listed") { g.center.threads.map(\.path) == ["First thought.md"] }
     }
 
+    @Test func createTopicWritesFileInThreadsFolder() async throws {
+        let f = try make()
+        defer { f.cleanUp() }
+        f.center.start()
+        let place = CapturePlace(spaceID: UUID(), spaceName: "Work", folderID: UUID(), folderName: "Offer")
+        let made = f.center.createTopic(line: "Plan the launch", place: place)
+        #expect(made.outcome == .saved("Plan the launch.md"))
+        let id = try #require(made.id)
+        let text = try #require(read("Plan the launch.md", in: f.folder))
+        #expect(text.contains(id.uuidString))
+        #expect(!text.contains("captured:"))
+        try await waitUntil("the topic is listed") { f.center.threads.count == 1 }
+        let listed = try #require(f.center.threads.first)
+        #expect(listed.id == id)
+        #expect(TopicRules.isTopic(listed))
+
+        // Empty line: nothing. No folder in the place: nothing is written either (a topic needs one).
+        let empty = f.center.createTopic(line: " \n ", place: place)
+        #expect(empty.outcome == .nothing && empty.id == nil)
+        #expect(mdFiles(f.folder) == ["Plan the launch.md"])
+    }
+
+    @Test func createTopicFailsWithoutPendingFallback() async throws {
+        let f = try make(makeFolder: false, createsFolderOnCapture: false)
+        defer { f.cleanUp() }
+        f.center.start()
+        try await waitUntil("the folder is missing") { f.center.folderMissing != nil }
+        let place = CapturePlace(spaceID: UUID(), spaceName: "Work", folderID: UUID(), folderName: "Offer")
+        let made = f.center.createTopic(line: "Plan the launch", place: place)
+        #expect(made.outcome == .failed && made.id == nil)
+        #expect(mdFiles(f.pending).isEmpty)
+    }
+
     @Test func pendingMovesWhenFolderReturns() async throws {
         let f = try make(makeFolder: false, createsFolderOnCapture: false)
         defer { f.cleanUp() }
