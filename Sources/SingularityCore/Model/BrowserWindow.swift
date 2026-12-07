@@ -17,6 +17,9 @@ public struct WindowFrame: Codable, Equatable, Sendable {
 
 /// One browser window as `state.json` keeps it (spec 2026-11-18-multi-window-design.md).
 ///
+/// What a window shows in its content area: the classic tab view or the topic view.
+public enum WindowMode: String, Codable, Sendable { case classic, topics }
+
 /// Tabs belong to Spaces, never to windows: a window only says which Space it shows, which tab
 /// it has selected in each Space it showed, whether its sidebar is hidden, and where it was.
 /// While a window is the front one, the app's live fields (`AppState.selectedSpaceID`, each
@@ -32,15 +35,22 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
     public var frame: WindowFrame?
     /// The overview (threads across all Spaces) is shown above this window's Space rail.
     public var showsOverview: Bool
+    /// Classic (tabs) or topics. A window starts classic.
+    public var mode: WindowMode
+    /// Space id → the topic (thread id) this window has selected there.
+    public var selectedTopicIDs: [UUID: UUID]
 
     public init(id: UUID = UUID(), spaceID: UUID? = nil, selectedTabIDs: [UUID: UUID] = [:],
-                sidebarHidden: Bool = false, frame: WindowFrame? = nil, showsOverview: Bool = false) {
+                sidebarHidden: Bool = false, frame: WindowFrame? = nil, showsOverview: Bool = false,
+                mode: WindowMode = .classic, selectedTopicIDs: [UUID: UUID] = [:]) {
         self.id = id
         self.spaceID = spaceID
         self.selectedTabIDs = selectedTabIDs
         self.sidebarHidden = sidebarHidden
         self.frame = frame
         self.showsOverview = showsOverview
+        self.mode = mode
+        self.selectedTopicIDs = selectedTopicIDs
     }
 
     /// The tab this window has selected in the Space it shows.
@@ -48,7 +58,7 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
         spaceID.flatMap { selectedTabIDs[$0] }
     }
 
-    private enum CodingKeys: String, CodingKey { case id, spaceID, selectedTabIDs, sidebarHidden, frame, showsOverview }
+    private enum CodingKeys: String, CodingKey { case id, spaceID, selectedTabIDs, sidebarHidden, frame, showsOverview, mode, selectedTopicIDs }
 
     // `[UUID: UUID]` would be written as a flat array of keys and values (JSON objects need
     // string keys), so the map is written as `{"<space id>": "<tab id>"}` instead.
@@ -62,6 +72,13 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
             if let space = UUID(uuidString: key), let tab = UUID(uuidString: value) { map[space] = tab }
         }
         selectedTabIDs = map
+        let rawTopics = (try? container.decodeIfPresent([String: String].self, forKey: .selectedTopicIDs)) ?? [:]
+        var topics: [UUID: UUID] = [:]
+        for (key, value) in rawTopics {
+            if let space = UUID(uuidString: key), let topic = UUID(uuidString: value) { topics[space] = topic }
+        }
+        selectedTopicIDs = topics
+        mode = (try? container.decodeIfPresent(WindowMode.self, forKey: .mode)) ?? .classic
         sidebarHidden = try container.decodeIfPresent(Bool.self, forKey: .sidebarHidden) ?? false
         frame = try? container.decodeIfPresent(WindowFrame.self, forKey: .frame)
         showsOverview = (try? container.decodeIfPresent(Bool.self, forKey: .showsOverview)) ?? false
@@ -77,6 +94,10 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
         try container.encode(sidebarHidden, forKey: .sidebarHidden)
         try container.encodeIfPresent(frame, forKey: .frame)
         try container.encode(showsOverview, forKey: .showsOverview)
+        try container.encode(mode, forKey: .mode)
+        var rawTopics: [String: String] = [:]
+        for (space, topic) in selectedTopicIDs { rawTopics[space.uuidString] = topic.uuidString }
+        try container.encode(rawTopics, forKey: .selectedTopicIDs)
     }
 }
 

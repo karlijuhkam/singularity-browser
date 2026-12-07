@@ -13,6 +13,17 @@ import Testing
         #expect(back.showsOverview)
     }
 
+    @Test func windowModeDefaultsToClassicAndRoundTrips() throws {
+        let old = try JSONDecoder().decode(BrowserWindowState.self, from: Data(#"{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","selectedTabIDs":{},"sidebarHidden":false,"showsOverview":false}"#.utf8))
+        #expect(old.mode == .classic && old.selectedTopicIDs.isEmpty)
+        let space = UUID(), topic = UUID()
+        var w = BrowserWindowState()
+        w.mode = .topics
+        w.selectedTopicIDs = [space: topic]
+        let back = try JSONDecoder().decode(BrowserWindowState.self, from: JSONEncoder().encode(w))
+        #expect(back.mode == .topics && back.selectedTopicIDs[space] == topic)
+    }
+
     @Test func lastLaunchRoundTripsAndOldStateIsNil() throws {
         let old = try JSONDecoder().decode(AppStateFile.self, from: Data("{}".utf8))
         #expect(old.lastLaunch == nil)

@@ -42,6 +42,14 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
     /// keyed by the app's path inside `artifacts/` ("firma"). Apps with nothing allowed are not
     /// listed. See ArtifactApps.swift.
     public var apps: [String: AppRecord] = [:]
+    /// "Topics" for this Space (Edit Space; off by default): the topic view may be used here.
+    public var topicsEnabled: Bool = false
+    /// The Claude config folder topics in this Space run `claude` with (stored with `~`
+    /// unexpanded). Nil = the default account.
+    public var claudeConfigFolder: String?
+    /// Connector server URL patterns a topic's Claude may use (e.g. "https://mcp.slack.com/*").
+    /// URLs, not names: Claude Code matches claude.ai connectors only by URL. Default none.
+    public var topicConnectors: [String] = []
 
     public init(
         id: UUID = UUID(),
@@ -103,6 +111,9 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
         // An unreadable value reads as "nothing allowed": the safe side.
         apps = ((try? container.decodeIfPresent([String: AppRecord].self, forKey: .apps)) ?? [:])
             .filter { ArtifactApps.isValidAppPath($0.key) }
+        topicsEnabled = (try? container.decodeIfPresent(Bool.self, forKey: .topicsEnabled)) ?? false
+        claudeConfigFolder = (try? container.decodeIfPresent(String.self, forKey: .claudeConfigFolder)) ?? nil
+        topicConnectors = (try? container.decodeIfPresent([String].self, forKey: .topicConnectors)) ?? []
     }
 
     // MARK: - Reading

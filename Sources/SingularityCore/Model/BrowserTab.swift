@@ -36,6 +36,8 @@ public struct BrowserTab: Codable, Hashable, Identifiable, Sendable {
     /// For a terminal: the project it was started in (see Project.swift). Stored, because the
     /// terminal's `workingDirectory` follows the shell as it moves and so can't tell.
     public var projectID: UUID?
+    /// A tab opened for a moment (plugin 3 drops these); shown dashed, "Keep" clears it.
+    public var isOneOff: Bool = false
 
     public init(id: UUID = UUID(), kind: TabKind, title: String = "", isPinned: Bool = false, folderID: UUID? = nil,
                 openedByAgent: Bool = false) {
@@ -57,6 +59,7 @@ public struct BrowserTab: Codable, Hashable, Identifiable, Sendable {
         folderID = try container.decodeIfPresent(UUID.self, forKey: .folderID)
         openedByAgent = try container.decodeIfPresent(Bool.self, forKey: .openedByAgent) ?? false
         projectID = try container.decodeIfPresent(UUID.self, forKey: .projectID)
+        isOneOff = (try? container.decodeIfPresent(Bool.self, forKey: .isOneOff)) ?? false
     }
 
     public static func web(_ url: URL, title: String = "") -> BrowserTab {
