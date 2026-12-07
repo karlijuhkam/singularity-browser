@@ -227,9 +227,9 @@ extension AppState {
         guard let space = selectedSpace, let selected = space.selectedTabID else { return }
         let taken = takenByOtherWindows(spaceID: space.id, except: frontWindowID)
         guard !WindowLayout.shownTabIDs(in: space, selected: selected).isDisjoint(with: taken) else { return }
-        // In topic mode the front shows its stage or nothing, never a tab from outside the topic.
+        // In topic mode the front shows its stage (when free) or nothing, never a tab from outside the topic.
         let free = windowMode(in: frontWindowID) == .topics
-            ? nil : WindowLayout.freeTab(in: space, preferring: selected, taken: taken)
+            ? freeFrontStage() : WindowLayout.freeTab(in: space, preferring: selected, taken: taken)
         let wasReconciling = reconcilingWindows
         reconcilingWindows = true
         defer { reconcilingWindows = wasReconciling }
@@ -238,7 +238,7 @@ extension AppState {
 
     /// Tabs of a Space on screen in windows other than `except` (records only, plus the live
     /// front when it isn't `except`).
-    private func takenByOtherWindows(spaceID: UUID, except: UUID?) -> Set<UUID> {
+    func takenByOtherWindows(spaceID: UUID, except: UUID?) -> Set<UUID> {
         var taken: Set<UUID> = []
         for window in windows where window.id != except {
             guard let space = space(spaceID) else { break }

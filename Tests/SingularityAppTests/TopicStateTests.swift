@@ -27,6 +27,8 @@ extension AppTests {
         let b1: UUID
         /// A page outside every folder (selected at the start).
         let loose: UUID
+        /// Space "Other" with one page.
+        let otherID: UUID
         var threads: URL { root.appending(path: "threads", directoryHint: .isDirectory) }
         @MainActor var work: Space { state.space(workID)! }
     }
@@ -50,6 +52,9 @@ extension AppTests {
         work.moveTab(b1.id, to: .folder(beta.id))
         work.selectedTabID = loose.id
         try store.save(work)
+        var other = Space(name: "Other", slug: "other", colorHex: "#E5534B", workingDirectory: "~")
+        other.append(.web(URL(string: "about:blank")!, title: "o1"))
+        try store.save(other)
         try FileManager.default.createDirectory(at: root.appending(path: "threads"), withIntermediateDirectories: true)
 
         let state = TestAppState.make(root: root)
@@ -60,7 +65,8 @@ extension AppTests {
         state.askToCloseTerminals = { _, _ in Issue.record("asked unexpectedly"); return false }
         state.selectSpace(work.id)
         return Fixture(root: root, state: state, workID: work.id, alphaID: alpha.id, a1: a1.id, a2: a2.id,
-                       aTerminal: aTerminal.id, betaID: beta.id, b1: b1.id, loose: loose.id)
+                       aTerminal: aTerminal.id, betaID: beta.id, b1: b1.id, loose: loose.id,
+                       otherID: other.id)
     }
 
     func finish(_ f: Fixture) {
@@ -177,10 +183,12 @@ extension AppTests {
         let (alpha, beta) = try await writeTopics(f)
         let before = f.state.topicGroups(in: nil)
         let bytes = text(f.threads.appending(path: "beta.md"))
+        let alphaBytes = text(f.threads.appending(path: "alpha.md"))
         #expect(f.state.enterTopic(beta, in: nil) == .entered)
         #expect(f.state.enterTopic(alpha, in: nil) == .entered)
         await f.state.threads.rescan()
         #expect(text(f.threads.appending(path: "beta.md")) == bytes)
+        #expect(text(f.threads.appending(path: "alpha.md")) == alphaBytes)
         #expect(f.state.topicGroups(in: nil).map { $0.topics.map(\.id) } == before.map { $0.topics.map(\.id) })
     }
 
@@ -331,6 +339,57 @@ extension AppTests {
         #expect(f.state.selectedTopic(in: nil)?.title == "Alpha renamed")
         #expect(f.state.topicMemory.places[alpha]?.stageTabID == f.a2)
         #expect(f.state.stageTabID(in: nil) == f.a2)
+    }
+
+    /// A Space switch in topic mode shows the Space's topic's stage, not the tab it last had.
+    @Test func spaceSwitchInTopicModeRepinsTheStage() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let (alpha, _) = try await writeTopics(f, alphaStage: f.a2)
+        f.state.setWindowMode(.topics, in: nil)
+        #expect(f.state.enterTopic(alpha, in: nil) == .entered)
+        f.state.userSelectSpace(f.otherID)
+        // While away, Work's selection moved to a tab from outside the topic (a classic-era tab).
+        f.state.mutateSpace(f.workID) { $0.selectedTabID = f.loose }
+        f.state.userSelectSpace(f.workID)
+        #expect(f.work.selectedTabID == f.a2)
+        #expect(f.work.selectedTabID == f.state.stageTabID(in: nil))
+    }
+
+    /// The selected tab is taken by another window but the topic's own stage is free: the stage,
+    /// not nothing.
+    @Test func spaceSwitchPrefersTheFreeStageOverNothing() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let (alpha, _) = try await writeTopics(f, alphaStage: f.a2)
+        let first = try #require(f.state.frontWindowID)
+        f.state.setWindowMode(.topics, in: first)
+        #expect(f.state.enterTopic(alpha, in: first) == .entered)
+        f.state.userSelectSpace(f.otherID)
+        f.state.mutateSpace(f.workID) { $0.selectedTabID = f.loose }
+        // A classic window shows Loose.
+        let second = f.state.addWindow()
+        f.state.activateWindow(second)
+        f.state.userSelectSpace(f.workID)
+        f.state.selectTab(f.loose)
+        f.state.activateWindow(first)
+        f.state.userSelectSpace(f.workID)
+        #expect(f.work.selectedTabID == f.a2)
+        #expect(f.state.shownTabIDs(in: second) == [f.loose])
+    }
+
+    @Test func topicsSwitchedOnRepinsTheStage() async throws {
+        let f = try make(topicsEnabled: false)
+        defer { finish(f) }
+        let (alpha, _) = try await writeTopics(f, alphaStage: f.a2)
+        f.state.setWindowMode(.topics, in: nil)
+        #expect(f.state.windowMode(in: nil) == .classic)
+        #expect(f.state.enterTopic(alpha, in: nil) == .entered)
+        f.state.selectTab(f.loose) // classic: any tab
+        #expect(f.work.selectedTabID == f.loose)
+        f.state.mutateSpace(f.workID) { $0.topicsEnabled = true }
+        #expect(f.state.windowMode(in: nil) == .topics)
+        #expect(f.work.selectedTabID == f.a2)
     }
 
     // MARK: - Two windows

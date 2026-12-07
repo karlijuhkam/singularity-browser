@@ -220,15 +220,28 @@ extension AppState {
         return stages
     }
 
-    /// The front window in topic mode with a topic: its selected tab is the topic's stage (after a
-    /// tab closed and its neighbour was picked, or after switching to topics).
+    /// The front window in topic mode with a topic: its selected tab is the topic's stage while no
+    /// other window shows it, else nothing (the view then says it is shown elsewhere). Called after
+    /// a tab closed and its neighbour was picked, after a Space switch, and when topic mode or a
+    /// Space's Topics switch came on. Like a Space switch, it never takes a tab from another window:
+    /// only entering a topic, `putOnStage` and `bringStageHere` do.
     func repinFrontStage() {
         guard windowMode(in: frontWindowID) == .topics, let topic = selectedTopic(in: frontWindowID),
               let spaceID = selectedSpaceID else { return }
         let stage = stage(of: topic)
         topicMemory.places[topic.id, default: TopicPlace()].stageTabID = stage
-        guard space(spaceID)?.selectedTabID != stage else { return }
-        if let stage { selectTab(stage) } else { mutateSpace(spaceID) { $0.selectedTabID = nil } }
+        let pinned = freeFrontStage()
+        guard space(spaceID)?.selectedTabID != pinned else { return }
+        if let pinned { selectTab(pinned) } else { mutateSpace(spaceID) { $0.selectedTabID = nil } }
+    }
+
+    /// The front window's stage tab when no other window shows it (nor a tab of its split); nil
+    /// otherwise, or when the front window is not in topic mode with a topic.
+    func freeFrontStage() -> UUID? {
+        guard windowMode(in: frontWindowID) == .topics, let space = selectedSpace,
+              let stage = stageTabID(in: frontWindowID) else { return nil }
+        let taken = takenByOtherWindows(spaceID: space.id, except: frontWindowID)
+        return WindowLayout.shownTabIDs(in: space, selected: stage).isDisjoint(with: taken) ? stage : nil
     }
 
     // MARK: - Making
@@ -301,7 +314,13 @@ extension AppState {
         patch.set[.spaceID] = space.id.uuidString
         patch.set[.folder] = folder.name
         patch.set[.folderID] = folder.id.uuidString
-        return Task { await threads.apply(patch, to: id) }
+        return Task { [weak self] in
+            let outcome = await threads.apply(patch, to: id)
+            // Not written: the folder made for it would be left pointing at nothing.
+            if outcome != .written && outcome != .unchanged {
+                self?.mutateSpace(spaceID) { $0.deleteFolder(folder.id) }
+            }
+        }
     }
 
     private static func isClosed(_ thread: ThreadSummary) -> Bool {

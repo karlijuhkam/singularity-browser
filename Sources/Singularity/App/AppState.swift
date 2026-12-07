@@ -796,6 +796,8 @@ final class AppState {
         // Switching Space never takes a tab away from another window: if the Space's last tab is
         // on screen there, this window shows a free one (or the Space's home).
         keepFrontOffOtherWindows()
+        // In topic mode the window shows the new Space's topic's stage, not its last classic tab.
+        repinFrontStage()
         reconcileWindows()
         stateFileDirty = true
         scheduleSave()
@@ -2188,6 +2190,7 @@ final class AppState {
     func mutateSpace(_ id: UUID, _ change: (inout Space) -> Void) {
         guard let index = spaces.firstIndex(where: { $0.id == id }) else { return }
         let selectedBefore = spaces[index].selectedTabID
+        let topicsBefore = spaces[index].topicsEnabled
         change(&spaces[index])
         markDirty(id)
         // The front window's record in state.json carries the selection too.
@@ -2197,6 +2200,8 @@ final class AppState {
         // Same turn as the change: a tab this window took must leave the others before SwiftUI draws.
         reconcileWindows()
         threadPlacesMayHaveChanged()
+        // Topics switched on (or off) for the front window's Space: its mode may have changed.
+        if space(id)?.topicsEnabled != topicsBefore, id == selectedSpaceID { repinFrontStage() }
     }
 
     func markSpaceDirty(_ id: UUID) { markDirty(id) }
