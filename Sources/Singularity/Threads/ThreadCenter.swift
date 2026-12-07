@@ -318,54 +318,41 @@ final class ThreadCenter {
         // The folder is being changed: the line waits in the pending folder for the next center.
         if isRetired { return capturePending(data, clean: clean) }
 
-        // The default folder is made by the first capture (only its last part: a missing parent
-        // means something else is wrong, and the line goes to the pending folder).
-        if createsFolderOnCapture, !FileManager.default.fileExists(atPath: folder.path) {
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-        }
-        if Self.isDirectory(folder) {
-            let root = folder.resolvingSymlinksInPath()
-            let taken = ThreadWriter.names(in: root)
-                .union(ThreadWriter.names(in: root.appending(path: ThreadFolder.closedFolder)))
-            let name = ThreadFolder.captureFileName(line: clean, taken: taken)
-            if let used = Self.writeNew(data, into: root, name: name) {
-                // The folder was thought missing: captures that waited meanwhile move in now, not
-                // at the next launch (the poll that would have moved them is cancelled here).
-                let wasMissing = folderMissing != nil || poll != nil
-                folderMissing = nil
-                poll?.cancel()
-                poll = nil
-                startWatching()
-                if wasMissing { movePending() }
-                scheduleRescan()
-                return .saved(used)
-            }
-        }
-
+        if let used = writeIntoThreadsFolder(data, clean: clean) { return .saved(used) }
         return capturePending(data, clean: clean)
     }
 
     /// Makes a topic's thread file in the threads folder, synchronously, and gives back its id (the
     /// caller enters the topic once the scan lists it). Same file naming as `capture`, but never the
-    /// pending folder: `.nothing` for an empty line (or a place with no folder), `.failed` when the
-    /// threads folder can't be written (the caller keeps the line).
+    /// pending folder: `.nothing` only for an empty line; `.failed` for a place with no folder (a
+    /// topic needs one) or when the threads folder can't be written (the caller keeps the line).
     func createTopic(line: String, place: CapturePlace) -> (outcome: CaptureOutcome, id: UUID?) {
         guard let clean = CaptureRules.clean(line) else { return (.nothing, nil) }
         let id = UUID()
-        guard !isRetired,
-              let text = CaptureRules.contents(line: line, place: place, id: id, now: now(), topic: true) else {
-            return (place.folderID == nil || place.folderName == nil ? .nothing : .failed, nil)
+        guard let text = CaptureRules.contents(line: line, place: place, id: id, now: now(), topic: true) else {
+            return (.failed, nil)
         }
+        guard !isRetired else { return (.failed, nil) }
+        guard let used = writeIntoThreadsFolder(Data(text.utf8), clean: clean) else { return (.failed, nil) }
+        return (.saved(used), id)
+    }
+
+    /// A new file in the threads folder (made if it is the default one and missing); the name it
+    /// got, or nil when the folder can't take it. On success the folder counts as back: captures
+    /// that waited meanwhile move in now, not at the next launch (the poll that would have moved
+    /// them is cancelled here), and the watcher runs.
+    private func writeIntoThreadsFolder(_ data: Data, clean: String) -> String? {
+        // The default folder is made by the first capture (only its last part: a missing parent
+        // means something else is wrong).
         if createsFolderOnCapture, !FileManager.default.fileExists(atPath: folder.path) {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         }
-        guard Self.isDirectory(folder) else { return (.failed, nil) }
+        guard Self.isDirectory(folder) else { return nil }
         let root = folder.resolvingSymlinksInPath()
         let taken = ThreadWriter.names(in: root)
             .union(ThreadWriter.names(in: root.appending(path: ThreadFolder.closedFolder)))
         let name = ThreadFolder.captureFileName(line: clean, taken: taken)
-        guard let used = Self.writeNew(Data(text.utf8), into: root, name: name) else { return (.failed, nil) }
-        // Same as a capture that found the folder back: stop polling, watch, and move waiting captures in.
+        guard let used = Self.writeNew(data, into: root, name: name) else { return nil }
         let wasMissing = folderMissing != nil || poll != nil
         folderMissing = nil
         poll?.cancel()
@@ -373,7 +360,7 @@ final class ThreadCenter {
         startWatching()
         if wasMissing { movePending() }
         scheduleRescan()
-        return (.saved(used), id)
+        return used
     }
 
     /// The captured file into `<root>/threads-pending/` (moved in when a threads folder takes it).

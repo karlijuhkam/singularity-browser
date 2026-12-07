@@ -235,9 +235,11 @@ extension AppTests {
         #expect(listed.id == id)
         #expect(TopicRules.isTopic(listed))
 
-        // Empty line: nothing. No folder in the place: nothing is written either (a topic needs one).
+        // Empty line: nothing. No folder in the place: failed, and nothing is written (a topic needs one).
         let empty = f.center.createTopic(line: " \n ", place: place)
         #expect(empty.outcome == .nothing && empty.id == nil)
+        let noFolder = f.center.createTopic(line: "Loose", place: CapturePlace(spaceID: UUID(), spaceName: "Work"))
+        #expect(noFolder.outcome == .failed && noFolder.id == nil)
         #expect(mdFiles(f.folder) == ["Plan the launch.md"])
     }
 
