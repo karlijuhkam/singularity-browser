@@ -15,6 +15,7 @@ public enum ThreadKey: String, CaseIterable, Sendable {
     case created, moved, closed
     case snoozedUntil = "snoozed-until"
     case captured
+    case topic, stage
 }
 
 /// The values found for our keys, as strings after unquoting. Missing key = not in `values`.
@@ -35,11 +36,15 @@ public struct ThreadPatch: Equatable, Sendable {
     public var leftOff: String?
     /// The text of the first `# ` heading (phase 2's tidy); inserted at the top of the body when missing.
     public var heading: String?
-    public init(set: [ThreadKey: String] = [:], remove: Set<ThreadKey> = [], leftOff: String? = nil, heading: String? = nil) {
+    /// The lines of the `## Sources` section, written as `- <line>`; nil leaves the section as found.
+    public var sources: [String]?
+    public init(set: [ThreadKey: String] = [:], remove: Set<ThreadKey> = [], leftOff: String? = nil, heading: String? = nil,
+                sources: [String]? = nil) {
         self.set = set
         self.remove = remove
         self.leftOff = leftOff
         self.heading = heading
+        self.sources = sources
     }
 }
 
@@ -49,8 +54,11 @@ public struct ThreadFile: Sendable {
     public var unreadable: Set<ThreadKey>
     public var title: String?
     public var leftOff: String?
+    /// The `## Sources` section's lines: each trimmed, a leading `- ` removed, empty lines dropped.
+    public var sources: [String]
 
     public static let leftOffHeading = "## Where I left off"
+    public static let sourcesHeading = "## Sources"
 
     public init(text: String) {
         let doc = Doc(text)
@@ -79,6 +87,16 @@ public struct ThreadFile: Sendable {
             self.leftOff = joined
         } else {
             self.leftOff = nil
+        }
+        if let h = doc.sectionRange(ThreadFile.sourcesHeading) {
+            self.sources = doc.lines[(h.lowerBound + 1)..<h.upperBound].compactMap { line in
+                var t = line.text.trimmingCharacters(in: .whitespaces)
+                if t == "-" { return nil }
+                if t.hasPrefix("- ") { t = String(t.dropFirst(2)).trimmingCharacters(in: .whitespaces) }
+                return t.isEmpty ? nil : t
+            }
+        } else {
+            self.sources = []
         }
     }
 
@@ -168,6 +186,24 @@ public struct ThreadFile: Sendable {
                     let rest = start < doc.lines.count
                     doc.insert([blank, head] + body + (rest ? [blank] : []), at: start)
                 }
+            }
+        }
+
+        // 4. The Sources section: replaced in place, else created before "Where I left off" (or at the end).
+        if let items = patch.sources {
+            let body = items.map { Doc.Line(text: "- \($0)", eol: doc.eol) }
+            let blank = Doc.Line(text: "", eol: doc.eol)
+            if let range = doc.sectionRange(sourcesHeading) {
+                // Keep the heading line as found; replace what follows up to the next `## `.
+                let hasNext = range.upperBound < doc.lines.count
+                doc.lines.replaceSubrange((range.lowerBound + 1)..<range.upperBound, with: [])
+                doc.insert(body + (hasNext ? [blank] : []), at: range.lowerBound + 1)
+            } else if !items.isEmpty {
+                let head = Doc.Line(text: sourcesHeading, eol: doc.eol)
+                let at = doc.leftOffRange?.lowerBound ?? doc.lines.count
+                let needsBlankBefore = at > doc.bodyStart && !doc.lines[at - 1].text.trimmingCharacters(in: .whitespaces).isEmpty
+                let section = (needsBlankBefore ? [blank] : []) + [head] + body + (at < doc.lines.count ? [blank] : [])
+                doc.insert(section, at: at)
             }
         }
 
@@ -265,7 +301,10 @@ private struct Doc {
     }
 
     /// The `## Where I left off` heading's index up to (not including) the next `## ` heading or the end.
-    var leftOffRange: Range<Int>? {
+    var leftOffRange: Range<Int>? { sectionRange(ThreadFile.leftOffHeading) }
+
+    /// A `## ` section: its heading's index up to (not including) the next `## ` heading or the end.
+    func sectionRange(_ heading: String) -> Range<Int>? {
         var fenced = false
         var start: Int?
         for i in bodyStart..<lines.count {
@@ -274,7 +313,7 @@ private struct Doc {
             if fenced { continue }
             if let s = start {
                 if t.hasPrefix("## ") { return s..<i }
-            } else if t.trimmingCharacters(in: .whitespaces) == ThreadFile.leftOffHeading {
+            } else if t.trimmingCharacters(in: .whitespaces) == heading {
                 start = i
             }
         }

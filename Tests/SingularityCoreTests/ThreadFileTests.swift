@@ -148,4 +148,28 @@ import Testing
             #expect(ThreadFile.apply(ThreadPatch(), to: text) == text)
         }
     }
+
+    @Test func readsTopicAndStage() {
+        let f = ThreadFile(text: "---\nid: x\ntopic: true\nstage: 6F9619FF-8B86-D011-B42D-00C04FC964FF\n---\n# PLAT-451\n")
+        #expect(f.fields[.topic] == "true")
+        #expect(f.fields[.stage] == "6F9619FF-8B86-D011-B42D-00C04FC964FF")
+    }
+    @Test func readsSourcesSection() {
+        let f = ThreadFile(text: "---\nid: x\n---\n# T\n\n## Sources\n- PLAT-451\n-   https://bitbucket.org/x/pr/3004 \n\n## Where I left off\nnote\n")
+        #expect(f.sources == ["PLAT-451", "https://bitbucket.org/x/pr/3004"])
+        #expect(f.leftOff == "note")
+    }
+    @Test func patchWritesSourcesBeforeLeftOffAndKeepsOtherLines() {
+        let text = "---\nid: x\n---\n# T\nmy own line\n\n## Where I left off\nnote\n"
+        let out = ThreadFile.apply(ThreadPatch(sources: ["PLAT-451", "slack link"]), to: text)!
+        #expect(out == "---\nid: x\n---\n# T\nmy own line\n\n## Sources\n- PLAT-451\n- slack link\n\n## Where I left off\nnote\n")
+    }
+    @Test func patchReplacesExistingSources() {
+        let text = "---\nid: x\n---\n# T\n\n## Sources\n- old\n"
+        #expect(ThreadFile.apply(ThreadPatch(sources: ["new"]), to: text) == "---\nid: x\n---\n# T\n\n## Sources\n- new\n")
+    }
+    @Test func emptyPatchStillLeavesTextUnchanged() {
+        let text = "---\nid: x\ntopic: true\n---\n# T\n\n## Sources\n- a\n"
+        #expect(ThreadFile.apply(ThreadPatch(), to: text) == text)
+    }
 }

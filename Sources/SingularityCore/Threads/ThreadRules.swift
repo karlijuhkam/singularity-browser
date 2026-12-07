@@ -16,14 +16,17 @@ public struct ThreadSummary: Identifiable, Equatable, Sendable {
     /// The heading, else the file name without ".md".
     public var title: String
     public var leftOff: String?
+    /// The `## Sources` lines (what the topic view shows as sources); empty when the file has none.
+    public var sources: [String]
     public var unreadable: Set<ThreadKey>
     public var pointer: PointerResult
     public var modified: Date
     public var created: Date
 
     public init(id: UUID, path: String, fields: ThreadFields, title: String, leftOff: String?,
-                unreadable: Set<ThreadKey>, pointer: PointerResult, modified: Date, created: Date) {
+                unreadable: Set<ThreadKey>, pointer: PointerResult, modified: Date, created: Date, sources: [String] = []) {
         self.id = id; self.path = path; self.fields = fields; self.title = title; self.leftOff = leftOff
+        self.sources = sources
         self.unreadable = unreadable; self.pointer = pointer; self.modified = modified; self.created = created
     }
 
@@ -38,7 +41,8 @@ public struct ThreadSummary: Identifiable, Equatable, Sendable {
             title: (heading?.isEmpty == false ? heading! : name),
             leftOff: file.leftOff, unreadable: file.unreadable,
             pointer: ThreadPointer.resolve(fields: file.fields, spaces: spaces),
-            modified: modified, created: ThreadRules.date(file.fields[.created]) ?? created)
+            modified: modified, created: ThreadRules.date(file.fields[.created]) ?? created,
+            sources: file.sources)
     }
 
     /// A stable UUID from a path: FNV-1a over the UTF-8 bytes (two rounds with different seeds fill 16

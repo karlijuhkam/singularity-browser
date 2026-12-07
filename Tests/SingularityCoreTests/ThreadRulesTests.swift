@@ -22,6 +22,13 @@ import Testing
                       pointer: pointer, modified: modified ?? now, created: created ?? now)
     }
 
+    @Test func summaryCarriesTheSourcesLines() {
+        let text = "---\nid: x\n---\n# T\n\n## Sources\n- PLAT-451\n- https://example.test/pr/1\n\n## Where I left off\nnote\n"
+        let s = ThreadSummary(path: "t.md", text: text, modified: now, created: now, spaces: [])
+        #expect(s.sources == ["PLAT-451", "https://example.test/pr/1"])
+        #expect(summary("plain", [:]).sources == [])
+    }
+
     @Test func needsYouBeatsWorking() {
         let w = world()
         let p = PointerResult.resolved(spaceID: w.space.id, folderID: w.folder.id)
