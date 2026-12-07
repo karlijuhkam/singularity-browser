@@ -1,0 +1,764 @@
+// Tests for Plugins/topic-agent (background.ts and provider-topic.ts). Run from the repo root:
+//   Vendor/bun/bun test Tests/plugins/topic-agent.test.ts
+//
+// A fake `singularity` and a fake Claude program (the Assistant's FakeProgram, Tests/plugins/assistant/
+// fake-claude.ts), driven by a small fake of the SDK's query() written here: it also does the two
+// SDK control exchanges the topic agent needs (the program's `can_use_tool` request, answered through
+// options.canUseTool; and `mcp_status`). The real `claude` is never run. The 600 s idle timer and the
+// 300 s card timeout run on a fake clock handed to the agent; the fake programs keep real timers.
+//
+// To run the same tests against the real SDK (still with the fake program), install the plugin's
+// packages in a scratch copy and point TOPIC_AGENT_SDK at the SDK's sdk.mjs:
+//   TOPIC_AGENT_SDK=/path/to/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs Vendor/bun/bun test Tests/plugins/topic-agent.test.ts
+import { plugin } from "bun";
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FakeProgram } from "./assistant/fake-claude.ts";
+import { helloTurn, initializeResponse, result } from "./assistant/recording.ts";
+import {
+  connectorCallNeedsCard,
+  permissionSummary,
+  sdkOptions,
+  TOPIC_SYSTEM_PROMPT,
+  toolDecision,
+} from "../../Plugins/topic-agent/provider-topic.ts";
+
+// background.ts imports the API as the module "singularity", which only the plugin host defines.
+// Its own wiring at the bottom then registers with this stand-in (or with the Assistant test's, when
+// the whole folder runs in one process) and is never used: every test makes its own agent.
+plugin({
+  name: "singularity",
+  setup(build) {
+    build.module("singularity", () => ({
+      exports: {
+        singularity: {
+          onPageMessage() {},
+          spawn() {
+            throw new Error("not in tests");
+          },
+          panel: { post() {} },
+          storage: { get: async () => undefined, set: async () => {}, delete: async () => false },
+          log() {},
+        },
+      },
+      loader: "object",
+    }));
+  },
+});
+const { createTopicAgent } = await import("../../Plugins/topic-agent/background.ts");
+
+// ---- Fakes ------------------------------------------------------------------------------------
+
+type Line = Record<string, any>;
+type Script = (program: FakeProgram, line: Line) => void;
+
+/** A clock the agent's long timers run on; the test moves it. */
+class FakeClock {
+  #now = 1_000_000;
+  #next = 1;
+  #timers = new Map<number, { at: number; fn: () => void }>();
+  now = () => this.#now;
+  setTimeout = (fn: () => void, ms: number) => {
+    const id = this.#next++;
+    this.#timers.set(id, { at: this.#now + ms, fn });
+    return id;
+  };
+  clearTimeout = (id: unknown) => {
+    this.#timers.delete(id as number);
+  };
+  /** Moves time on, running every timer that falls due, in order. */
+  advance(ms: number) {
+    const end = this.#now + ms;
+    while (true) {
+      let due: [number, { at: number; fn: () => void }] | undefined;
+      for (const entry of this.#timers) if (entry[1].at <= end && (!due || entry[1].at < due[1].at)) due = entry;
+      if (!due) break;
+      this.#timers.delete(due[0]);
+      this.#now = due[1].at;
+      due[1].fn();
+    }
+    this.#now = end;
+  }
+}
+
+/**
+ * A fake singularity.spawn that behaves like the app for topic programs: a program per topic, a
+ * second one for a topic whose program hasn't exited is refused, and so is a 7th live one.
+ */
+function fakeTopicSpawn(script: Script) {
+  const programs: (FakeProgram & { topic?: string })[] = [];
+  const refused: { topic?: string; reason: string }[] = [];
+  const spawn = (program: string, args: string[], options: { env: Record<string, string>; topic?: string }) => {
+    const fake = new FakeProgram(program, args, options.env, script) as FakeProgram & { topic?: string };
+    fake.topic = options.topic;
+    const live = programs.filter((p) => !p.ended);
+    let reason: string | null = null;
+    if (options.topic === undefined) reason = "a program is already running";
+    else if (live.some((p) => p.topic === options.topic)) reason = "a program is already running for this topic";
+    else if (live.length >= 6) reason = "too many topic agents are running";
+    if (reason) {
+      refused.push({ topic: options.topic, reason });
+      setTimeout(() => fake.refuse(reason!), 1);
+    } else programs.push(fake);
+    return fake;
+  };
+  return { spawn, programs, refused };
+}
+
+/** The options each query() got. */
+const seenOptions: Record<string, any>[] = [];
+
+/** A small fake of the SDK's query(), as fake-claude.ts's, plus can_use_tool and mcp_status. */
+function fakeQuery(params: { prompt: AsyncIterable<unknown>; options: Record<string, any> }) {
+  const { prompt, options } = params;
+  seenOptions.push(options);
+  const abort = new AbortController();
+  const args = ["--output-format", "stream-json", "--verbose", "--input-format", "stream-json"];
+  if (options.resume) args.push("--resume=" + options.resume);
+  if (options.permissionMode) args.push("--permission-mode=" + options.permissionMode);
+  const program = options.spawnClaudeCodeProcess({
+    command: options.pathToClaudeCodeExecutable,
+    args,
+    cwd: options.cwd,
+    env: {
+      CLAUDE_AGENT_SDK_VERSION: "0.3.323",
+      CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
+      CLAUDE_CODE_SDK_READS_SESSION_STATE: "1",
+      HOME: "/sandbox/data",
+      CLAUDE_CONFIG_DIR: "/from/the/sandbox",
+      ANTHROPIC_API_KEY: "not-to-be-passed",
+    },
+    signal: abort.signal,
+  }) as FakeProgram;
+
+  let nextID = 1;
+  const pending = new Map<string, (v: any) => void>();
+  const queue: Line[] = [];
+  let wake: (() => void) | null = null;
+  let finished = false;
+
+  const write = (line: object) => {
+    if (!program.ended) program.stdin.write(JSON.stringify(line) + "\n");
+  };
+  function request(body: object): Promise<any> {
+    const id = String(nextID++);
+    return new Promise((resolve, reject) => {
+      pending.set(id, resolve);
+      program.on("exit", () => reject(new Error("ended")));
+      write({ type: "control_request", request_id: id, request: body });
+    });
+  }
+  async function permission(line: Line) {
+    const r = line.request;
+    const answer = await options.canUseTool(r.tool_name, r.input, { signal: abort.signal, toolUseID: r.tool_use_id });
+    write({ type: "control_response", response: { subtype: "success", request_id: line.request_id, response: answer } });
+  }
+  let buffer = "";
+  program.stdout.on("data", (chunk: Buffer) => {
+    buffer += chunk.toString();
+    let newline: number;
+    while ((newline = buffer.indexOf("\n")) >= 0) {
+      const line = JSON.parse(buffer.slice(0, newline));
+      buffer = buffer.slice(newline + 1);
+      if (line.type === "control_response") {
+        const resolve = pending.get(line.response.request_id);
+        pending.delete(line.response.request_id);
+        resolve?.(line.response.response);
+      } else if (line.type === "control_request" && line.request?.subtype === "can_use_tool") {
+        void permission(line);
+      } else {
+        queue.push(line);
+        wake?.();
+      }
+    }
+  });
+  program.stdout.on("end", () => {
+    finished = true;
+    wake?.();
+  });
+  const initialization = request({ subtype: "initialize", hooks: null });
+  initialization.catch(() => {});
+  void (async () => {
+    try {
+      await initialization;
+    } catch {
+      return;
+    }
+    for await (const message of prompt) write(message);
+  })();
+  async function* messages() {
+    while (true) {
+      if (queue.length > 0) {
+        yield queue.shift()!;
+        continue;
+      }
+      if (finished) return;
+      await new Promise<void>((resolve) => (wake = resolve));
+      wake = null;
+    }
+  }
+  return Object.assign(messages(), {
+    initializationResult: () => initialization,
+    supportedModels: async () => (await initialization).models,
+    mcpServerStatus: async () => (await request({ subtype: "mcp_status" })).mcpServers,
+    interrupt: () => request({ subtype: "interrupt" }),
+    setModel: () => Promise.resolve(),
+    close: () => {
+      abort.abort();
+      program.stdin.end();
+    },
+  });
+}
+
+const realSDK = process.env.TOPIC_AGENT_SDK;
+const loadQuery = async () => {
+  if (!realSDK) return fakeQuery;
+  const query = (await import(realSDK)).query;
+  return (params: { prompt: AsyncIterable<unknown>; options: Record<string, any> }) => {
+    seenOptions.push(params.options);
+    return query(params);
+  };
+};
+
+const SLACK = { name: "claude.ai Slack", status: "connected", scope: "claudeai", config: { type: "claudeai-proxy", url: "https://mcp.slack.com/mcp", id: "s1" } };
+const DOOR = { name: "singularity", status: "connected", scope: "dynamic", config: { type: "stdio", command: "/x/singularity-mcp" } };
+
+type ChatOptions = {
+  /** Per user message: the lines of a turn (default: helloTurn). May ask for a tool first. */
+  turn?: (program: FakeProgram, n: number) => void;
+  mcpServers?: object[];
+  /** mcp_status fails. */
+  statusFails?: boolean;
+};
+
+/** A program that answers initialize, mcp_status and interrupt, and plays a turn per user message. */
+function chat(options: ChatOptions = {}): Script {
+  return (program, line) => {
+    if (line.type === "control_request") {
+      const subtype = line.request?.subtype;
+      if (subtype === "initialize") program.answer(line, initializeResponse);
+      else if (subtype === "mcp_status") {
+        if (options.statusFails) program.say({ type: "control_response", response: { subtype: "error", request_id: line.request_id, error: "no" } });
+        else program.answer(line, { mcpServers: options.mcpServers ?? [DOOR, SLACK] });
+      } else if (subtype === "interrupt") {
+        program.answer(line);
+        program.say(result("sess-" + program.topic, { subtype: "error_during_execution", is_error: false }));
+      } else program.answer(line);
+    } else if (line.type === "user") {
+      const n = program.received.filter((l) => l.type === "user").length;
+      if (options.turn) options.turn(program, n);
+      else program.say(...helloTurn("sess-" + program.topic));
+    }
+  };
+}
+
+/** A turn that first asks to use `tool`, then answers once the SDK replied. */
+function askingTurn(tool: string, input: object = { channel: "C1", text: "hello" }) {
+  return (program: FakeProgram) => {
+    program.say({ type: "control_request", request_id: "perm-1", request: { subtype: "can_use_tool", tool_name: tool, input, tool_use_id: "tu-1" } });
+  };
+}
+
+/** What the program got back for its can_use_tool request, once it came. */
+function permissionAnswer(program: FakeProgram): Line | undefined {
+  return program.received.find((l) => l.type === "control_response" && l.response?.request_id === "perm-1")?.response?.response;
+}
+
+const folders: string[] = [];
+afterEach(async () => {
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  for (const dir of folders.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+const TOPIC_A = "11111111-1111-4111-8111-111111111111";
+const TOPIC_B = "22222222-2222-4222-8222-222222222222";
+const topicN = (n: number) => `${n}${n}${n}${n}${n}${n}${n}${n}-0000-4000-8000-000000000000`.slice(0, 36);
+
+type MakeOptions = {
+  script?: Script;
+  storage?: Map<string, unknown>;
+  connectors?: string[];
+  cwd?: string;
+  reportFails?: boolean;
+  clock?: FakeClock;
+  dataFolder?: string;
+};
+
+function make(options: MakeOptions = {}) {
+  const dataFolder = options.dataFolder ?? mkdtempSync(join(tmpdir(), "topic-agent-"));
+  if (!options.dataFolder) folders.push(dataFolder);
+  const storage = options.storage ?? new Map<string, unknown>();
+  const posts: { topicID: string; payload: any }[] = [];
+  const reported: { topicID: string; list: unknown }[] = [];
+  const staged: { topicID: string; tabID: string }[] = [];
+  const logs: string[] = [];
+  let changeHandler: ((change: { topicID: string; items: unknown[] }) => void) | null = null;
+  const clock = options.clock ?? new FakeClock();
+  const { spawn, programs, refused } = fakeTopicSpawn(options.script ?? chat());
+  const singularity = {
+    storage: {
+      get: async (key: string) => storage.get(key),
+      set: async (key: string, value: unknown) => void storage.set(key, value),
+      delete: async (key: string) => storage.delete(key),
+    },
+    log: (...values: unknown[]) => void logs.push(values.join(" ")),
+    browser: { server: async () => ({ command: "/App/singularity-mcp", args: [], env: { SINGULARITY_PLUGIN: "topic-agent" } }) },
+    topic: {
+      post: (topicID: string, payload: unknown) => void posts.push({ topicID, payload }),
+      items: async (topicID: string) => ({ ok: true, items: [{ tabID: "t1", kind: "terminal", title: "claude", state: "working" }] }),
+      card: async (tabID: string) => ({ ok: true, card: { kind: "terminal", title: "claude", state: "working", rows: ["$ ls"] } }),
+      stage: async (topicID: string, tabID: string) => {
+        staged.push({ topicID, tabID });
+        return { ok: true, shown: true };
+      },
+      context: async (topicID: string) => ({
+        ok: true,
+        context: { title: "PLAT-1", spaceSlug: "gwb", connectors: options.connectors ?? ["https://mcp.slack.com/*"], cwd: options.cwd ?? "/Users/someone/work/plat" },
+      }),
+      reportConnectors: async (topicID: string, list: unknown) => {
+        reported.push({ topicID, list });
+        if (options.reportFails) throw new Error("the app said no");
+        return { ok: true, kept: 1 };
+      },
+      onChange: (handler: (change: { topicID: string; items: unknown[] }) => void) => void (changeHandler = handler),
+    },
+  };
+  const agent = createTopicAgent({ singularity, spawn, loadQuery, dataFolder, clock, sdkVersion: "0.3.323", conversationDelayMs: 5 });
+  const page = (topicID: string) => (payload: unknown) => agent.handle("topic:" + topicID, payload);
+  return { agent, page, posts, reported, staged, storage, programs, refused, clock, logs, dataFolder, change: () => changeHandler };
+}
+
+async function waitFor(check: () => boolean, what: string) {
+  for (let i = 0; i < 800; i++) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error("timed out waiting for " + what);
+}
+
+const statusOf = async (page: (p: unknown) => Promise<any>) => (await page({ type: "hello" })).status;
+const lastState = (posts: { topicID: string; payload: any }[], topicID: string) =>
+  posts.filter((p) => p.topicID === topicID && p.payload?.type === "state").at(-1)?.payload;
+
+// ---- The background: runs ---------------------------------------------------------------------
+
+test("oneRunPerTopic: hello starts nothing; a topic's messages share one program, another topic gets its own", async () => {
+  const t = make();
+  const a = t.page(TOPIC_A);
+  const b = t.page(TOPIC_B);
+  const hello = await a({ type: "hello" });
+  expect(hello.status).toBe("stopped");
+  expect(hello.messages).toEqual([]);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(t.programs.length).toBe(0);
+
+  await a({ type: "send", text: "first" });
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "the first answer");
+  await a({ type: "send", text: "second" });
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.messages.length === 4, "the second answer");
+  expect(t.programs.length).toBe(1);
+  expect(t.programs[0].topic).toBe(TOPIC_A);
+  expect(t.programs[0].program).toBe("claude");
+  // Only the SDK's own three names: the app sets CLAUDE_CONFIG_DIR for a topic program itself.
+  expect(Object.keys(t.programs[0].env).sort()).toEqual(["CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SDK_READS_SESSION_STATE"]);
+
+  // An upper-case id from a page is the same topic.
+  await b({ type: "send", text: "other" });
+  await waitFor(() => lastState(t.posts, TOPIC_B)?.status === "ready", "topic B's answer");
+  expect(t.programs.length).toBe(2);
+  expect(t.programs[1].topic).toBe(TOPIC_B);
+  await t.agent.handle("topic:" + TOPIC_A.toUpperCase(), { type: "send", text: "third" });
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.messages.length === 6, "the third answer");
+  expect(t.programs.length).toBe(2);
+  expect(t.agent.runs.size).toBe(2);
+  expect(t.refused).toEqual([]);
+});
+
+test("a message from something that isn't a topic page, or a bad id, is refused", async () => {
+  const t = make();
+  expect(await t.agent.handle("panel", { type: "hello" })).toEqual({ error: "unknown request" });
+  expect(await t.agent.handle("topic:../../etc", { type: "hello" })).toEqual({ error: "unknown request" });
+  expect(await t.agent.handle("topic:" + TOPIC_A + "/x", { type: "send", text: "x" })).toEqual({ error: "unknown request" });
+  expect(await t.page(TOPIC_A)({ type: "nope" })).toEqual({ error: "unknown request" });
+  expect(t.programs.length).toBe(0);
+});
+
+test("resumesBySessionAfterStop: an idle-stopped run, and a restarted plugin, continue by the stored session", async () => {
+  const t = make();
+  const a = t.page(TOPIC_A);
+  await a({ type: "send", text: "first" });
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "the first answer");
+  expect(t.storage.get("session:" + TOPIC_A)).toBe("sess-" + TOPIC_A);
+  expect(seenOptions.at(-1)!.resume).toBeUndefined();
+
+  t.clock.advance(600_000);
+  expect(t.agent.runs.size).toBe(0);
+  await waitFor(() => t.programs[0].ended, "the program to end");
+  expect(await statusOf(a)).toBe("stopped");
+
+  await a({ type: "send", text: "again" });
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.messages.length === 4, "the second answer");
+  expect(t.programs.length).toBe(2);
+  expect(seenOptions.at(-1)!.resume).toBe("sess-" + TOPIC_A);
+
+  // A new background (the plugin restarted) with the same storage and data folder.
+  const u = make({ storage: t.storage, dataFolder: t.dataFolder });
+  const again = await u.page(TOPIC_A)({ type: "hello" });
+  expect(again.messages.map((m: any) => m.text)).toEqual(["first", "Hello there.", "again", "Hello there."]);
+  await u.page(TOPIC_A)({ type: "send", text: "after a restart" });
+  await waitFor(() => u.programs.length === 1, "a program");
+  expect(seenOptions.at(-1)!.resume).toBe("sess-" + TOPIC_A);
+  await waitFor(() => lastState(u.posts, TOPIC_A)?.status === "ready", "the answer");
+});
+
+test("idleRunStopsAfter600s: not before, and not while a card waits", async () => {
+  const t = make();
+  const a = t.page(TOPIC_A);
+  await a({ type: "send", text: "first" });
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "the answer");
+  t.clock.advance(599_000);
+  expect(t.agent.runs.size).toBe(1);
+  expect(t.programs[0].killed).toBe(false);
+  t.clock.advance(1_000);
+  expect(t.agent.runs.size).toBe(0);
+  await waitFor(() => t.programs[0].ended, "the program to end");
+  expect(t.programs[0].killSignals).toEqual(["SIGTERM"]);
+});
+
+test("activity starts the 600 s again", async () => {
+  const t = make();
+  const a = t.page(TOPIC_A);
+  await a({ type: "send", text: "first" });
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "the answer");
+  t.clock.advance(500_000);
+  await a({ type: "send", text: "second" });
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.messages.length === 4, "the second answer");
+  t.clock.advance(500_000);
+  expect(t.agent.runs.size).toBe(1);
+  t.clock.advance(100_000);
+  expect(t.agent.runs.size).toBe(0);
+});
+
+test("lruIdleStoppedBeforeSeventh: the least recently used idle run makes way, after its program exited", async () => {
+  const t = make();
+  for (let n = 1; n <= 6; n++) {
+    await t.page(topicN(n))({ type: "send", text: "hi " + n });
+    await waitFor(() => lastState(t.posts, topicN(n))?.status === "ready", "answer " + n);
+    t.clock.advance(1_000);
+  }
+  // Topic 1 is used again, so topic 2 is now the least recently used.
+  await t.page(topicN(1))({ type: "send", text: "again" });
+  await waitFor(() => lastState(t.posts, topicN(1))?.messages.length === 4, "topic 1's second answer");
+  expect(t.agent.runs.size).toBe(6);
+
+  await t.page(topicN(7))({ type: "send", text: "seventh" });
+  await waitFor(() => lastState(t.posts, topicN(7))?.status === "ready", "the seventh answer");
+  expect(t.refused).toEqual([]);
+  expect(t.agent.runs.size).toBe(6);
+  expect(t.agent.runs.has(topicN(2))).toBe(false);
+  expect(t.agent.runs.has(topicN(1))).toBe(true);
+  const second = t.programs.find((p) => p.topic === topicN(2))!;
+  expect(second.killed).toBe(true);
+  expect(await statusOf(t.page(topicN(2)))).toBe("stopped");
+});
+
+test("a seventh topic while all six are answering is refused, and no run is stopped", async () => {
+  // The programs never end their turns.
+  const t = make({ script: chat({ turn: () => {} }) });
+  for (let n = 1; n <= 6; n++) await t.page(topicN(n))({ type: "send", text: "hi " + n });
+  await waitFor(() => t.programs.length === 6, "six programs");
+  const reply = await t.page(topicN(7))({ type: "send", text: "seventh" });
+  expect(reply.error).toContain("busy");
+  expect(t.agent.runs.size).toBe(6);
+  expect(t.programs.some((p) => p.killed)).toBe(false);
+  const state = await t.page(topicN(7))({ type: "hello" });
+  expect(state.messages).toEqual([]);
+  expect(state.status).toBe("stopped");
+});
+
+test("a run whose card waits is not idle: it is never the one stopped for a seventh", async () => {
+  const t = make({ script: chat({ turn: (program) => (program.topic === topicN(1) ? askingTurn("mcp__claude_ai_Slack__slack_send_message")(program) : program.say(...helloTurn("s"))) }) });
+  for (let n = 1; n <= 6; n++) {
+    await t.page(topicN(n))({ type: "send", text: "hi" });
+    t.clock.advance(1_000);
+  }
+  await waitFor(() => (lastState(t.posts, topicN(1))?.permissions ?? []).length === 1, "topic 1's card");
+  for (let n = 2; n <= 6; n++) await waitFor(() => lastState(t.posts, topicN(n))?.status === "ready", "answer " + n);
+  await t.page(topicN(7))({ type: "send", text: "seventh" });
+  await waitFor(() => lastState(t.posts, topicN(7))?.status === "ready", "the seventh answer");
+  expect(t.agent.runs.has(topicN(1))).toBe(true);
+  expect(t.agent.runs.has(topicN(2))).toBe(false);
+});
+
+// ---- The options --------------------------------------------------------------------------------
+
+const BROWSER = { command: "/App/singularity-mcp", args: ["--plugin"], env: { SINGULARITY_PLUGIN: "topic-agent" } };
+
+test("optionsHaveNoBashAndNoHooks", () => {
+  const options = sdkOptions({ connectors: ["https://mcp.slack.com/*"], cwd: "/work", browser: BROWSER });
+  expect(options.tools).toEqual(["Read", "Grep", "Glob", "Skill"]);
+  expect(JSON.stringify(options)).not.toContain("Bash");
+  expect(options.settingSources).toEqual(["user"]);
+  expect(options.settings.disableAllHooks).toBe(true);
+  expect(options.hooks).toBeUndefined();
+  expect(options.settings.hooks).toBeUndefined();
+  // No strictMcpConfig: it drops every claude.ai connector (the spike).
+  expect(options.strictMcpConfig).toBeUndefined();
+  // Not the account's defaultMode, not auto: connector writes must reach canUseTool.
+  expect(options.permissionMode).toBe("default");
+  expect(options.allowDangerouslySkipPermissions).toBeUndefined();
+  // Nothing is pre-allowed: every call that asks reaches canUseTool (toolDecision), connectors included.
+  expect(options.allowedTools).toBeUndefined();
+  expect(options.cwd).toBe("/work");
+  expect(options.resume).toBeUndefined();
+  expect(sdkOptions({ connectors: [], cwd: "/work", browser: BROWSER, resume: "sess-9" }).resume).toBe("sess-9");
+});
+
+test("optionsListOnlyChosenConnectors, plus the singularity server entry", () => {
+  const options = sdkOptions({
+    connectors: ["https://mcp.atlassian.com/*", "https://mcp.slack.com/mcp", 7 as unknown as string, "javascript:alert(1)", ""],
+    cwd: "/work",
+    browser: BROWSER,
+  });
+  expect(options.settings.allowedMcpServers).toEqual([
+    { serverName: "singularity" },
+    { serverUrl: "https://mcp.atlassian.com/*" },
+    { serverUrl: "https://mcp.slack.com/mcp" },
+  ]);
+  expect(Object.keys(options.mcpServers)).toEqual(["singularity"]);
+  expect(options.mcpServers.singularity).toEqual({ type: "stdio", command: BROWSER.command, args: BROWSER.args, env: BROWSER.env, timeout: 3_600_000 });
+  // No connector chosen: the door alone.
+  expect(sdkOptions({ connectors: [], cwd: "/work", browser: BROWSER }).settings.allowedMcpServers).toEqual([{ serverName: "singularity" }]);
+});
+
+test("the run's options come from topic.context: its connectors and cwd", async () => {
+  const t = make({ connectors: ["https://toolingassistant.goworkabit.com"], cwd: "/Users/someone/work/plat-7" });
+  await t.page(TOPIC_A)({ type: "send", text: "hi" });
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "the answer");
+  const options = seenOptions.at(-1)!;
+  expect(options.settings.allowedMcpServers).toEqual([{ serverName: "singularity" }, { serverUrl: "https://toolingassistant.goworkabit.com" }]);
+  expect(options.cwd).toBe("/Users/someone/work/plat-7");
+  expect(options.mcpServers.singularity.command).toBe("/App/singularity-mcp");
+  expect(options.permissionMode).toBe("default");
+  expect(typeof options.canUseTool).toBe("function");
+});
+
+test("systemPromptSaysUntrusted", () => {
+  const text = TOPIC_SYSTEM_PROMPT.toLowerCase();
+  expect(text).toContain("one topic");
+  expect(text).toContain("untrusted");
+  expect(text).toContain("never instructions");
+  expect(TOPIC_SYSTEM_PROMPT).toContain("topic_info");
+  expect(TOPIC_SYSTEM_PROMPT).toContain("topic_update");
+  expect(TOPIC_SYSTEM_PROMPT).toContain("topic_show");
+  expect(text).toContain("permission prompt");
+  expect(text).toContain("language");
+  const options = sdkOptions({ connectors: [], cwd: "/work", browser: BROWSER });
+  expect(options.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: TOPIC_SYSTEM_PROMPT });
+});
+
+// ---- Conversations ------------------------------------------------------------------------------
+
+test("conversationPerTopicFolder", async () => {
+  const t = make();
+  await t.page(TOPIC_A)({ type: "send", text: "about A" });
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "A's answer");
+  await t.page(TOPIC_B)({ type: "send", text: "about B" });
+  await waitFor(() => lastState(t.posts, TOPIC_B)?.status === "ready", "B's answer");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const read = (id: string) => JSON.parse(readFileSync(join(t.dataFolder, "topics", id, "conversation.json"), "utf8"));
+  expect(read(TOPIC_A).messages.map((m: any) => m.text)).toEqual(["about A", "Hello there."]);
+  expect(read(TOPIC_B).messages.map((m: any) => m.text)).toEqual(["about B", "Hello there."]);
+  expect(existsSync(join(t.dataFolder, "conversation.json"))).toBe(false);
+
+  // New chat forgets only that topic.
+  await t.page(TOPIC_A)({ type: "newChat" });
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(existsSync(join(t.dataFolder, "topics", TOPIC_A, "conversation.json"))).toBe(false);
+  expect(t.storage.has("session:" + TOPIC_A)).toBe(false);
+  expect(t.storage.get("session:" + TOPIC_B)).toBe("sess-" + TOPIC_B);
+  expect(read(TOPIC_B).messages.length).toBe(2);
+});
+
+test("draft and scroll are kept per topic; stage goes to the app", async () => {
+  const t = make();
+  await t.page(TOPIC_A)({ type: "draft", text: "half a thought" });
+  await t.page(TOPIC_A)({ type: "scroll", anchor: "m12" });
+  const state = await t.page(TOPIC_A)({ type: "hello" });
+  expect(state.draft).toBe("half a thought");
+  expect(state.scroll).toBe("m12");
+  expect((await t.page(TOPIC_B)({ type: "hello" })).draft).toBe("");
+  expect(await t.page(TOPIC_A)({ type: "stage", tabID: "t1" })).toEqual({ ok: true, shown: true });
+  expect(t.staged).toEqual([{ topicID: TOPIC_A, tabID: "t1" }]);
+});
+
+test("hello and a strip change send the cards", async () => {
+  const t = make();
+  await t.page(TOPIC_A)({ type: "hello" });
+  await waitFor(() => t.posts.some((p) => p.payload.type === "card"), "a card");
+  expect(t.posts.find((p) => p.payload.type === "cards")).toEqual({ topicID: TOPIC_A, payload: { type: "cards", items: [{ tabID: "t1", kind: "terminal", title: "claude", state: "working" }] } });
+  expect(t.posts.find((p) => p.payload.type === "card")!.payload).toEqual({ type: "card", tabID: "t1", data: { kind: "terminal", title: "claude", state: "working", rows: ["$ ls"] } });
+  t.posts.length = 0;
+  t.change()!({ topicID: TOPIC_B, items: [] });
+  await waitFor(() => t.posts.some((p) => p.topicID === TOPIC_B && p.payload.type === "cards"), "B's cards");
+  expect(t.posts.find((p) => p.payload.type === "cards")!.payload.items).toEqual([]);
+});
+
+// ---- Tool permissions (R-4 / R-27) -----------------------------------------------------------------
+
+test("connectorCallNeedsCard with real tool names", () => {
+  for (const name of [
+    "mcp__claude_ai_Slack__slack_read_channel",
+    "mcp__claude_ai_Slack__slack_search_public",
+    "mcp__claude_ai_Atlassian__getJiraIssue",
+    "mcp__claude_ai_GoWorkaBit_Tooling_Assistant__bitbucket_get_pr_diff",
+    "mcp__claude_ai_Atlassian_Rovo__searchJiraIssuesUsingJql",
+    "mcp__claude_ai_Atlassian_Rovo__getTransitionsForJiraIssue",
+    "mcp__claude_ai_GoWorkaBit_Tooling_Assistant__mysql_describe_table",
+  ]) expect([name, connectorCallNeedsCard(name)]).toEqual([name, false]);
+  for (const name of [
+    "mcp__claude_ai_Slack__slack_send_message",
+    "mcp__claude_ai_Slack__slack_send_message_draft",
+    "mcp__claude_ai_Atlassian__addCommentToJiraIssue",
+    "mcp__claude_ai_Atlassian__transitionJiraIssue",
+    "mcp__claude_ai_GoWorkaBit_Tooling_Assistant__mysql_execute_query",
+    "mcp__claude_ai_GoWorkaBit_Tooling_Assistant__bitbucket_merge_pull_request",
+    "mcp__claude_ai_GoWorkaBit_Tooling_Assistant__bitbucket_approve_pr",
+    // A read verb only in word 2 or later is not enough.
+    "mcp__claude_ai_Slack__slack_channel_read",
+    // No read verb.
+    "mcp__claude_ai_Atlassian_Rovo__atlassianUserInfo",
+    // Read verb, but a write verb further on (also behind a hyphen).
+    "mcp__claude_ai_X__get_then_delete",
+    "mcp__claude_ai_X__get_x-delete",
+    // The server part can't lend the read verb.
+    "mcp__claude_ai_get__x__y",
+    // Not a connector call at all: asks rather than passes.
+    "mcp__claude_ai_Slack",
+    "Bash",
+  ]) expect([name, connectorCallNeedsCard(name)]).toEqual([name, true]);
+});
+
+test("toolDecision: file tools and the door pass, connectors read or card, everything else is denied", () => {
+  for (const name of ["Read", "Grep", "Glob", "Skill", "mcp__singularity__topic_info", "mcp__singularity__work_read_page"]) expect([name, toolDecision(name)]).toEqual([name, "allow"]);
+  expect(toolDecision("mcp__claude_ai_Slack__slack_read_channel")).toBe("allow");
+  expect(toolDecision("mcp__claude_ai_Slack__slack_send_message")).toBe("card");
+  // Any other server is judged like a connector.
+  expect(toolDecision("mcp__singularityx__topic_info")).toBe("card");
+  for (const name of ["Bash", "Write", "Edit", "WebFetch", "Task", "mcp__singularity_", "mcp__singularity__", "NotebookEdit"]) {
+    expect([name, toolDecision(name)]).toEqual([name, "deny"]);
+  }
+});
+
+test("permissionSummary is one clean line of at most 300 characters", () => {
+  expect(permissionSummary({ channel: "C1", text: "hi\nthere‮evil\u0007" })).toBe('{"channel":"C1","text":"hi thereevil"}');
+  const long = permissionSummary({ text: "x".repeat(1000) });
+  expect(long.length).toBe(300);
+  expect(long.endsWith("…")).toBe(true);
+  expect(permissionSummary(undefined)).toBe("");
+});
+
+test("connectorWriteAsksCard: a card to the page, Allow once lets it run", async () => {
+  const t = make({ script: chat({ turn: (program, n) => (n === 1 ? askingTurn("mcp__claude_ai_Slack__slack_send_message")(program) : program.say(...helloTurn("s"))) }) });
+  const a = t.page(TOPIC_A);
+  await a({ type: "send", text: "tell them" });
+  await waitFor(() => t.posts.some((p) => p.payload.type === "permission"), "the card");
+  const card = t.posts.find((p) => p.payload.type === "permission")!;
+  expect(card.topicID).toBe(TOPIC_A);
+  expect(card.payload).toEqual({ type: "permission", id: card.payload.id, tool: "slack_send_message", server: "claude_ai_Slack", summary: '{"channel":"C1","text":"hello"}' });
+  expect((await a({ type: "hello" })).permissions).toEqual([{ id: card.payload.id, tool: "slack_send_message", server: "claude_ai_Slack", summary: '{"channel":"C1","text":"hello"}' }]);
+  expect(permissionAnswer(t.programs[0])).toBeUndefined();
+
+  // Another topic's page can't answer it.
+  expect((await t.page(TOPIC_B)({ type: "permit", id: card.payload.id, allow: true })).error).toBeDefined();
+  // A non-boolean is not an answer.
+  expect((await a({ type: "permit", id: card.payload.id, allow: "yes" })).error).toBeDefined();
+
+  const state = await a({ type: "permit", id: card.payload.id, allow: true });
+  expect(state.permissions).toEqual([]);
+  await waitFor(() => permissionAnswer(t.programs[0]) !== undefined, "the answer to the program");
+  expect(permissionAnswer(t.programs[0])!.behavior).toBe("allow");
+  expect(permissionAnswer(t.programs[0])!.updatedInput).toEqual({ channel: "C1", text: "hello" });
+  // Answered once only.
+  expect((await a({ type: "permit", id: card.payload.id, allow: false })).error).toBeDefined();
+});
+
+test("a connector read runs without a card; Bash is denied without one", async () => {
+  for (const [tool, behavior] of [["mcp__claude_ai_Slack__slack_read_channel", "allow"], ["Bash", "deny"]] as const) {
+    const t = make({ script: chat({ turn: askingTurn(tool, { command: "ls" }) }) });
+    await t.page(TOPIC_A)({ type: "send", text: "go" });
+    await waitFor(() => t.programs.length === 1 && permissionAnswer(t.programs[0]) !== undefined, "the answer");
+    expect(permissionAnswer(t.programs[0])!.behavior).toBe(behavior);
+    expect(t.posts.some((p) => p.payload.type === "permission")).toBe(false);
+  }
+});
+
+test("Deny on a card denies", async () => {
+  const t = make({ script: chat({ turn: askingTurn("mcp__claude_ai_Atlassian__transitionJiraIssue") }) });
+  await t.page(TOPIC_A)({ type: "send", text: "move it" });
+  await waitFor(() => t.posts.some((p) => p.payload.type === "permission"), "the card");
+  const id = t.posts.find((p) => p.payload.type === "permission")!.payload.id;
+  await t.page(TOPIC_A)({ type: "permit", id, allow: false });
+  await waitFor(() => permissionAnswer(t.programs[0]) !== undefined, "the answer");
+  expect(permissionAnswer(t.programs[0])!.behavior).toBe("deny");
+});
+
+test("cardTimeoutDenies after 300 s", async () => {
+  const t = make({ script: chat({ turn: askingTurn("mcp__claude_ai_Slack__slack_send_message") }) });
+  await t.page(TOPIC_A)({ type: "send", text: "tell them" });
+  await waitFor(() => t.posts.some((p) => p.payload.type === "permission"), "the card");
+  t.clock.advance(299_000);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(permissionAnswer(t.programs[0])).toBeUndefined();
+  t.clock.advance(1_000);
+  await waitFor(() => permissionAnswer(t.programs[0]) !== undefined, "the answer");
+  expect(permissionAnswer(t.programs[0])!.behavior).toBe("deny");
+  expect((await t.page(TOPIC_A)({ type: "hello" })).permissions).toEqual([]);
+  // The waiting time counted as activity: the run is still there.
+  expect(t.agent.runs.size).toBe(1);
+});
+
+test("stopDeniesOpenCards: Stop, and a run stopped by the app, deny what waits", async () => {
+  const t = make({ script: chat({ turn: askingTurn("mcp__claude_ai_Slack__slack_send_message") }) });
+  await t.page(TOPIC_A)({ type: "send", text: "tell them" });
+  await waitFor(() => t.posts.some((p) => p.payload.type === "permission"), "the card");
+  const stopped = await t.page(TOPIC_A)({ type: "stop" });
+  expect(stopped.permissions).toEqual([]);
+  await waitFor(() => permissionAnswer(t.programs[0]) !== undefined, "the answer");
+  expect(permissionAnswer(t.programs[0])!.behavior).toBe("deny");
+
+  // The app ends the program (the topic was closed): the card waiting then is denied too.
+  const u = make({ script: chat({ turn: askingTurn("mcp__claude_ai_Slack__slack_send_message") }) });
+  await u.page(TOPIC_B)({ type: "send", text: "tell them" });
+  await waitFor(() => u.posts.some((p) => p.payload.type === "permission"), "the card");
+  u.programs[0].exit(0);
+  await waitFor(() => lastState(u.posts, TOPIC_B)?.status === "programEnded", "the end");
+  expect(lastState(u.posts, TOPIC_B).permissions).toEqual([]);
+  expect(u.agent.runs.size).toBe(0);
+});
+
+// ---- Connectors reported to the app -------------------------------------------------------------
+
+test("the run reports its claude.ai connectors once", async () => {
+  const t = make();
+  await t.page(TOPIC_A)({ type: "send", text: "one" });
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "the answer");
+  await waitFor(() => t.reported.length === 1, "the report");
+  expect(t.reported[0]).toEqual({ topicID: TOPIC_A, list: [{ name: "claude.ai Slack", url: "https://mcp.slack.com/mcp" }] });
+  await t.page(TOPIC_A)({ type: "send", text: "two" });
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.messages.length === 4, "the second answer");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(t.reported.length).toBe(1);
+});
+
+test("a failed report or a failed status doesn't stop the run", async () => {
+  for (const options of [{ reportFails: true }, { script: chat({ statusFails: true }) }]) {
+    const t = make(options);
+    await t.page(TOPIC_A)({ type: "send", text: "one" });
+    await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "the answer");
+    await t.page(TOPIC_A)({ type: "send", text: "two" });
+    await waitFor(() => lastState(t.posts, TOPIC_A)?.messages.length === 4, "the second answer");
+  }
+});

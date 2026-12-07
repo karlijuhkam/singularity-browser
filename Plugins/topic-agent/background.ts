@@ -1,0 +1,673 @@
+// Background program of the topic agent. It runs on Singularity's bundled Bun, in a sandbox with
+// no network, and keeps one Claude run per topic (provider-topic.ts, TopicRun) in `runs`.
+//
+// Runs:
+// - A run starts with the first message to a topic (never at `hello`, so opening a topic costs no
+//   program), resuming the topic's stored session (storage key `session:<topic id>`).
+// - It stops after 600 s without activity (a message, a piece of the answer, a card) while no turn
+//   is answered and no card waits. Before a 7th run starts, the least recently used idle run is
+//   stopped (the app runs at most six topic programs); when all six are busy, the message is refused.
+// - A new run waits for the program it replaces (the same topic's, or the one stopped to make room)
+//   to exit: the app counts a stopping program until then.
+// - Any error ends the run; the next message starts a new one. A session that can't be continued is
+//   forgotten (the messages are greyed out) and the message is sent again in a new conversation.
+//
+// Each topic's page sends (tabID "topic:<topic id>"; every answer is the topic's state, or { error }):
+//   { type: "hello" }           the state; the strip's cards follow as posts
+//   { type: "send", text }      { type: "stop" }      { type: "newChat" }
+//   { type: "draft", text }     { type: "scroll", anchor }   (kept for the page, per topic)
+//   { type: "stage", tabID }    puts a tab of the topic on the stage (singularity.topic.stage's answer)
+//   { type: "permit", id, allow }   the owner's answer to a card (allow: true is Allow once)
+// Posted to that topic's page (singularity.topic.post):
+//   { type: "delta", text, version }   a piece of the answer
+//   { type: "state", ...state }        after every other change
+//   { type: "cards", items }           the topic's strip (singularity.topic.items)
+//   { type: "card", tabID, data }      one item's card (singularity.topic.card)
+//   { type: "permission", id, tool, server, summary }   a connector call waiting for the owner
+// The state: { topicID, messages, status, error, draft, scroll, permissions, version, sdkVersion }.
+// `status`: "stopped" (no run; the next message starts one), "answering", "ready", or an error
+// ("signedOut", "limit", "programEnded", "programsOff", "error").
+//
+// Cards (R-28): a connector call that isn't a read (provider-topic.ts, connectorCallNeedsCard) waits
+// for the owner. Only the owning topic's page can answer, once; unanswered after 300 s it is denied;
+// stopping a run (Stop, idle, making room, the app ending the program, New Chat) denies its cards.
+//
+// Kept: in singularity.storage `session:<id>`, `draft:<id>`, `scroll:<id>`; the visible messages in
+// <data folder>/topics/<id>/conversation.json (conversation.ts, the Assistant's format and limits).
+// Nothing here is secret: the claude program keeps its own sign-in.
+import { singularity } from "singularity";
+import { ConversationFile, FAILED_SUFFIX, markStale, type Message, type ToolLine } from "./conversation.ts";
+import {
+  type BrowserServer,
+  claudeSDKVersion,
+  cleanLine,
+  type QueryFunction,
+  type RunEvent,
+  TopicRun,
+  type TopicSpawn,
+} from "./provider-topic.ts";
+
+/** The largest state a page is sent; older messages are left out beyond it (a post may be 256 KB). */
+const STATE_BUDGET_BYTES = 200 * 1024;
+const MAX_TEXT_LENGTH = 100_000;
+const MAX_ANCHOR_LENGTH = 200;
+export const MAX_RUNS = 6;
+export const IDLE_MS = 600_000;
+export const CARD_TIMEOUT_MS = 300_000;
+/** After Stop, how long the end of the turn may take before the run is stopped. */
+const STOP_WAIT_MS = 5000;
+const TOPIC_TAB = /^topic:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
+export type Clock = {
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+  now(): number;
+};
+const realClock: Clock = {
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  now: () => Date.now(),
+};
+
+type Storage = {
+  get(key: string): Promise<unknown>;
+  set(key: string, value: unknown): Promise<void>;
+  delete(key: string): Promise<boolean>;
+};
+type Answer = { ok: boolean; error?: string; [key: string]: any };
+
+type Dependencies = {
+  singularity: {
+    storage: Storage;
+    log(...values: unknown[]): void;
+    browser?: { server(): Promise<BrowserServer | null> };
+    topic: {
+      post(topicID: string, payload: unknown): void;
+      items(topicID: string): Promise<Answer>;
+      card(tabID: string): Promise<Answer>;
+      stage(topicID: string, tabID: string): Promise<Answer>;
+      context(topicID: string): Promise<Answer>;
+      reportConnectors(topicID: string, list: { name: string; url: string }[]): Promise<Answer>;
+      onChange?(handler: (change: { topicID: string; items: unknown[] }) => void): void;
+    };
+  };
+  spawn: TopicSpawn;
+  loadQuery: () => Promise<QueryFunction>;
+  /** The plugin's data folder; each topic's conversation is in topics/<id>/ under it. */
+  dataFolder: string;
+  sdkVersion: string;
+  clock?: Clock;
+  /** Tests make it shorter (the conversation file's delay, 1 s). */
+  conversationDelayMs?: number;
+};
+
+type Status = "stopped" | "answering" | "ready" | "signedOut" | "limit" | "programEnded" | "programsOff" | "error";
+type Card = { id: string; tool: string; server: string; summary: string; settle: (allow: boolean) => void };
+
+/** One topic as the background knows it (made at its page's first message). */
+type Topic = {
+  id: string;
+  conversation: ConversationFile;
+  loading: Promise<void> | null;
+  messages: Message[];
+  session: string | undefined;
+  draft: string;
+  scroll: string | null;
+  status: Status;
+  error: string | null;
+  version: number;
+  lastActivity: number;
+  idleTimer: unknown;
+  stopTimer: unknown;
+  /** Counts the turns, so a late Stop timer knows its turn is over. */
+  turn: number;
+  /** The text of the turn being answered (sent again if the session couldn't be continued). */
+  pending: string | null;
+  cards: Map<string, Card>;
+  runningTools: Map<string, ToolLine>;
+};
+
+/** The newest messages that fit in `budget` bytes of JSON (at least the last one, cut if it must be). */
+export function fitMessages(messages: Message[], budget = STATE_BUDGET_BYTES): Message[] {
+  const kept: Message[] = [];
+  let size = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const bytes = Buffer.byteLength(JSON.stringify(messages[i]));
+    if (size + bytes > budget) {
+      if (kept.length === 0) kept.push({ ...messages[i], text: messages[i].text.slice(0, Math.floor(budget / 4)) });
+      break;
+    }
+    kept.unshift(messages[i]);
+    size += bytes;
+  }
+  return kept;
+}
+
+const statusFor: Record<Extract<RunEvent, { type: "error" }>["kind"], Status> = {
+  signedOut: "signedOut",
+  limit: "limit",
+  programEnded: "programEnded",
+  programsOff: "programsOff",
+  other: "error",
+};
+
+export function createTopicAgent(deps: Dependencies) {
+  const { storage, log, topic: api } = deps.singularity;
+  const clock = deps.clock ?? realClock;
+  const topics = new Map<string, Topic>();
+  /** The running Claude per topic id (lower-case). */
+  const runs = new Map<string, TopicRun>();
+  /** Programs that were stopped and may not have exited yet. */
+  const exiting = new Set<Promise<void>>();
+  let nextCardID = 1;
+
+  const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  const store = (key: string, value: unknown) => {
+    storage.set(key, value).catch((e: unknown) => log("storage: couldn't save " + key.split(":")[0] + ": " + errorText(e)));
+  };
+  const unstore = (key: string) => {
+    storage.delete(key).catch((e: unknown) => log("storage: couldn't remove " + key.split(":")[0] + ": " + errorText(e)));
+  };
+
+  function topicFor(id: string): Topic {
+    let topic = topics.get(id);
+    if (!topic) {
+      topic = {
+        id,
+        conversation: new ConversationFile(deps.dataFolder + "/topics/" + id, { delayMs: deps.conversationDelayMs }),
+        loading: null,
+        messages: [],
+        session: undefined,
+        draft: "",
+        scroll: null,
+        status: "stopped",
+        error: null,
+        version: 0,
+        lastActivity: clock.now(),
+        idleTimer: null,
+        stopTimer: null,
+        turn: 0,
+        pending: null,
+        cards: new Map(),
+        runningTools: new Map(),
+      };
+      topics.set(id, topic);
+    }
+    return topic;
+  }
+
+  /** Reads a topic's saved state once. A failed read is not kept: the next request tries again. */
+  function load(topic: Topic): Promise<void> {
+    if (topic.loading !== null) return topic.loading;
+    const attempt = (async () => {
+      topic.messages = await topic.conversation.load();
+      const text = async (key: string) => {
+        const value = await storage.get(key + ":" + topic.id);
+        return typeof value === "string" && value !== "" ? value : undefined;
+      };
+      topic.session = await text("session");
+      topic.draft = (await text("draft")) ?? "";
+      topic.scroll = (await text("scroll")) ?? null;
+    })();
+    topic.loading = attempt;
+    attempt.catch(() => {
+      if (topic.loading === attempt) topic.loading = null;
+    });
+    return attempt;
+  }
+
+  const flush = (topic: Topic) =>
+    void topic.conversation.flush().catch((e: unknown) => log("couldn't save a topic's conversation: " + errorText(e)));
+
+  function state(topic: Topic) {
+    return {
+      topicID: topic.id,
+      messages: fitMessages(topic.messages),
+      status: topic.status,
+      error: topic.error,
+      draft: topic.draft,
+      scroll: topic.scroll,
+      permissions: [...topic.cards.values()].map(({ id, tool, server, summary }) => ({ id, tool, server, summary })),
+      version: topic.version,
+      sdkVersion: deps.sdkVersion,
+    };
+  }
+
+  function post(topic: Topic, payload: unknown): void {
+    try {
+      api.post(topic.id, payload);
+    } catch (e) {
+      log("couldn't send to a topic's page: " + errorText(e));
+    }
+  }
+
+  function changed(topic: Topic): void {
+    topic.version += 1;
+  }
+
+  function postState(topic: Topic): void {
+    post(topic, { type: "state", ...state(topic) });
+  }
+
+  // ---- Activity and the idle timer ----
+
+  function isIdle(topic: Topic): boolean {
+    return topic.status !== "answering" && topic.cards.size === 0;
+  }
+
+  /** Something happened in this topic: the 600 s start again (and only run while it is idle). */
+  function touch(topic: Topic): void {
+    topic.lastActivity = clock.now();
+    if (topic.idleTimer !== null) clock.clearTimeout(topic.idleTimer);
+    topic.idleTimer = null;
+    if (runs.has(topic.id) && isIdle(topic)) {
+      topic.idleTimer = clock.setTimeout(() => {
+        topic.idleTimer = null;
+        if (runs.has(topic.id) && isIdle(topic)) {
+          stopRun(topic);
+          changed(topic);
+          postState(topic);
+        }
+      }, IDLE_MS);
+    }
+  }
+
+  // ---- Cards ----
+
+  function askOwner(topic: Topic, run: () => TopicRun | undefined, card: { tool: string; server: string; summary: string }, signal: AbortSignal | undefined): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (signal?.aborted || runs.get(topic.id) !== run()) return resolve(false);
+      const id = "card-" + nextCardID++;
+      let timer: unknown = null;
+      const entry: Card = {
+        id,
+        ...card,
+        settle: (allow) => {
+          if (!topic.cards.has(id)) return;
+          topic.cards.delete(id);
+          clock.clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+          resolve(allow);
+          touch(topic);
+          changed(topic);
+          postState(topic);
+        },
+      };
+      const onAbort = () => entry.settle(false);
+      signal?.addEventListener("abort", onAbort, { once: true });
+      timer = clock.setTimeout(() => entry.settle(false), CARD_TIMEOUT_MS);
+      topic.cards.set(id, entry);
+      touch(topic);
+      changed(topic);
+      post(topic, { type: "permission", id, ...card });
+      postState(topic);
+    });
+  }
+
+  function denyCards(topic: Topic): void {
+    for (const card of [...topic.cards.values()]) card.settle(false);
+  }
+
+  // ---- Runs ----
+
+  function settleTools(topic: Topic): void {
+    if (topic.runningTools.size === 0) return;
+    for (const line of topic.runningTools.values()) {
+      line.text += FAILED_SUFFIX;
+      line.status = "failed";
+    }
+    topic.runningTools.clear();
+    topic.conversation.update(topic.messages);
+  }
+
+  /** Ends a topic's run: its cards are denied, and the program is waited for before the next start. */
+  function stopRun(topic: Topic): void {
+    const run = runs.get(topic.id);
+    if (topic.stopTimer !== null) clock.clearTimeout(topic.stopTimer);
+    topic.stopTimer = null;
+    if (topic.idleTimer !== null) clock.clearTimeout(topic.idleTimer);
+    topic.idleTimer = null;
+    if (!run) return;
+    runs.delete(topic.id);
+    run.end();
+    const exited = run.exited;
+    exiting.add(exited);
+    void exited.then(() => exiting.delete(exited));
+    denyCards(topic);
+    settleTools(topic);
+    if (topic.status === "answering" || topic.status === "ready") topic.status = "stopped";
+    topic.pending = null;
+    flush(topic);
+  }
+
+  /** The least recently used run that isn't answering and has no card waiting. */
+  function leastRecentlyUsedIdle(): Topic | null {
+    let best: Topic | null = null;
+    for (const id of runs.keys()) {
+      const topic = topics.get(id);
+      if (topic && isIdle(topic) && (best === null || topic.lastActivity < best.lastActivity)) best = topic;
+    }
+    return best;
+  }
+
+  /**
+   * Starts the topic's run (it has none). Asks the app for the topic's context and the door first;
+   * returns an error text when it can't start.
+   */
+  async function startRun(topic: Topic, resume: string | undefined): Promise<string | null> {
+    let context: Answer;
+    try {
+      context = await api.context(topic.id);
+    } catch (e) {
+      return "The topic agent couldn't read this topic: " + errorText(e);
+    }
+    if (!context?.ok || typeof context.context !== "object" || context.context === null) {
+      return "The topic agent can't work here: " + cleanLine(String(context?.error ?? "no answer"), 200) + ".";
+    }
+    let browser: BrowserServer | null = null;
+    try {
+      browser = (await deps.singularity.browser?.server()) ?? null;
+    } catch (e) {
+      log("couldn't get the browser's tools: " + errorText(e));
+    }
+    if (runs.has(topic.id)) return null; // started meanwhile
+    // Room for it: stop the least recently used idle run, or refuse while all are busy.
+    if (runs.size >= MAX_RUNS) {
+      const oldest = leastRecentlyUsedIdle();
+      if (!oldest) return "Six topic agents are busy. Try again when one of them is done.";
+      stopRun(oldest);
+      changed(oldest);
+      postState(oldest);
+    }
+    const previousExit = Promise.all([...exiting]);
+    let run: TopicRun | undefined;
+    const current = () => run;
+    run = new TopicRun(
+      { spawn: deps.spawn, loadQuery: deps.loadQuery, log },
+      {
+        topicID: topic.id,
+        connectors: context.context.connectors,
+        cwd: typeof context.context.cwd === "string" ? context.context.cwd : undefined,
+        browser,
+        resume,
+        askOwner: (card, signal) => askOwner(topic, current, card, signal),
+        onConnectors: (list) => {
+          api.reportConnectors(topic.id, list).then(
+            (answer) => {
+              if (!answer?.ok) log("the app didn't keep the reported connectors");
+            },
+            (e: unknown) => log("couldn't report the connectors: " + errorText(e)),
+          );
+        },
+      },
+      (event) => {
+        if (runs.get(topic.id) === run) onEvent(topic, run!, event);
+      },
+      previousExit,
+    );
+    runs.set(topic.id, run);
+    return null;
+  }
+
+  function onEvent(topic: Topic, run: TopicRun, event: RunEvent): void {
+    topic.lastActivity = clock.now();
+    switch (event.type) {
+      case "text": {
+        const last = topic.messages.at(-1);
+        if (last && last.role === "assistant" && !last.stale && !last.tools?.length) {
+          topic.messages[topic.messages.length - 1] = { ...last, text: last.text + event.delta };
+        } else topic.messages.push({ role: "assistant", text: event.delta });
+        topic.conversation.update(topic.messages);
+        changed(topic);
+        post(topic, { type: "delta", text: event.delta, version: topic.version });
+        return;
+      }
+      case "tool": {
+        let line = topic.runningTools.get(event.id);
+        if (line) {
+          line.status = event.status;
+          if (event.status !== "running") topic.runningTools.delete(event.id);
+        } else {
+          line = { text: event.name, status: event.status };
+          if (event.status === "running") topic.runningTools.set(event.id, line);
+          const last = topic.messages.at(-1);
+          if (last && last.role === "assistant" && !last.stale) topic.messages[topic.messages.length - 1] = { ...last, tools: [...(last.tools ?? []), line] };
+          else topic.messages.push({ role: "assistant", text: "", tools: [line] });
+        }
+        topic.conversation.update(topic.messages);
+        break;
+      }
+      case "done":
+        settleTools(topic);
+        if (topic.stopTimer !== null) clock.clearTimeout(topic.stopTimer);
+        topic.stopTimer = null;
+        topic.pending = null;
+        if (topic.status === "answering") topic.status = "ready";
+        flush(topic);
+        touch(topic);
+        break;
+      case "session":
+        if (event.id !== topic.session) {
+          topic.session = event.id;
+          store("session:" + topic.id, event.id);
+        }
+        return;
+      case "error": {
+        const pending = topic.pending;
+        // The run ended itself; take it out (its cards are denied, its program waited for).
+        stopRun(topic);
+        if (event.resumeFailed) {
+          // The earlier conversation can't be continued: keep what the owner saw, greyed out,
+          // forget the session, and send the message again in a new conversation.
+          topic.messages = markStale(topic.messages);
+          topic.session = undefined;
+          unstore("session:" + topic.id);
+          topic.conversation.update(topic.messages);
+          flush(topic);
+          if (pending !== null) {
+            if (pending !== "") topic.messages.push({ role: "user", text: pending });
+            void sendNow(topic, pending);
+            break;
+          }
+          topic.status = "stopped";
+          break;
+        }
+        topic.status = statusFor[event.kind];
+        topic.error = event.kind === "other" ? cleanLine(event.message, 2000) : null;
+        log("topic agent error: " + event.kind);
+        break;
+      }
+    }
+    changed(topic);
+    postState(topic);
+  }
+
+  /** Sends `text` in the topic's run, starting one (resuming its session) when it has none. */
+  async function sendNow(topic: Topic, text: string): Promise<string | null> {
+    topic.status = "answering";
+    topic.error = null;
+    topic.pending = text;
+    topic.turn += 1;
+    const mine = topic.turn;
+    touch(topic);
+    if (!runs.has(topic.id)) {
+      const refused = await startRun(topic, topic.session);
+      if (topic.turn !== mine) {
+        // New Chat came while the run was starting: it goes again, unused.
+        if (topic.status !== "answering") stopRun(topic);
+        return null;
+      }
+      if (refused !== null) {
+        topic.status = "stopped";
+        topic.pending = null;
+        // The message wasn't sent: it leaves the list again (the page keeps it as a draft).
+        const last = topic.messages.at(-1);
+        if (last && last.role === "user" && last.text === text) topic.messages.pop();
+        topic.conversation.update(topic.messages);
+        flush(topic);
+        changed(topic);
+        postState(topic);
+        return refused;
+      }
+    }
+    runs.get(topic.id)?.send(text);
+    return null;
+  }
+
+  // ---- The strip's cards ----
+
+  async function sendCards(topic: Topic, items?: unknown[]): Promise<void> {
+    let list = items;
+    if (list === undefined) {
+      try {
+        const answer = await api.items(topic.id);
+        if (!answer?.ok || !Array.isArray(answer.items)) return;
+        list = answer.items;
+      } catch (e) {
+        log("couldn't read a topic's strip: " + errorText(e));
+        return;
+      }
+    }
+    post(topic, { type: "cards", items: list });
+    await Promise.all(
+      list.map(async (item: any) => {
+        if (typeof item?.tabID !== "string") return;
+        try {
+          const answer = await api.card(item.tabID);
+          if (answer?.ok && answer.card) post(topic, { type: "card", tabID: item.tabID, data: answer.card });
+        } catch (e) {
+          log("couldn't read a card: " + errorText(e));
+        }
+      }),
+    );
+  }
+
+  // ---- The page's messages ----
+
+  async function handle(tabID: unknown, payload: unknown): Promise<unknown> {
+    const match = typeof tabID === "string" ? TOPIC_TAB.exec(tabID) : null;
+    if (!match || payload === null || typeof payload !== "object") return { error: "unknown request" };
+    const topic = topicFor(match[1].toLowerCase());
+    const message = payload as Record<string, unknown>;
+    await load(topic);
+    switch (message.type) {
+      case "hello":
+        void sendCards(topic);
+        return state(topic);
+
+      case "send": {
+        if (typeof message.text !== "string") return { error: "unknown request" };
+        const text = message.text.trim();
+        if (text === "") return { error: "There's nothing to send." };
+        if (text.length > MAX_TEXT_LENGTH) return { error: "That message is too long." };
+        if (topic.status === "answering") return { error: "Wait for the answer, or press Stop." };
+        topic.messages.push({ role: "user", text });
+        topic.conversation.update(topic.messages);
+        // Saved now: a quit right after sending must not lose it (Claude's session has it).
+        flush(topic);
+        changed(topic);
+        const refused = await sendNow(topic, text);
+        if (refused !== null) return { error: refused };
+        return state(topic);
+      }
+
+      case "stop": {
+        const run = runs.get(topic.id);
+        denyCards(topic);
+        if (run && topic.status === "answering") {
+          run.interrupt();
+          // The turn normally ends at once; if it doesn't, the run is stopped (the session stays).
+          const stopped = topic.turn;
+          if (topic.stopTimer !== null) clock.clearTimeout(topic.stopTimer);
+          topic.stopTimer = clock.setTimeout(() => {
+            topic.stopTimer = null;
+            if (topic.status !== "answering" || topic.turn !== stopped) return;
+            log("no end of the answer after Stop; stopping the run");
+            stopRun(topic);
+            changed(topic);
+            postState(topic);
+          }, STOP_WAIT_MS);
+        }
+        changed(topic);
+        return state(topic);
+      }
+
+      case "newChat":
+        topic.turn += 1;
+        stopRun(topic);
+        topic.status = "stopped";
+        topic.error = null;
+        topic.messages = [];
+        topic.session = undefined;
+        try {
+          await topic.conversation.delete();
+          await storage.delete("session:" + topic.id);
+        } catch (e) {
+          log("New Chat couldn't remove the old conversation: " + errorText(e));
+        }
+        changed(topic);
+        return state(topic);
+
+      case "draft": {
+        if (typeof message.text !== "string" || message.text.length > MAX_TEXT_LENGTH) return { error: "unknown request" };
+        topic.draft = message.text;
+        if (message.text === "") unstore("draft:" + topic.id);
+        else store("draft:" + topic.id, message.text);
+        return { ok: true };
+      }
+
+      case "scroll": {
+        const anchor = message.anchor;
+        if (anchor !== null && (typeof anchor !== "string" || anchor.length > MAX_ANCHOR_LENGTH)) return { error: "unknown request" };
+        topic.scroll = anchor;
+        if (anchor === null || anchor === "") unstore("scroll:" + topic.id);
+        else store("scroll:" + topic.id, anchor);
+        return { ok: true };
+      }
+
+      case "stage": {
+        if (typeof message.tabID !== "string" || message.tabID.length > 100) return { error: "unknown request" };
+        try {
+          return await api.stage(topic.id, message.tabID);
+        } catch (e) {
+          return { ok: false, error: errorText(e) };
+        }
+      }
+
+      case "permit": {
+        if (typeof message.id !== "string" || typeof message.allow !== "boolean") return { error: "unknown request" };
+        const card = topic.cards.get(message.id);
+        if (!card) return { error: "That card is no longer waiting." };
+        card.settle(message.allow === true);
+        return state(topic);
+      }
+
+      default:
+        return { error: "unknown request" };
+    }
+  }
+
+  // A strip changed: the page gets the new list and its cards.
+  api.onChange?.(({ topicID, items }) => {
+    if (typeof topicID !== "string" || !TOPIC_TAB.test("topic:" + topicID)) return;
+    void sendCards(topicFor(topicID.toLowerCase()), Array.isArray(items) ? items : []);
+  });
+
+  return { handle, runs };
+}
+
+// ---- Wiring (the real thing) ------------------------------------------------------------------
+
+// Only in Singularity's plugin host does the API have `topic` (a test's stand-in may not).
+if ((singularity as any).topic) {
+  const agent = createTopicAgent({
+    singularity: singularity as unknown as Dependencies["singularity"],
+    spawn: singularity.spawn as unknown as TopicSpawn,
+    // Loaded at the first run, so the plugin itself starts quickly.
+    loadQuery: async () => (await import("@anthropic-ai/claude-agent-sdk")).query as unknown as QueryFunction,
+    // HOME is the plugin's data folder.
+    dataFolder: process.env.HOME ?? ".",
+    sdkVersion: claudeSDKVersion,
+  });
+  singularity.onPageMessage(({ tabID, payload }: { tabID: string; payload: unknown }) => agent.handle(tabID, payload));
+}
