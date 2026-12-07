@@ -1176,7 +1176,7 @@ final class AgentToolbox {
 
     /// A tab `caller` may know about: never a plugin's page; for a plugin, nothing on a switched-off
     /// site; for a topic's agent, only its topic's tabs.
-    private func tabIsVisible(_ tab: BrowserTab, in space: Space, to caller: AgentCaller) -> Bool {
+    func tabIsVisible(_ tab: BrowserTab, in space: Space, to caller: AgentCaller) -> Bool {
         !tab.isHiddenFromAgents && !tabIsOff(tab, space, caller) && topicAllows(tab.id, space, caller)
     }
 

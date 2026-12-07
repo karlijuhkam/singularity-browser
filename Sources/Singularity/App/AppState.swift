@@ -1231,11 +1231,11 @@ final class AppState {
     /// `projectID`'s folder (nil: the Space's own), **not selected** (as `openTerminal(typing:)`:
     /// the agent picks the moment, and a tab that took the page and the keyboard would take what
     /// the owner was typing), with `command` typed once into its first shell (`pendingCommands`)
-    /// and the Space's Claude account in its environment (`environment`, from
-    /// `topicTerminalEnvironment`). Returns the tab's id; nil when the Space or folder is gone.
-    func openTopicTerminal(spaceID: UUID, folderID: UUID, projectID: UUID?, command: String,
-                           environment: [String: String?]) -> UUID? {
-        guard let space = space(spaceID), space.folder(folderID) != nil, !command.isEmpty else { return nil }
+    /// and the Space's Claude account in its environment (`topicTerminalEnvironment`). Returns
+    /// the tab's id; nil when the Space or folder is gone or the account folder can't be used.
+    func openTopicTerminal(spaceID: UUID, folderID: UUID, projectID: UUID?, command: String) -> UUID? {
+        guard let space = space(spaceID), space.folder(folderID) != nil, !command.isEmpty,
+              let environment = topicTerminalEnvironment(space) else { return nil }
         let directory = space.project(projectID)?.path ?? space.workingDirectory
         var tabID: UUID?
         mutateSpace(spaceID) {

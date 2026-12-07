@@ -158,9 +158,11 @@ extension AgentToolbox {
 
     /// The topic's tab check, first of all: a tab elsewhere and one that doesn't exist get the
     /// same plain answer, with nothing about the tab.
+    /// One predicate with `list_tabs` (`tabIsVisible`): the topic's tabs, less notes, homes,
+    /// plugin pages and pages on a site the owner switched the plugin off for.
     private func refuseOutsideTopicTab(_ tabID: UUID, _ space: Space, _ record: CallRecord) throws {
-        guard let topic = record.caller.topicID,
-              state?.topicTabIDs(topic, spaceID: space.id)?.contains(tabID) == true else {
+        guard let current = state?.space(space.id), let tab = current.tab(tabID),
+              record.caller.topicID != nil, tabIsVisible(tab, in: current, to: record.caller) else {
             throw ToolError(Self.notInTopic)
         }
     }
@@ -209,8 +211,9 @@ extension AgentToolbox {
         let cut = { (text: String) in InboxText.clean(text, limit: Self.terminalListLimit) }
         let board = state.threadFacts.board
         // The strip, less any tab another topic (nested inside) or a hidden kind owns.
-        let items = TopicRules.strip(folderID: folderID, space: space, board: board).filter { item in
-            allowed.contains(item.tabID) && space.tab(item.tabID).map { !$0.isHiddenFromAgents } == true
+        let current = state.space(space.id) ?? space
+        let items = TopicRules.strip(folderID: folderID, space: current, board: board).filter { item in
+            allowed.contains(item.tabID) && current.tab(item.tabID).map { tabIsVisible($0, in: current, to: record.caller) } == true
         }
         var info: [String: Any] = ["title": cut(thread.title)]
         if let next = thread.fields[.next] { info["next"] = cut(next) }
@@ -354,7 +357,8 @@ extension AgentToolbox {
         } else {
             projectID = current.effectiveProject(ofFolder: folderID)?.id
         }
-        guard let environment = state.topicTerminalEnvironment(current) else { throw ToolError(Self.accountUnusable) }
+        // Checked here for the answer's text; `openTopicTerminal` checks it again and opens nothing then.
+        guard state.topicTerminalEnvironment(current) != nil else { throw ToolError(Self.accountUnusable) }
         try await authorizeTopicAction(space, record)
         // Counted only when one really opens next.
         var limit = state.topicTools.startLimits[topic] ?? TopicToolRules.startLimit()
@@ -362,7 +366,7 @@ extension AgentToolbox {
         state.topicTools.startLimits[topic] = limit
         guard topicStillHolds(space, nil, record),
               let tabID = state.openTopicTerminal(spaceID: space.id, folderID: folderID, projectID: projectID,
-                                                  command: command, environment: environment) else {
+                                                  command: command) else {
             throw Self.unknownTool(record.tool)
         }
         record.tabID = tabID
@@ -375,7 +379,8 @@ extension AgentToolbox {
         guard let state else { throw ToolError("Browser is shutting down.") }
         let args = Arguments(arguments)
         // The log keeps which fields, never their texts.
-        record.args = ["fields": arguments.keys.sorted().joined(separator: ",")]
+        let known = ["next", "holder", "waiting_on", "left_off", "stage", "sources"]
+        record.args = ["fields": known.filter { arguments[$0] != nil }.joined(separator: ",")]
         var stage: UUID?
         if arguments["stage"] != nil {
             let text = try args.string("stage")

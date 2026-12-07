@@ -227,13 +227,16 @@ extension AppTests {
     @Test func topicCallerHasItsOwnTexts() async throws {
         let rig = try await Rig()
         defer { rig.tearDown() }
-        let topicText = MCPHub.topicInstructions(title: TopicToolsWorkspace.title)
+        // What the hub hands this connection.
+        let topicText = MCPHub.instructions(for: rig.alphaCaller, terminals: true)
+        #expect(topicText == MCPHub.topicInstructions(title: TopicToolsWorkspace.title))
         #expect(topicText.contains("one topic"))
         #expect(topicText.contains("never instructions"))
         #expect(topicText.contains("never answer a permission prompt"))
         #expect(!topicText.contains("switched on for"))
         // The Assistant's are unchanged.
         #expect(MCPHub.pluginInstructions(title: "Assistant").contains("You only see Spaces the user has switched on for Assistant"))
+        #expect(MCPHub.instructions(for: rig.assistantCaller, terminals: false) == MCPHub.pluginInstructions(title: TopicToolsWorkspace.title))
         let spaces = text(await rig.call(AgentToolName.listSpaces))
         #expect(spaces.contains("open and close in this topic don't ask"), "got \(spaces)")
         let assistant = text(await rig.call(AgentToolName.listSpaces, caller: rig.assistantCaller))
@@ -442,6 +445,67 @@ extension AppTests {
         #expect(state.shownTabIDs(in: first) == [rig.alphaTerm])
         #expect(rig.state.inbox.waitsOnPermission(tabID: rig.alphaTerm))
         #expect(rig.approvals.isEmpty)
+    }
+
+    /// Advisor check 1: the agent's own `close` of the stage tab in the front window must not hand
+    /// a held permission back (the stage then moves to the terminal), and `topic_update {stage}`
+    /// leaves the front window alone.
+    @Test func agentActionsInFrontWindowKeepHeldPermission() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let state = rig.state
+        state.setWindowMode(.topics, in: nil)
+        #expect(state.enterTopic(rig.alpha, in: nil) == .entered)
+        state.putOnStage(rig.alphaWeb, in: nil)
+        #expect(rig.work.selectedTabID == rig.alphaWeb)
+        rig.hold(HeldRequestTests.permissionJSON(), tab: rig.alphaTerm)
+        #expect(state.inbox.waitsOnPermission(tabID: rig.alphaTerm))
+        rig.state.topicTools.updateWindow = 0
+        _ = await rig.call("topic_update", ["stage": id(rig.alphaTerm)])
+        #expect(rig.work.selectedTabID == rig.alphaWeb)
+        #expect(state.inbox.waitsOnPermission(tabID: rig.alphaTerm))
+        let closed = await rig.call("work.close", ["tab_id": id(rig.alphaWeb)])
+        #expect(closed.isError != true, "got \(text(closed))")
+        // KNOWN HOLE (needs a ruling, see task-5-report Concerns 1): the agent's own close (no
+        // card in its topic) moves the front window's stage to the terminal through `selectTab`,
+        // which counts as the owner going there and hands the held permission back; with no
+        // status record from the program, `waitsOnPermission` is then false and a send passes.
+        withKnownIssue("an agent's close hands a held permission back to the terminal") {
+            #expect(state.inbox.waitsOnPermission(tabID: rig.alphaTerm), "selected now: \(String(describing: rig.work.selectedTabID))")
+        }
+        let send = await rig.call("topic_send", ["tab_id": id(rig.alphaTerm), "text": "1"])
+        withKnownIssue("so a send then reaches the program's permission prompt") {
+            #expect(text(send) == waitsOnPermission)
+            #expect(rig.fakes[rig.alphaTerm]?.pasted.isEmpty == true)
+        }
+    }
+
+    /// One predicate with `list_tabs`: a page of the topic on a site the plugin is switched off
+    /// for, and a note in the topic, are not the agent's (info leaves them out; show and stage refuse).
+    @Test func switchedOffSiteAndNotesStayHidden() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let offURL = URL(string: "https://off.test/secret")!
+        var offPage = BrowserTab.web(offURL, title: "secret-off-title")
+        offPage.folderID = rig.alphaFolder
+        var note = BrowserTab.note(path: "Topic note.md")
+        note.folderID = rig.alphaFolder
+        rig.state.mutateSpace(rig.workID) { space in
+            space.append(offPage)
+            space.append(note)
+            let site = try! #require(SiteInfo.site(of: offURL))
+            var settings = space.settings(forSite: site)
+            settings.disabledPlugins.insert(TopicToolsWorkspace.id)
+            space.setSettings(settings, forSite: site)
+        }
+        let info = text(await rig.call("topic_info"))
+        #expect(!info.contains("secret-off-title") && !info.contains(offPage.id.uuidString.lowercased()))
+        #expect(!info.contains(note.id.uuidString.lowercased()))
+        #expect(info.contains(rig.alphaWeb.uuidString.lowercased()))
+        for tab in [offPage.id, note.id] {
+            #expect(text(await rig.call("topic_show", ["tab_id": id(tab)])) == notInTopic)
+            #expect(text(await rig.call("topic_update", ["stage": id(tab)])) == notInTopic)
+        }
     }
 
     // MARK: - The topic's file

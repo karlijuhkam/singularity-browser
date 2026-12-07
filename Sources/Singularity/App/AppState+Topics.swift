@@ -659,7 +659,7 @@ extension AppState {
 
     private func writeTopicUpdate(_ update: TopicToolRules.Update, topic topicID: UUID) async -> Bool {
         // Checked right before the write: `ThreadCenter.apply` finds a thread by id in Closed/ too.
-        guard let context = topicProgramContext(topicID) else { return false }
+        guard let context = topicProgramContext(topicID), space(context.spaceID)?.agentPolicy != .readOnly else { return false }
         var update = update
         if let stage = update.stage, topicTabIDs(topicID, spaceID: context.spaceID)?.contains(stage) != true {
             update.stage = nil

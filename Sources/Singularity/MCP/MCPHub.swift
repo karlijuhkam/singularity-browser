@@ -226,7 +226,7 @@ final class MCPHub {
     }
 
     /// - Parameter terminals: the plugin has `terminals` approved when it connects.
-    private static func instructions(for caller: AgentCaller, terminals: Bool) -> String {
+    static func instructions(for caller: AgentCaller, terminals: Bool) -> String {
         switch caller {
         case .outside: return instructions
         case .plugin(_, let title, let topic):
