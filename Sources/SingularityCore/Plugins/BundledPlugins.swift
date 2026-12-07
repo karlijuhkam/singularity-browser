@@ -13,10 +13,14 @@ public struct BundledPlugin: Equatable, Identifiable, Sendable {
     public let panelTitle: String?
     /// The manifest's `version` (what an installed copy is compared with for "Update available").
     public let version: String
+    /// The manifest asks for `topics`: its page lives only in topics' stream columns, so it is never
+    /// offered as a panel.
+    public let topics: Bool
 
     public init(id: String, name: String, summary: String, folder: URL, panelTitle: String? = nil,
-                version: String = "") {
+                version: String = "", topics: Bool = false) {
         self.version = version
+        self.topics = topics
         self.id = id
         self.name = name
         self.summary = summary
@@ -53,7 +57,7 @@ public enum BundledPlugins {
                   let manifest = try? PluginManifest.load(from: entry) else { continue }
             plugins.append(BundledPlugin(id: manifest.id, name: manifest.name, summary: manifest.description,
                                          folder: entry, panelTitle: manifest.panel?.title,
-                                         version: manifest.version))
+                                         version: manifest.version, topics: manifest.permissions.topics))
         }
         return plugins.sorted {
             let order = $0.name.localizedStandardCompare($1.name)
@@ -79,9 +83,9 @@ public enum BundledPlugins {
     /// The page title of the first shipped plugin with a panel ("Assistant"), which View →
     /// Show <title> (⌃⌘J) offers while no installed plugin has a panel: it opens Settings →
     /// Plugins, where the plugin can be added. nil when none has a panel (a bare debug binary
-    /// ships none at all).
+    /// ships none at all). A plugin with `topics` is never offered: its page is in topics only.
     public static func offeredPanelTitle(_ bundled: [BundledPlugin]) -> String? {
-        bundled.lazy.compactMap(\.panelTitle).first
+        bundled.lazy.filter { !$0.topics }.compactMap(\.panelTitle).first
     }
 
     /// The prompt the user copies into their agent. The guide path is given in full (it is inside

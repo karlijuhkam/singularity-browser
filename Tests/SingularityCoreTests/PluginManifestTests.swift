@@ -63,4 +63,20 @@ import Testing
             #"{"kind":"startProgram","programID":4,"program":"x","arguments":[],"topic":"\#(topic)"}"#.utf8))
                 == .startProgram(programID: 4, program: "x", arguments: [], environment: [:], topic: topic))
     }
+
+    @Test func topicPagesTravelOnTheWire() throws {
+        let topic = UUID().uuidString
+        for message in [PluginWire.panelMessage(requestID: 2, payload: .string("x"), topic: topic),
+                        .topicPost(topic: topic, payload: .object(["a": .number(1)]))] {
+            #expect(try JSONDecoder().decode(PluginWire.self, from: JSONEncoder().encode(message)) == message)
+        }
+        // The plugin's own page: no "topic" key (old lines are unchanged).
+        let plain = String(decoding: try JSONEncoder().encode(PluginWire.panelMessage(requestID: 2, payload: .null)), as: UTF8.self)
+        #expect(!plain.contains("topic"))
+        #expect(try JSONDecoder().decode(PluginWire.self, from: Data(
+            #"{"kind":"topicPost","topic":"\#(topic)","payload":"hi"}"#.utf8)) == .topicPost(topic: topic, payload: .string("hi")))
+        // host.ts learns whether it may post to a topic.
+        #expect(PluginProcess.permissionFlags(.init(topics: true)).contains(#""topics":true"#))
+        #expect(PluginProcess.permissionFlags(.init()).contains(#""topics":false"#))
+    }
 }

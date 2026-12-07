@@ -80,9 +80,13 @@ public struct InboxEntry: Identifiable, Equatable, Sendable {
     public var deadline: Date?            // approvals only
     /// The plugin whose program asked (a browser approval from a plugin); nil for everything else.
     public var pluginID: String?
+    /// The topic whose agent asked (a plugin with `topics`); its card is drawn under that topic's
+    /// stream page, not under the plugin's own page. nil for everything else.
+    public var topicID: UUID?
 
     public init(id: UUID = UUID(), kind: InboxKind, spaceID: UUID, tabID: UUID?, agent: String,
-                message: String?, arrived: Date, deadline: Date? = nil, pluginID: String? = nil) {
+                message: String?, arrived: Date, deadline: Date? = nil, pluginID: String? = nil,
+                topicID: UUID? = nil) {
         self.id = id
         self.kind = kind
         self.spaceID = spaceID
@@ -92,6 +96,7 @@ public struct InboxEntry: Identifiable, Equatable, Sendable {
         self.arrived = arrived
         self.deadline = deadline
         self.pluginID = pluginID
+        self.topicID = topicID
     }
 
     /// Held entries keep an agent's hook call open until the user answers.

@@ -58,6 +58,9 @@ final class ThreadCenter {
 
     /// The Spaces pointers resolve against (AppState's).
     @ObservationIgnored var spaces: () -> [Space] = { [] }
+    /// Called after the list changed (a scan, or places resolved again). `AppState` ends the agents
+    /// and stream pages of topics that are no longer open topics through it.
+    @ObservationIgnored var onChange: (() -> Void)?
     /// Runs before every write to an existing thread file, with the file: AppState has open note
     /// editors of that file save what they haven't saved yet (`NoteRegistry.flushNotes(showing:)`).
     @ObservationIgnored var beforeWrite: (URL) async -> Void = { _ in }
@@ -259,7 +262,10 @@ final class ThreadCenter {
             used.insert(id)
         }
         ownsID = owners
-        if summaries != threads { threads = summaries }
+        if summaries != threads {
+            threads = summaries
+            onChange?()
+        }
         if large != tooLarge { tooLarge = large }
     }
 

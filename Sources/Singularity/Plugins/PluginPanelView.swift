@@ -16,6 +16,11 @@ extension AppState {
     /// host with a new web view) after any stop and start of the plugin, and the old one is torn
     /// down. `fallbackTitle`: a tab's stored title, for a plugin that is gone.
     func pluginPageContent(_ id: String, fallbackTitle: String = "") -> PluginPageContent {
+        // A plugin with `topics` has no page outside topics (R-23): a tab or panel saved earlier says where it is.
+        if plugins.hasTopics(id) {
+            return .notRunning(title: "\(pluginTitle(id, fallback: fallbackTitle)) is in your topics",
+                               reason: "Its page shows in each topic's stream, in a Space with Topics on.")
+        }
         if let host = plugins.pageHost(for: id) { return .page(host) }
         if plugins.pageIsStarting(id) { return .starting(title: "\(pluginTitle(id, fallback: fallbackTitle)) is starting") }
         return .notRunning(title: "\(pluginTitle(id, fallback: fallbackTitle)) isn't running",
@@ -159,7 +164,7 @@ struct PluginPageArea: View {
 
 /// Shown for the moment before the page comes: at launch, before the plugins were read, and while
 /// an approved plugin's background starts. The page replaces it by itself.
-private struct PluginStartingView: View {
+struct PluginStartingView: View {
     let title: String
 
     var body: some View {
@@ -179,7 +184,7 @@ private struct PluginStartingView: View {
 
 /// Shown instead of the page while the plugin's background doesn't run (not approved, changed,
 /// stopped after crashes, removed). The page comes back by itself when the plugin does.
-private struct PluginNotRunningView: View {
+struct PluginNotRunningView: View {
     @Environment(AppState.self) private var state
     let title: String
     let reason: String

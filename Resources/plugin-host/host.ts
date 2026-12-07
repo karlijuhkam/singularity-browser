@@ -24,6 +24,8 @@
 //
 //   app -> plugin   {"kind":"pageMessage","requestID":1,"tabID":"…","frameHost":"…","payload":…}
 //                   {"kind":"panelMessage","requestID":2,"payload":…}          (from the plugin's own page)
+//                   {"kind":"panelMessage","requestID":2,"payload":…,"topic":"<uuid>"}  (from a topic's stream page:
+//                                                                                 onPageMessage sees tabID "topic:<uuid>")
 //                   {"kind":"commandResult","callID":1,"result":{"status":0,"stdout":"…","stderr":"…","timedOut":false}}
 //                   {"kind":"programStarted","programID":1}
 //                   {"kind":"programFailed","programID":1,"reason":"…"}
@@ -42,6 +44,7 @@
 //                   {"kind":"killProgram","programID":1,"signal":"SIGTERM"}
 //                   {"kind":"programOutputRead","programID":1,"bytes":49152}
 //                   {"kind":"panelPost","payload":…}
+//                   {"kind":"topicPost","topic":"<uuid>","payload":…}          (needs permissions.topics)
 //                   {"kind":"frontRequest","requestID":3}                        (needs permissions.frontTab)
 //                   {"kind":"browserServerRequest","requestID":4}                (needs permissions.browser)
 //                   {"kind":"appRequest","requestID":5,"name":"openTerminal","payload":{"program":"x","args":[]}}
@@ -273,6 +276,12 @@ const storage = Object.freeze({
 // in a Space with Topics on is refused with "not a topic". The app may end a topic's program by
 // itself (the topic closed, its Space's account or Topics switch changed): "exit" comes as usual.
 //
+// Such a plugin's page is not a panel or a tab: each topic the owner enters gets its own copy of
+// the page in the topic view's stream column (the app keeps the last six entered). A message from
+// one arrives in onPageMessage with tabID "topic:<topic id>"; singularity.topic.post(topicID, value)
+// sends to that topic's page only (dropped when it has none). singularity.panel.post reaches none
+// of them.
+//
 // Backpressure: the app sends at most about 1 MB of output that the plugin hasn't read yet. stdout
 // reports what its reader has taken (in _read), and the app reads the program further only then,
 // so a slow reader slows the program down instead of filling memory. The other way round there is
@@ -448,6 +457,27 @@ const panel = Object.freeze({
   },
 });
 
+const topic = Object.freeze({
+  /**
+   * Sends a JSON value to one topic's stream page (needs permissions.topics), where
+   * `singularity.onMessage` receives it. Dropped when that topic has no page open. Throws when the
+   * value isn't JSON or is larger than 256 KB.
+   */
+  post(topicID: string, payload: unknown): void {
+    if (!reach.topics) throw new Error("needs the topics permission");
+    if (typeof topicID !== "string") throw new TypeError("topic.post(topicID: string, payload)");
+    let json: string | undefined;
+    try {
+      json = JSON.stringify(payload);
+    } catch (error) {
+      throw new TypeError("topic.post needs a JSON value: " + errorMessage(error));
+    }
+    if (json === undefined) throw new TypeError("topic.post needs a JSON value");
+    if (Buffer.byteLength(json) > PANEL_POST_MAX_BYTES) throw new RangeError("topic.post: the message is larger than 256 KB");
+    writeToStdout('{"kind":"topicPost","topic":' + JSON.stringify(topicID) + ',"payload":' + json + "}\n");
+  },
+});
+
 // ---- The `singularity` API --------------------------------------------------------------------
 
 type PageMessage = { tabID: string; frameHost: string; payload: unknown };
@@ -468,7 +498,7 @@ type FrontTab = {
 type BrowserServer = { command: string; args: string[]; env: Record<string, string> };
 
 // What the manifest grants, passed by the app as our third argument (a JSON object).
-let reach = { frontTab: false, browser: false, openTerminals: false, notifications: false, ask: false };
+let reach = { frontTab: false, browser: false, openTerminals: false, notifications: false, ask: false, topics: false };
 try {
   reach = { ...reach, ...JSON.parse(process.argv[3] ?? "{}") };
 } catch {
@@ -571,6 +601,9 @@ const singularity = Object.freeze({
 
   /** The plugin's own page: `singularity.panel.post(payload)` (see "Programs" above). */
   panel,
+
+  /** A topic's stream page (needs permissions.topics): `singularity.topic.post(topicID, payload)`. */
+  topic,
 
   /**
    * The tab in front of the main window (needs permissions.frontTab), or null when none may be
@@ -693,8 +726,10 @@ function handleLine(line: string): void {
       payload: message.payload,
     });
   } else if (message.kind === "panelMessage") {
-    // From the plugin's own page: answered by the same handler, marked as the panel.
-    void answerPageMessage(message.requestID, { tabID: "panel", frameHost: "", payload: message.payload });
+    // From the plugin's own page, or a topic's stream page: answered by the same handler, marked
+    // as the panel or as "topic:<uuid>".
+    const tabID = typeof message.topic === "string" ? "topic:" + message.topic : "panel";
+    void answerPageMessage(message.requestID, { tabID, frameHost: "", payload: message.payload });
   } else if (message.kind === "reply") {
     const resolve = pendingAppRequests.get(message.requestID);
     pendingAppRequests.delete(message.requestID);

@@ -373,6 +373,9 @@ final class AppState {
         inbox.state = self
         inbox.trayIsOnScreen = { [weak self] in self?.sidebarIsOffScreen != true }
         inbox.pluginPageOnScreen = { [weak self] id in self?.pluginPageOnScreen(id) ?? false }
+        inbox.topicPageOnScreen = { [weak self] id, topic in self?.topicPageOnScreen(pluginID: id, topic: topic) ?? false }
+        plugins.topicIsShown = { [weak self] topic in self?.topicIsShownInAnyWindow(topic) ?? false }
+        threads.onChange = { [weak self] in self?.endGoneTopicAgents() }
         sidebarPeek.state = self
         // The notifier sets itself as the notification centre's delegate here, in init, so a click
         // on a banner that launched the app is delivered. It does nothing without a bundle id.
@@ -466,6 +469,8 @@ final class AppState {
     /// (`changeThreadsFolder`; `threads` can only be set here).
     func replaceThreadCenter(with center: ThreadCenter) {
         threads = center
+        center.onChange = { [weak self] in self?.endGoneTopicAgents() }
+        endGoneTopicAgents()
     }
 
     /// Where a line captured now attaches: the front browser window's Space and the folder its
@@ -866,6 +871,8 @@ final class AppState {
         activeTerminalBySpace[id] = nil
         spaces.removeAll { $0.id == id }
         threadPlacesMayHaveChanged()
+        // ...and so do their stream pages.
+        endGoneTopicAgents()
         dirtySpaceIDs.remove(id) // don't recreate the folder with a pending save
         historyCache[id] = nil
         if selectedSpaceID == id {
@@ -1552,7 +1559,8 @@ final class AppState {
     /// The plugin whose page the right-hand panel shows now; nil when the panel is closed, while
     /// the welcome flow covers the window, and while that plugin's page is a tab (one page, one place).
     var shownPanelPlugin: String? {
-        guard !welcomeCoversWindow, let id = settings.pluginPanel else { return nil }
+        // A plugin with `topics` is never a panel (a setting saved before it asked for topics).
+        guard !welcomeCoversWindow, let id = settings.pluginPanel, !plugins.hasTopics(id) else { return nil }
         if case .tab = PluginSurface.place(of: id, panel: id, spaces: spaces) { return nil }
         return id
     }
@@ -1629,6 +1637,7 @@ final class AppState {
     /// Shows the plugin's page in the panel; when its page is a tab, selects that tab instead
     /// (through `showTab`, which also leaves the welcome flow and switches Space).
     func showPluginPanel(_ id: String) {
+        guard !plugins.hasTopics(id) else { return }   // its page is in topics only
         lastPanelPlugin = id
         if case .tab(let spaceID, let tabID) = PluginSurface.place(of: id, panel: settings.pluginPanel, spaces: spaces) {
             showTab(tabID, in: spaceID)
@@ -1646,7 +1655,7 @@ final class AppState {
     /// "Open as Tab": the page moves into a new tab of the selected Space. Any other tab of the
     /// plugin, in any Space, goes first, so there is never more than one.
     func openPluginPageAsTab(_ id: String) {
-        guard let spaceID = selectedSpaceID else { return }
+        guard let spaceID = selectedSpaceID, !plugins.hasTopics(id) else { return }
         closeWelcome()
         lastPanelPlugin = id
         removePluginTabs(id)
@@ -1662,6 +1671,7 @@ final class AppState {
 
     /// "Move to Side Panel": the plugin's tab goes and the panel opens with its page.
     func movePluginPageToPanel(_ id: String) {
+        guard !plugins.hasTopics(id) else { return }
         closeWelcome()
         lastPanelPlugin = id
         removePluginTabs(id)
@@ -2313,6 +2323,8 @@ final class AppState {
         threadPlacesMayHaveChanged()
         // Topics switched on (or off) for the front window's Space: its mode may have changed.
         if space(id)?.topicsEnabled != topicsBefore, id == selectedSpaceID { repinFrontStage() }
+        // Topics switched off by any path: the Space's topic agents and stream pages end.
+        if space(id)?.topicsEnabled != topicsBefore { endGoneTopicAgents() }
     }
 
     func markSpaceDirty(_ id: UUID) { markDirty(id) }

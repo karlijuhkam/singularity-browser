@@ -36,12 +36,14 @@ struct PluginSpaceStrip: Equatable {
 extension AppState {
     /// The bottom of plugin `pluginID`'s page area. `showsStrip`: the plugin's page itself is
     /// shown (not "is starting" or "isn't running"); the strip is about what that page can see.
-    func pluginPageCards(_ pluginID: String, showsStrip: Bool = true) -> PluginPageCardsContent {
+    /// `topic`: the bottom of that topic's stream page: the cards its agent caused, and no strip
+    /// (a topic's agent doesn't use the plugin's Space switches).
+    func pluginPageCards(_ pluginID: String, topic: UUID? = nil, showsStrip: Bool = true) -> PluginPageCardsContent {
         var content = PluginPageCardsContent()
-        let waiting = inbox.approvals(forPlugin: pluginID)
+        let waiting = inbox.approvals(forPlugin: pluginID, topic: topic)
         content.cards = Array(waiting.prefix(PluginPageCardsContent.maxCards))
         content.moreInInbox = waiting.count - content.cards.count
-        guard content.cards.isEmpty, showsStrip,
+        guard content.cards.isEmpty, showsStrip, topic == nil,
               plugins.plugin(pluginID)?.validManifest?.reachesSpaces == true,
               pluginFront(pluginID) == .hidden(.spaceOff),
               let space = selectedSpace else { return content }
@@ -89,6 +91,8 @@ extension AppState {
 /// keyboard.
 struct PluginPageAreaLayout<Page: View>: View {
     let pluginID: String
+    /// Set for a topic's stream page: its agent's cards.
+    var topicID: UUID? = nil
     /// The plugin's page itself is shown (see `AppState.pluginPageCards`).
     let showsStrip: Bool
     @ViewBuilder let page: () -> Page
@@ -97,7 +101,7 @@ struct PluginPageAreaLayout<Page: View>: View {
         VStack(spacing: 0) {
             page()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            PluginPageCards(pluginID: pluginID, showsStrip: showsStrip)
+            PluginPageCards(pluginID: pluginID, topicID: topicID, showsStrip: showsStrip)
         }
     }
 }
@@ -112,10 +116,11 @@ struct PluginPageAreaLayout<Page: View>: View {
 struct PluginPageCards: View {
     @Environment(AppState.self) private var state
     let pluginID: String
+    var topicID: UUID? = nil
     let showsStrip: Bool
 
     var body: some View {
-        let content = state.pluginPageCards(pluginID, showsStrip: showsStrip)
+        let content = state.pluginPageCards(pluginID, topic: topicID, showsStrip: showsStrip)
         if !content.cards.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(content.cards) { entry in

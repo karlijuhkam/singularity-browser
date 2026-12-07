@@ -68,6 +68,7 @@ public final class PluginProcess: @unchecked Sendable {
     private var _onLog: (@Sendable (String, String) -> Void)?
     private var _onExit: (@Sendable (Int32) -> Void)?
     private var _onPanelPost: (@Sendable (JSONValue) -> Void)?
+    private var _onTopicPost: (@Sendable (String, JSONValue) -> Void)?
     private var _onFrontRequest: (@Sendable (Int) -> Void)?
     private var _onBrowserServerRequest: (@Sendable (Int) -> Void)?
     private var _onAppRequest: (@Sendable (Int, String, JSONValue) -> Void)?
@@ -126,6 +127,12 @@ public final class PluginProcess: @unchecked Sendable {
     public var onPanelPost: (@Sendable (JSONValue) -> Void)? {
         get { lock.withLock { _onPanelPost } }
         set { lock.withLock { _onPanelPost = newValue } }
+    }
+    /// Called with (topic, payload) for what a plugin with `topics` sends one topic's stream page
+    /// (`singularity.topic.post`). Never called for a plugin without `topics`.
+    public var onTopicPost: (@Sendable (String, JSONValue) -> Void)? {
+        get { lock.withLock { _onTopicPost } }
+        set { lock.withLock { _onTopicPost = newValue } }
     }
 
     /// Called with the request id when the plugin asks for the tab in front; answer with `.reply`.
@@ -417,6 +424,12 @@ public final class PluginProcess: @unchecked Sendable {
             runningProgram(programID)?.acknowledge(bytes)
         case let .panelPost(payload):
             lock.withLock { _onPanelPost }?(payload)
+        case let .topicPost(topic, payload):
+            if manifest.permissions.topics {
+                lock.withLock { _onTopicPost }?(topic, payload)
+            } else {
+                log("error", "a topic post needs the topics permission")
+            }
         case let .frontRequest(requestID):
             lock.withLock { _onFrontRequest }?(requestID)
         case let .browserServerRequest(requestID):
@@ -678,7 +691,8 @@ public final class PluginProcess: @unchecked Sendable {
     /// API can refuse `front()` locally (the app refuses again; this only gives a clear error).
     static func permissionFlags(_ permissions: PluginManifest.Permissions) -> String {
         #"{"frontTab":\#(permissions.frontTab),"browser":\#(permissions.browser),"terminals":\#(permissions.terminals),"#
-            + #""openTerminals":\#(!permissions.openTerminals.isEmpty),"notifications":\#(permissions.notifications),"ask":\#(permissions.ask)}"#
+            + #""openTerminals":\#(!permissions.openTerminals.isEmpty),"notifications":\#(permissions.notifications),"ask":\#(permissions.ask),"#
+            + #""topics":\#(permissions.topics)}"#
     }
 
     /// Exactly what Bun gets; nothing is inherited from the app (whose environment may hold tokens,
@@ -806,6 +820,7 @@ public final class PluginSupervisor: @unchecked Sendable {
     private var _onLog: (@Sendable (String, String) -> Void)?
     private var _onStateChange: (@Sendable (State) -> Void)?
     private var _onPanelPost: (@Sendable (JSONValue) -> Void)?
+    private var _onTopicPost: (@Sendable (String, JSONValue) -> Void)?
     private var _onFrontRequest: (@Sendable (Int) -> Void)?
     private var _onBrowserServerRequest: (@Sendable (Int) -> Void)?
     private var _onAppRequest: (@Sendable (Int, String, JSONValue) -> Void)?
@@ -845,6 +860,11 @@ public final class PluginSupervisor: @unchecked Sendable {
     public var onPanelPost: (@Sendable (JSONValue) -> Void)? {
         get { lock.withLock { _onPanelPost } }
         set { lock.withLock { _onPanelPost = newValue } }
+    }
+    /// What the running process sends a topic's stream page (`PluginProcess.onTopicPost`).
+    public var onTopicPost: (@Sendable (String, JSONValue) -> Void)? {
+        get { lock.withLock { _onTopicPost } }
+        set { lock.withLock { _onTopicPost = newValue } }
     }
 
     /// What the running process asks (`PluginProcess.onFrontRequest`, `onBrowserServerRequest`).
@@ -967,6 +987,7 @@ public final class PluginSupervisor: @unchecked Sendable {
         process.onReply = { [weak self] id, payload in self?.onReply?(id, payload) }
         process.onLog = { [weak self] level, message in self?.record(level, message) }
         process.onPanelPost = { [weak self] payload in self?.onPanelPost?(payload) }
+        process.onTopicPost = { [weak self] topic, payload in self?.onTopicPost?(topic, payload) }
         process.onFrontRequest = { [weak self] id in self?.onFrontRequest?(id) }
         process.onProgramExit = { [weak self] topic in self?.onProgramExit?(topic) }
         process.onBrowserServerRequest = { [weak self] id in self?.onBrowserServerRequest?(id) }

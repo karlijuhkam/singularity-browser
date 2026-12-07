@@ -25,11 +25,18 @@ import WebKit
 ///
 ///     window.singularity.send(payload)      // → Promise of the background's answer
 ///     window.singularity.onMessage(handler) // the background's pushes (`post`)
+///
+/// A topic's stream page (`topic` set, a plugin with `topics`) is the same page in a web view of
+/// its own: its messages reach the background with tabID "topic:<uuid>" (the topic comes from
+/// `PluginManager`'s key for this host, never from the page) and it gets only
+/// `singularity.topic.post` for its topic, never `panel.post`.
 @MainActor
 final class PluginPageHost: NSObject {
     static let handlerName = "singularityPanel"
 
     let pluginID: String
+    /// The topic whose stream page this is; nil for the plugin's own page.
+    let topic: UUID?
     let webView: WKWebView
     private let server: PluginPageServer
     private let bridge: PanelBridge
@@ -48,10 +55,11 @@ final class PluginPageHost: NSObject {
     ///   - compile: compiles the plugin's TypeScript/TSX (the app passes its `ArtifactScriptService`).
     ///   - send: hands a message from the page to the plugin's background and returns its answer;
     ///     nil when the plugin isn't running or didn't answer.
-    init(pluginID: String, folder: URL, manifest: PluginManifest,
+    init(pluginID: String, topic: UUID? = nil, folder: URL, manifest: PluginManifest,
          compile: @escaping PluginPageServer.Compile = PluginPageHost.bundledCompile,
          send: @escaping (JSONValue) async -> JSONValue?) {
         self.pluginID = pluginID
+        self.topic = topic
         // Without a panel there is no page: "/" is then 404.
         server = PluginPageServer(pluginID: pluginID, folder: folder, entry: manifest.panel?.page ?? "", compile: compile)
         bridge = PanelBridge(pluginID: pluginID, send: send)

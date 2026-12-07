@@ -1,17 +1,62 @@
 import SingularityCore
 import SwiftUI
 
-/// The topic view's stream column. Plan 2 (the topic agent) fills it with the agent's page; until
-/// then it shows only the topic's "Where I left off", so the view can be drawn and tested. Plans 1
-/// and 2 ship together: the owner never sees this stand-in. It keeps nothing (no draft, no scroll
-/// position): that belongs to the agent's page.
+/// What a topic view's stream column draws (`AppState.topicStreamContent`).
+enum TopicStreamContent {
+    /// The topic plugin's page for this topic, live in this window.
+    case page(PluginPageHost, pluginID: String)
+    /// No page yet, but it is coming (at launch, or just approved).
+    case starting(title: String, pluginID: String)
+    case notRunning(title: String, reason: String, pluginID: String)
+    /// The page is live in another window that shows the same topic (one place per page).
+    case shownElsewhere
+    /// No plugin with `topics` is installed: the topic's "Where I left off".
+    case leftOff
+}
+
+/// The topic view's stream column: the topic plugin's page for this topic (one page per topic,
+/// `PluginManager.pageHost(for:topic:)`), with the cards of the approvals its agent caused below
+/// it, as `PluginPageArea` does for a plugin's own page. Switching between kept topics swaps the
+/// hosted web view; nothing reloads. While no plugin with `topics` is installed it shows the
+/// topic's "Where I left off". It keeps nothing itself: the draft and scroll position are the page's.
 struct TopicStreamSlot: View {
     @Environment(AppState.self) private var state
+    @Environment(\.browserWindowID) private var windowID
     let topicID: UUID
 
     var body: some View {
+        switch state.topicStreamContent(topicID, in: windowID) {
+        case .page(let host, let pluginID):
+            PluginPageAreaLayout(pluginID: pluginID, topicID: topicID, showsStrip: false) {
+                HostedView(view: host.webView)
+                    // Another topic's page (or this topic's page made again) is another web view:
+                    // a container of its own, as for a restarted plugin.
+                    .id(ObjectIdentifier(host))
+            }
+        case .starting(let title, let pluginID):
+            PluginPageAreaLayout(pluginID: pluginID, topicID: topicID, showsStrip: false) {
+                PluginStartingView(title: title)
+            }
+        case .notRunning(let title, let reason, let pluginID):
+            PluginPageAreaLayout(pluginID: pluginID, topicID: topicID, showsStrip: false) {
+                PluginNotRunningView(title: title, reason: reason)
+            }
+        case .shownElsewhere:
+            VStack(spacing: 10) {
+                Text(verbatim: "Shown in another window")
+                    .foregroundStyle(.secondary)
+                Button("Show Here") { state.bringTopicStreamHere(in: windowID) }
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .leftOff:
+            leftOffView
+        }
+    }
+
+    private var leftOffView: some View {
         let topic = state.threads.threads.first { $0.id == topicID }
-        ScrollView {
+        return ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 Text(verbatim: "Where I left off")
                     .font(.headline)

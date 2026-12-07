@@ -246,9 +246,10 @@ Sources/
                      edits, undo, the ⌃⌘⌫ strip, last tab per thread), OverviewView (sections, rows, banners, keys),
                      OverviewDetail (the detail pane), OverviewButton (top of the Space rail, with its count)
     Topics/          TopicView (the topic view: header, strip, stage, full-width stream slot), TopicSidebar
-                     (groups, the New topic field), TopicStrip (the pills), TopicStreamSlot (a native placeholder
-                     where the agent's page will go in plan 2; "Shown in another window" for a stage live in
-                     another window). `AppState+Topics` (entering, making and closing topics, the stage, a
+                     (groups, the New topic field), TopicStrip (the pills), TopicStreamSlot (the stream column: the topic
+                     plugin's page for that topic, one page host per topic, the last six entered kept, with its
+                     agent's approval cards; "Where I left off" while no plugin with `topics` is installed;
+                     "Shown in another window" when another window has it live). `AppState+Topics` (entering, making and closing topics, the stage, a
                      selection in topic mode, repin after a Space switch), `AppState+TopicCommands` (⌃⌘T,
                      Previous/Next Topic ⌃⌘[ ⌃⌘], Topic Above/Below ⌃⌘↑↓, palette items, Make Topic, Edit Space save)
     Split/           SplitViews (recursive panes + draggable gaps), PaneContainerView (hosts a tab's view; drop

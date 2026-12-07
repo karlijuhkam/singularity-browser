@@ -127,10 +127,25 @@ final class PluginManager {
     @ObservationIgnored private var terminated = false
     /// Whether plugins may start their programs, and the environment those get.
     @ObservationIgnored private let programs: ProgramLaunchSettings
-    /// Each panel plugin's page, while its background runs (`pageHost(for:)`). Ignored by
-    /// Observation: a view that shows a page also reads the plugin's row (through `pageHost`), and
-    /// the row changes whenever a page is torn down.
-    @ObservationIgnored private var pageHosts: [String: PluginPageHost] = [:]
+    /// Which page a host is: a plugin's own page (`topic` nil), or one topic's stream page of a
+    /// plugin with `topics`.
+    struct PageKey: Hashable {
+        let pluginID: String
+        let topic: UUID?
+    }
+    /// Each panel plugin's page, and each kept topic's stream page, while the plugin's background
+    /// runs (`pageHost(for:topic:)`). Ignored by Observation: a view that shows a page also reads
+    /// the plugin's row (through `pageHost`), and the row changes whenever a page is torn down
+    /// because the plugin stopped.
+    @ObservationIgnored private var pageHosts: [PageKey: PluginPageHost] = [:]
+    /// The topic pages, least recently entered first (`topicEntered`, or made by a view).
+    @ObservationIgnored private var topicPageOrder: [PageKey] = []
+    /// At most this many topic pages are kept per plugin (the same number as topic programs, a
+    /// separate cap): the least recently entered one that no window shows goes first.
+    static let maxTopicPages = PluginProcess.maxTopicPrograms
+    /// Whether some browser window shows this topic now (set by `AppState`): such a page is never
+    /// evicted, or that window would keep a dead web view.
+    @ObservationIgnored var topicIsShown: ((UUID) -> Bool)?
 
     /// What the app knows of the tab in front, for a plugin with `frontTab` (set by `AppState`).
     @ObservationIgnored var frontProvider: ((String) -> PluginReach.Front)?
@@ -234,7 +249,7 @@ final class PluginManager {
         watcher = nil
         for supervisor in supervisors.values { supervisor.terminateNow() }
         supervisors = [:]
-        for id in Array(pageHosts.keys) { tearDownPage(id) }
+        for key in Array(pageHosts.keys) { tearDownPage(key) }
     }
 
     /// Folder names in the plugins folder that could be plugins (folders, and links so they can
@@ -443,7 +458,17 @@ final class PluginManager {
                 MainActor.assumeIsolated {
                     guard let self, let supervisor, self.supervisors[id] === supervisor else { return }
                     // Dropped when no page is open: the page asks for what it needs when it loads.
-                    self.pageHosts[id]?.post(payload)
+                    self.pageHosts[PageKey(pluginID: id, topic: nil)]?.post(payload)
+                }
+            }
+        }
+        supervisor.onTopicPost = { [weak self, weak supervisor] topic, payload in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, let supervisor, self.supervisors[id] === supervisor,
+                          self.topicsApproved(id), let topic = UUID(uuidString: topic) else { return }
+                    // Only an existing page: a post never makes one, and a topic without a page drops it.
+                    self.pageHosts[PageKey(pluginID: id, topic: topic)]?.post(payload)
                 }
             }
         }
@@ -479,7 +504,7 @@ final class PluginManager {
         ref.launches += 1
         guard ref.launches > 1 else { return }
         failRequests(of: id)
-        pageHosts[id]?.reload()
+        for (key, host) in pageHosts where key.pluginID == id { host.reload() }
     }
 
     /// Stops the plugin's background (for any reason: paused, changed, removed, re-approved,
@@ -567,12 +592,15 @@ final class PluginManager {
 
     /// Sends a message from the plugin's own page (its panel or tab) to its background and waits
     /// for the reply, as `send` does for page scripts. No Space check: the page belongs to no
-    /// Space, and it only exists while the plugin runs. The background sees it with tabID "panel".
-    func sendFromPanel(pluginID: String, payload: JSONValue) async -> JSONValue? {
+    /// Space, and it only exists while the plugin runs. The background sees it with tabID "panel",
+    /// or, from a topic's stream page (`topic`), "topic:<uuid>": the topic is the page's own (its
+    /// host's key), never something the page said, and must still be an open topic.
+    func sendFromPanel(pluginID: String, topic: UUID? = nil, payload: JSONValue) async -> JSONValue? {
         guard let plugin = plugin(pluginID), plugin.status == .approved,
               let supervisor = supervisors[pluginID], supervisor.state == .running else { return nil }
+        if let topic, !topicsApproved(pluginID) || topicContextProvider?(topic) == nil { return nil }
         return await request(pluginID, supervisor) { requestID in
-            .panelMessage(requestID: requestID, payload: payload)
+            .panelMessage(requestID: requestID, payload: payload, topic: topic?.uuidString)
         }
     }
 
@@ -582,7 +610,9 @@ final class PluginManager {
     /// ⌃⌘J would open) when it may receive asks, else the first approved plugin with `ask`.
     func askTarget(toggle: String?) -> String? {
         AskRules.target(toggle: toggle, candidates: plugins.map {
-            (id: $0.id, hasAsk: $0.validManifest?.permissions.ask == true, approved: $0.status == .approved)
+            // A plugin with `topics` is never an Ask target: its page is in topics only.
+            (id: $0.id, hasAsk: $0.validManifest?.permissions.ask == true && $0.validManifest?.permissions.topics != true,
+             approved: $0.status == .approved)
         })
     }
 
@@ -593,6 +623,7 @@ final class PluginManager {
     /// long. The text is the owner's own words to their plugin: never logged here.
     func sendAsk(_ text: String, to id: String, space: Space) -> Bool {
         guard let plugin = plugin(id), plugin.status == .approved, plugin.validManifest?.permissions.ask == true,
+              plugin.validManifest?.permissions.topics != true,
               let supervisor = supervisors[id], supervisor.state == .running else { return false }
         // A plugin whose Space switches aren't shown (a panel with only `ask`) can't have a Space
         // switched on that the owner could see or switch off: it is told no Space at all.
@@ -677,12 +708,26 @@ final class PluginManager {
 
     // MARK: - A plugin's own page (panel or tab)
 
-    /// Plugins with a valid manifest that has a `panel`, sorted by the panel's title.
+    /// Plugins with a valid manifest that has a `panel`, sorted by the panel's title. A plugin with
+    /// `topics` is not one: its page lives only in topics' stream columns (never a panel or a tab).
     func panelPlugins() -> [InstalledPlugin] {
-        plugins.filter { $0.validManifest?.panel != nil }.sorted {
+        plugins.filter { $0.validManifest?.panel != nil && !hasTopics($0.id) }.sorted {
             let (a, b) = ($0.validManifest?.panel?.title ?? "", $1.validManifest?.panel?.title ?? "")
             return a == b ? $0.id < $1.id : a.localizedStandardCompare(b) == .orderedAscending
         }
+    }
+
+    /// The plugin's manifest asks for `topics`: its page is a topic's stream page, never a panel or a tab.
+    func hasTopics(_ id: String) -> Bool {
+        plugin(id)?.validManifest?.permissions.topics == true
+    }
+
+    /// The plugin whose page fills a topic's stream column: the first one (approved first, then by
+    /// id) whose manifest has `topics` and a panel. nil while none is installed (the column then
+    /// shows the topic's "Where I left off").
+    func topicPagePlugin() -> String? {
+        let candidates = plugins.filter { hasTopics($0.id) && $0.validManifest?.panel != nil }
+        return (candidates.first { $0.status == .approved } ?? candidates.first)?.id
     }
 
     /// The panel's title from the plugin's manifest; nil when it has none (or isn't installed).
@@ -843,28 +888,94 @@ final class PluginManager {
                                      plugin: plugin(id).map { ($0.decision, $0.runState) })
     }
 
-    /// The plugin's own page, while its background runs; nil otherwise (then show
-    /// `notRunningReason`). Made on first use and kept: one page per plugin, wherever it is shown.
-    /// It is torn down the moment the background stops for any reason, so the next call after a
-    /// restart makes a new one; after a crash restart the same page is loaded again.
+    /// The plugin's own page (`topic` nil), or one topic's stream page, while its background
+    /// runs; nil otherwise (then show `notRunningReason`). Made on first use and kept: one page per
+    /// plugin, and one per topic, wherever it is shown. It is torn down the moment the background
+    /// stops for any reason, so the next call after a restart makes a new one; after a crash
+    /// restart the same page is loaded again.
+    ///
+    /// A plugin with `topics` has no page of its own (R-23): only topic pages, and only for an open
+    /// topic in a Space with Topics on (`topicContextProvider`) while the approval has `topics` and
+    /// `browser`. At most `maxTopicPages` topic pages are kept per plugin: making one more tears
+    /// down the least recently entered one that no window shows (its program runs on; entering it
+    /// again makes a new page).
     ///
     /// The page server serves any file of the plugin's folder: tying the page to the running
     /// background is what keeps unapproved files from being served.
-    func pageHost(for id: String) -> PluginPageHost? {
+    func pageHost(for id: String, topic: UUID? = nil) -> PluginPageHost? {
         // Reading the row (observed) lets a view that shows the page follow it.
         guard let plugin = plugin(id), plugin.status == .approved, plugin.runState == .running,
               let manifest = plugin.validManifest, manifest.panel != nil,
               let supervisor = supervisors[id], supervisor.state == .running else { return nil }
-        if let host = pageHosts[id] { return host }
-        let host = PluginPageHost(pluginID: id, folder: plugin.folder, manifest: manifest) { [weak self] payload in
-            await self?.sendFromPanel(pluginID: id, payload: payload)
+        if let topic {
+            guard topicsApproved(id), topicContextProvider?(topic) != nil else { return nil }
+        } else if manifest.permissions.topics {
+            return nil
         }
-        pageHosts[id] = host
+        let key = PageKey(pluginID: id, topic: topic)
+        if let host = pageHosts[key] { return host }
+        let host = PluginPageHost(pluginID: id, topic: topic, folder: plugin.folder, manifest: manifest) { [weak self] payload in
+            await self?.sendFromPanel(pluginID: id, topic: topic, payload: payload)
+        }
+        pageHosts[key] = host
+        if topic != nil {
+            topicPageOrder.removeAll { $0 == key }
+            topicPageOrder.append(key)
+            evictTopicPages(of: id, keeping: key)
+        }
         return host
     }
 
+    /// The topic pages of plugin `id` that exist now, by topic.
+    func topicPageHosts(of id: String) -> [UUID: PluginPageHost] {
+        var hosts: [UUID: PluginPageHost] = [:]
+        for (key, host) in pageHosts where key.pluginID == id {
+            if let topic = key.topic { hosts[topic] = host }
+        }
+        return hosts
+    }
+
+    /// The owner entered `topic` (`AppState.enterTopic`): its pages become the most recently entered.
+    func topicEntered(_ topic: UUID) {
+        let keys = topicPageOrder.filter { $0.topic == topic }
+        topicPageOrder.removeAll { $0.topic == topic }
+        topicPageOrder.append(contentsOf: keys)
+    }
+
+    /// Ends what every plugin runs for the topics `isGone` names: their programs are stopped and
+    /// their stream pages torn down. `AppState.endGoneTopicAgents` calls it whenever a topic may
+    /// have stopped being an open topic in a Space with Topics on (the thread list changed, a
+    /// Space's Topics switch, a Space deleted, a topic closed).
+    func endTopics(where isGone: (UUID) -> Bool) {
+        for key in Array(pageHosts.keys) {
+            if let topic = key.topic, isGone(topic) { tearDownPage(key) }
+        }
+        for supervisor in supervisors.values {
+            for topic in supervisor.topicProgramPIDs.keys where isGone(topic) {
+                supervisor.stopTopicProgram(topic: topic)
+            }
+        }
+    }
+
+    private func evictTopicPages(of id: String, keeping: PageKey) {
+        var kept = topicPageOrder.filter { $0.pluginID == id && pageHosts[$0] != nil }
+        while kept.count > Self.maxTopicPages {
+            guard let victim = kept.first(where: { key in
+                key != keeping && !(key.topic.map { topicIsShown?($0) ?? false } ?? false)
+            }) else { return }
+            tearDownPage(victim)
+            kept.removeAll { $0 == victim }
+        }
+    }
+
+    /// Tears down plugin `id`'s pages: its own and every topic's.
     private func tearDownPage(_ id: String) {
-        pageHosts.removeValue(forKey: id)?.tearDown()
+        for key in Array(pageHosts.keys) where key.pluginID == id { tearDownPage(key) }
+    }
+
+    private func tearDownPage(_ key: PageKey) {
+        pageHosts.removeValue(forKey: key)?.tearDown()
+        topicPageOrder.removeAll { $0 == key }
     }
 
     // MARK: - Approval

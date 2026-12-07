@@ -214,10 +214,13 @@ public struct Inbox: Equatable, Sendable {
     ///   - id: the entry's id, chosen by the caller (the app names it before the entry exists, so a
     ///     call cancelled at any moment can withdraw it).
     ///   - pluginID: the plugin whose own connection asked; nil for an outside agent or a page.
+    ///   - topicID: the topic whose agent asked (that plugin's program for a topic); nil otherwise.
     public mutating func addApproval(_ approval: InboxApproval, id: UUID = UUID(), spaceID: UUID, tabID: UUID?,
-                                     deadline: Date, now: Date, pluginID: String? = nil) -> InboxEntry {
+                                     deadline: Date, now: Date, pluginID: String? = nil,
+                                     topicID: UUID? = nil) -> InboxEntry {
         let entry = InboxEntry(id: id, kind: .approval(approval), spaceID: spaceID, tabID: tabID,
-                               agent: approval.actor, message: nil, arrived: now, deadline: deadline, pluginID: pluginID)
+                               agent: approval.actor, message: nil, arrived: now, deadline: deadline, pluginID: pluginID,
+                               topicID: topicID)
         entries.append(entry)
         return entry
     }

@@ -125,6 +125,16 @@ public enum InboxRules {
         return pageOnScreen(entryPluginID)
     }
 
+    /// The same for an approval that may come from a topic's agent: such a card is drawn under
+    /// that topic's stream page (`topicPageOnScreen(plugin, topic)`), never under the plugin's own.
+    public static func shownInPluginPage(entryPluginID: String?, entryTopicID: UUID?,
+                                         pageOnScreen: (String) -> Bool,
+                                         topicPageOnScreen: (String, UUID) -> Bool) -> Bool {
+        guard let entryPluginID else { return false }
+        if let entryTopicID { return topicPageOnScreen(entryPluginID, entryTopicID) }
+        return pageOnScreen(entryPluginID)
+    }
+
     /// Matches by prefix, so `claude`, `claude-code` and `Claude Code` all map to "Claude Code".
     private static func known(_ raw: String?) -> String? {
         guard let lower = raw?.lowercased() else { return nil }

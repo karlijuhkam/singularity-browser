@@ -46,7 +46,9 @@ public enum PluginWire: Codable, Equatable, Sendable {
     /// The outcome of the plugin's `.runCommand` with the same `callID`.
     case commandResult(callID: Int, result: CommandResult)
     /// A message from the plugin's own page (its panel or tab); the plugin answers with `.reply`.
-    case panelMessage(requestID: Int, payload: JSONValue)
+    /// `topic`: the topic (a UUID string) whose stream page sent it, for a plugin with
+    /// `permissions.topics`; host.ts hands it on as `tabID: "topic:<uuid>"`. Left out of the line when nil.
+    case panelMessage(requestID: Int, payload: JSONValue, topic: String? = nil)
     /// The program asked for with `.startProgram` is running.
     case programStarted(programID: Int)
     /// The program was not started (`reason` says why), or could not be.
@@ -85,6 +87,9 @@ public enum PluginWire: Codable, Equatable, Sendable {
     case programOutputRead(programID: Int, bytes: Int)
     /// A message for the plugin's own page.
     case panelPost(payload: JSONValue)
+    /// A message for one topic's stream page (`singularity.topic.post`; needs `permissions.topics`).
+    /// `topic` is what the plugin passed: the app reads it as a UUID and drops anything else.
+    case topicPost(topic: String, payload: JSONValue)
     /// Asks for the tab in front; the app answers with `.reply` (a `FrontTab` as JSON, or null).
     case frontRequest(requestID: Int)
     /// Asks how to start the browser server (`singularity-mcp`); the app answers with `.reply`
@@ -125,7 +130,8 @@ public enum PluginWire: Codable, Equatable, Sendable {
                         message: try c.decode(String.self, forKey: .message))
         case "panelMessage":
             self = .panelMessage(requestID: try c.decode(Int.self, forKey: .requestID),
-                                 payload: try c.decodeIfPresent(JSONValue.self, forKey: .payload) ?? .null)
+                                 payload: try c.decodeIfPresent(JSONValue.self, forKey: .payload) ?? .null,
+                                 topic: try c.decodeIfPresent(String.self, forKey: .topic))
         case "programStarted":
             self = .programStarted(programID: try c.decode(Int.self, forKey: .programID))
         case "programFailed":
@@ -157,6 +163,9 @@ public enum PluginWire: Codable, Equatable, Sendable {
                                       bytes: try c.decode(Int.self, forKey: .bytes))
         case "panelPost":
             self = .panelPost(payload: try c.decodeIfPresent(JSONValue.self, forKey: .payload) ?? .null)
+        case "topicPost":
+            self = .topicPost(topic: try c.decode(String.self, forKey: .topic),
+                              payload: try c.decodeIfPresent(JSONValue.self, forKey: .payload) ?? .null)
         case "frontChanged":
             self = .frontChanged(payload: try c.decodeIfPresent(JSONValue.self, forKey: .payload) ?? .null)
         case "ask":
@@ -201,10 +210,11 @@ public enum PluginWire: Codable, Equatable, Sendable {
             try c.encode("log", forKey: .kind)
             try c.encode(level, forKey: .level)
             try c.encode(message, forKey: .message)
-        case let .panelMessage(requestID, payload):
+        case let .panelMessage(requestID, payload, topic):
             try c.encode("panelMessage", forKey: .kind)
             try c.encode(requestID, forKey: .requestID)
             try c.encode(payload, forKey: .payload)
+            try c.encodeIfPresent(topic, forKey: .topic)
         case let .programStarted(programID):
             try c.encode("programStarted", forKey: .kind)
             try c.encode(programID, forKey: .programID)
@@ -246,6 +256,10 @@ public enum PluginWire: Codable, Equatable, Sendable {
             try c.encode(bytes, forKey: .bytes)
         case let .panelPost(payload):
             try c.encode("panelPost", forKey: .kind)
+            try c.encode(payload, forKey: .payload)
+        case let .topicPost(topic, payload):
+            try c.encode("topicPost", forKey: .kind)
+            try c.encode(topic, forKey: .topic)
             try c.encode(payload, forKey: .payload)
         case let .frontChanged(payload):
             try c.encode("frontChanged", forKey: .kind)

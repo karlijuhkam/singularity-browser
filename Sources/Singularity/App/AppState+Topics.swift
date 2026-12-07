@@ -129,6 +129,8 @@ extension AppState {
             windows[index].spaceID = spaceID
         }
         topicMemory.visit(id, window: windowID)
+        // Its stream page becomes the most recently entered (the six kept pages follow entries).
+        plugins.topicEntered(id)
         if let index = windows.firstIndex(where: { $0.id == windowID }) {
             windows[index].selectedTopicIDs[spaceID] = id
         }
@@ -375,8 +377,9 @@ extension AppState {
                     self.closeTab(tabID, in: spaceID, confirmIfBusy: false)
                 }
             }
-            // Its agent goes with it (the plugin hears the exit as for any end).
+            // Its agent and its stream page go with it (the plugin hears the exit as for any end).
             self.plugins.stopTopicProgram(topic: id)
+            self.plugins.endTopics { $0 == id }
             self.topicMemory.forget(id)
             for index in self.windows.indices where self.windows[index].selectedTopicIDs.values.contains(id) {
                 self.windows[index].selectedTopicIDs = self.windows[index].selectedTopicIDs.filter { $0.value != id }
@@ -384,6 +387,61 @@ extension AppState {
             }
             self.scheduleSave()
         }
+    }
+
+    // MARK: - The stream column: one page per topic
+
+    /// Ends the agent and the stream page of every topic that is no longer an open topic on a
+    /// folder that exists in a Space with Topics on (`topicProgramContext` nil), whatever the path:
+    /// its file closed, moved to `Closed/` or deleted by someone else, Topics switched off, its
+    /// Space or folder deleted. Called when the thread list changes, when a Space's Topics switch
+    /// changes, after a Space is deleted, and when the threads folder is replaced.
+    func endGoneTopicAgents() {
+        plugins.endTopics { [weak self] topic in self?.topicProgramContext(topic) == nil }
+    }
+
+    /// Some browser window shows `topicID` in topic mode now (its stream page is not evicted).
+    func topicIsShownInAnyWindow(_ topicID: UUID) -> Bool {
+        windows.contains { windowMode(in: $0.id) == .topics && selectedTopic(in: $0.id)?.id == topicID }
+    }
+
+    /// What the stream column of `windowID` draws for `topicID` (asked in the view's body every
+    /// time, never kept: a page can be torn down and made again). One place per page: the window
+    /// `windowShowingTopic` names (the front one when it shows the topic) has it live, any other
+    /// window showing the topic gets `.shownElsewhere`.
+    func topicStreamContent(_ topicID: UUID, in windowID: UUID?) -> TopicStreamContent {
+        guard let id = plugins.topicPagePlugin() else { return .leftOff }
+        if let live = windowShowingTopic(topicID), let here = windowID ?? frontWindowID, live != here {
+            return .shownElsewhere
+        }
+        if let host = plugins.pageHost(for: id, topic: topicID) { return .page(host, pluginID: id) }
+        if plugins.pageIsStarting(id) { return .starting(title: "\(pluginTitle(id)) is starting", pluginID: id) }
+        return .notRunning(title: "\(pluginTitle(id)) isn't running", reason: plugins.notRunningReason(id), pluginID: id)
+    }
+
+    /// The placeholder's button: this window comes forward, and with it the topic's stream page.
+    func bringTopicStreamHere(in windowID: UUID?) {
+        guard let window = windowID ?? frontWindowID, !isFront(window) else { return }
+        activateWindow(window)
+        // No NSWindow in tests.
+        nsWindow(for: window)?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Plugin `pluginID`'s stream page of `topic` is where the owner looks: the app is active, the
+    /// main window is visible and key or main, and `topicPageIsShown`. A topic agent's approvals
+    /// are then answered there instead of opening the inbox panel.
+    func topicPageOnScreen(pluginID: String, topic: UUID) -> Bool {
+        guard NSApp.isActive, let window = mainWindow, window.isVisible,
+              window.isKeyWindow || window.isMainWindow else { return false }
+        return topicPageIsShown(pluginID: pluginID, topic: topic)
+    }
+
+    /// The front window shows `topic` in topic mode (the welcome flow doesn't cover it), and its
+    /// stream column is `pluginID`'s page area (whose cards are drawn whatever state the page is in).
+    func topicPageIsShown(pluginID: String, topic: UUID) -> Bool {
+        guard !welcomeCoversWindow, windowMode(in: frontWindowID) == .topics,
+              selectedTopic(in: frontWindowID)?.id == topic else { return false }
+        return plugins.topicPagePlugin() == pluginID
     }
 
     // MARK: - A topic's agent program

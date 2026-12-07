@@ -98,6 +98,15 @@ final class InboxCenter {
     /// Whether plugin `id`'s page (its panel, or a tab of it) is on screen in the main window while
     /// the app is active (`AppState.pluginPageOnScreen`). Its approvals are then answered there.
     @ObservationIgnored var pluginPageOnScreen: (String) -> Bool = { _ in false }
+    /// Whether plugin `id`'s stream page of topic `topic` is on screen in the front window while
+    /// the app is active (`AppState.topicPageOnScreen`). A topic agent's approvals are answered there.
+    @ObservationIgnored var topicPageOnScreen: (String, UUID) -> Bool = { _, _ in false }
+
+    /// Where an approval of a plugin is drawn as a card instead of being announced.
+    private func shownInPage(pluginID: String?, topicID: UUID?) -> Bool {
+        InboxRules.shownInPluginPage(entryPluginID: pluginID, entryTopicID: topicID,
+                                     pageOnScreen: pluginPageOnScreen, topicPageOnScreen: topicPageOnScreen)
+    }
 
     /// False while the sidebar is hidden and not slid out (`AppState` sets this).
     @ObservationIgnored var trayIsOnScreen: () -> Bool = { true }
@@ -250,7 +259,7 @@ final class InboxCenter {
             await withCheckedContinuation { continuation in
                 let entry = inbox.addApproval(approval, id: id, spaceID: pending.spaceID, tabID: request.tabID,
                                               deadline: arrived.addingTimeInterval(Self.seconds(pending.timeout)),
-                                              now: arrived, pluginID: request.pluginID)
+                                              now: arrived, pluginID: request.pluginID, topicID: request.topicID)
                 waitingApprovals[entry.id] = WaitingApproval(continuation: continuation, pending: pending,
                                                              deadline: .now + pending.timeout)
                 startApprovalTimer(entry.id)
@@ -278,10 +287,11 @@ final class InboxCenter {
     }
 
     /// The waiting approvals that plugin `pluginID`'s own connection asked for, oldest first:
-    /// what its page area draws as cards.
-    func approvals(forPlugin pluginID: String) -> [InboxEntry] {
+    /// what its page area draws as cards. With `topic`: those its agent for that topic asked for
+    /// (drawn under that topic's stream page); without: only those of no topic.
+    func approvals(forPlugin pluginID: String, topic: UUID? = nil) -> [InboxEntry] {
         inbox.visible.filter { entry in
-            guard entry.pluginID == pluginID, case .approval = entry.kind else { return false }
+            guard entry.pluginID == pluginID, entry.topicID == topic, case .approval = entry.kind else { return false }
             return true
         }
     }
@@ -341,10 +351,10 @@ final class InboxCenter {
     func showApprovalTab(_ id: UUID) {
         guard let waiting = waitingApprovals[id] else { return }
         let pluginID = waiting.pending.request.pluginID
-        let wasInPluginPage = InboxRules.shownInPluginPage(entryPluginID: pluginID, pageOnScreen: pluginPageOnScreen)
+        let topicID = waiting.pending.request.topicID
+        let wasInPluginPage = shownInPage(pluginID: pluginID, topicID: topicID)
         defer {
-            if wasInPluginPage, waitingApprovals[id] != nil,
-               !InboxRules.shownInPluginPage(entryPluginID: pluginID, pageOnScreen: pluginPageOnScreen) {
+            if wasInPluginPage, waitingApprovals[id] != nil, !shownInPage(pluginID: pluginID, topicID: topicID) {
                 showPanel(takingFocus: false)
             }
         }
@@ -473,7 +483,7 @@ final class InboxCenter {
     /// and a Dock bounce. A plugin's approval while that plugin's page is on screen: neither; its
     /// page area draws it as a card (`PluginPageCards`), and it is in the list and counts as any.
     private func announceApproval(_ entry: InboxEntry) {
-        if InboxRules.shownInPluginPage(entryPluginID: entry.pluginID, pageOnScreen: pluginPageOnScreen) { return }
+        if shownInPage(pluginID: entry.pluginID, topicID: entry.topicID) { return }
         if appIsActive() {
             showPanel(takingFocus: false)
             if isPanelShown { return }

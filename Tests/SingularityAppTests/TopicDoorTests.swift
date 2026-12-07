@@ -527,8 +527,8 @@ struct TopicDoorTests {
         let page = Self.text(await alpha.call("read_page", ["tab_id": .string(tabID)]))
         let ref = try #require(page.firstMatch(of: /\[(\d+)\] (textbox|button|link)/).map { Int($0.1)! }, "got \(page)")
         let call = Task { await alpha.call("click", ["tab_id": .string(tabID), "ref": .int(ref)]) }
-        try await waitUntil("the click's approval", limit: .seconds(10)) { !rig.state.inbox.approvals(forPlugin: TopicDoorWorkspace.id).isEmpty }
-        let entry = try #require(rig.state.inbox.approvals(forPlugin: TopicDoorWorkspace.id).first)
+        try await waitUntil("the click's approval", limit: .seconds(10)) { !rig.state.inbox.approvals(forPlugin: TopicDoorWorkspace.id, topic: rig.alpha).isEmpty }
+        let entry = try #require(rig.state.inbox.approvals(forPlugin: TopicDoorWorkspace.id, topic: rig.alpha).first)
         return (call, entry)
     }
 
@@ -559,7 +559,7 @@ struct TopicDoorTests {
         rig.manager.setTerminalsEnabled(TopicDoorWorkspace.id, space: rig.workID, false)
         rig.manager.setEnabled(TopicDoorWorkspace.id, space: rig.workID, false)
         try await Task.sleep(for: .milliseconds(300))
-        #expect(rig.state.inbox.approvals(forPlugin: TopicDoorWorkspace.id).map(\.id) == [entry.id])
+        #expect(rig.state.inbox.approvals(forPlugin: TopicDoorWorkspace.id, topic: rig.alpha).map(\.id) == [entry.id])
         try await Task.sleep(for: .milliseconds(400))
         rig.state.inbox.decideApproval(entry.id, .denied)
         _ = await call.value
@@ -674,8 +674,8 @@ struct TopicDoorTests {
         let page = Self.text(await alpha.call("read_page", ["tab_id": .string(tabText)]))
         let ref = try #require(page.firstMatch(of: /\[(\d+)\] checkbox/).map { Int($0.1)! }, "got \(page)")
         let call = Task { await alpha.call("click", ["tab_id": .string(tabText), "ref": .int(ref)]) }
-        try await waitUntil("the click's approval", limit: .seconds(10)) { !rig.state.inbox.approvals(forPlugin: TopicDoorWorkspace.id).isEmpty }
-        let entry = try #require(rig.state.inbox.approvals(forPlugin: TopicDoorWorkspace.id).first)
+        try await waitUntil("the click's approval", limit: .seconds(10)) { !rig.state.inbox.approvals(forPlugin: TopicDoorWorkspace.id, topic: rig.alpha).isEmpty }
+        let entry = try #require(rig.state.inbox.approvals(forPlugin: TopicDoorWorkspace.id, topic: rig.alpha).first)
         rig.state.mutateSpace(rig.workID) { $0.moveTab(tabID, to: .open) }
         try await Task.sleep(for: .milliseconds(600))
         rig.state.inbox.decideApproval(entry.id, .approved)
