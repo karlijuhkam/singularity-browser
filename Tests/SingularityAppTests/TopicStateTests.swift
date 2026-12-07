@@ -1,0 +1,408 @@
+import AppKit
+import Foundation
+import Testing
+@testable import Singularity
+import SingularityCore
+
+extension AppTests {
+/// The topic workspace's app state (spec 2026-12-07-topic-workspace-design.md): the window mode,
+/// entering and leaving topics, the stage, making and closing topics. A real `AppState` on a
+/// temporary root with its threads folder at `<root>/threads`; terminals are fakes (no shell); no
+/// window is ever made (records only) and none is made key.
+@MainActor
+@Suite(.serialized) struct TopicStateTests {
+    static let clock = Date(timeIntervalSince1970: 1_800_000_000)
+
+    struct Fixture {
+        let root: URL
+        let state: AppState
+        let workID: UUID
+        /// "Alpha": pages a1, a2 and a terminal.
+        let alphaID: UUID
+        let a1: UUID
+        let a2: UUID
+        let aTerminal: UUID
+        /// "Beta": page b1.
+        let betaID: UUID
+        let b1: UUID
+        /// A page outside every folder (selected at the start).
+        let loose: UUID
+        var threads: URL { root.appending(path: "threads", directoryHint: .isDirectory) }
+        @MainActor var work: Space { state.space(workID)! }
+    }
+
+    func make(topicsEnabled: Bool = true) throws -> Fixture {
+        MainRunLoopGuard.start
+        let root = TestAppState.makeRoot()
+        let store = SpaceStore(paths: Paths(root: root))
+        var work = Space(name: "Work", slug: "work", colorHex: "#5E81F4", workingDirectory: "~")
+        work.topicsEnabled = topicsEnabled
+        let alpha = Folder(name: "Alpha")
+        let beta = Folder(name: "Beta")
+        work.folders = [alpha, beta]
+        let a1 = BrowserTab.web(URL(string: "about:blank")!, title: "a1")
+        let a2 = BrowserTab.web(URL(string: "about:blank")!, title: "a2")
+        let aTerminal = BrowserTab.terminal(workingDirectory: "~")
+        let b1 = BrowserTab.web(URL(string: "about:blank")!, title: "b1")
+        let loose = BrowserTab.web(URL(string: "about:blank")!, title: "Loose")
+        for tab in [a1, a2, aTerminal, b1, loose] { work.append(tab) }
+        for tab in [a1, a2, aTerminal] { work.moveTab(tab.id, to: .folder(alpha.id)) }
+        work.moveTab(b1.id, to: .folder(beta.id))
+        work.selectedTabID = loose.id
+        try store.save(work)
+        try FileManager.default.createDirectory(at: root.appending(path: "threads"), withIntermediateDirectories: true)
+
+        let state = TestAppState.make(root: root)
+        state.terminalHandleOverride = { _ in nil }
+        state.inbox.appIsActive = { false }
+        state.inbox.windowIsKey = { false }
+        state.threads.now = { Self.clock }
+        state.askToCloseTerminals = { _, _ in Issue.record("asked unexpectedly"); return false }
+        state.selectSpace(work.id)
+        return Fixture(root: root, state: state, workID: work.id, alphaID: alpha.id, a1: a1.id, a2: a2.id,
+                       aTerminal: aTerminal.id, betaID: beta.id, b1: b1.id, loose: loose.id)
+    }
+
+    func finish(_ f: Fixture) {
+        TestAppState.shutDown(f.state)
+        try? FileManager.default.removeItem(at: f.root)
+    }
+
+    /// Writes a thread file (its modification date is its `moved`).
+    @discardableResult
+    func writeThread(_ f: Fixture, _ name: String, title: String, fields: [ThreadKey: String], movedDaysAgo: Double = 0.1) throws -> URL {
+        let moved = Self.clock.addingTimeInterval(-movedDaysAgo * 86_400)
+        var set = fields
+        set[.id] = set[.id] ?? UUID().uuidString
+        set[.status] = set[.status] ?? "open"
+        set[.moved] = OverviewModel.stamp(moved)
+        set[.created] = set[.created] ?? OverviewModel.stamp(moved)
+        let framed = try #require(ThreadFile.apply(ThreadPatch(set: set), to: ""))
+        let file = f.threads.appending(path: name)
+        try Data((framed + "\n# \(title)\n").utf8).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: moved], ofItemAtPath: file.path)
+        return file
+    }
+
+    func topicFields(_ f: Fixture, folder: UUID, name: String, _ more: [ThreadKey: String] = [:]) -> [ThreadKey: String] {
+        var fields: [ThreadKey: String] = [.topic: "true", .space: "Work", .spaceID: f.workID.uuidString,
+                                           .folder: name, .folderID: folder.uuidString]
+        fields.merge(more) { $1 }
+        return fields
+    }
+
+    /// Topic "Alpha topic" on Alpha and "Beta topic" on Beta; returns their ids.
+    func writeTopics(_ f: Fixture, alphaStage: UUID? = nil) async throws -> (alpha: UUID, beta: UUID) {
+        var more: [ThreadKey: String] = [:]
+        if let alphaStage { more[.stage] = alphaStage.uuidString }
+        try writeThread(f, "alpha.md", title: "Alpha topic", fields: topicFields(f, folder: f.alphaID, name: "Alpha", more))
+        try writeThread(f, "beta.md", title: "Beta topic", fields: topicFields(f, folder: f.betaID, name: "Beta"), movedDaysAgo: 2)
+        await f.state.threads.rescan()
+        let alpha = try #require(f.state.threads.threads.first { $0.title == "Alpha topic" })
+        let beta = try #require(f.state.threads.threads.first { $0.title == "Beta topic" })
+        return (alpha.id, beta.id)
+    }
+
+    func text(_ file: URL) -> String { (try? String(contentsOf: file, encoding: .utf8)) ?? "" }
+
+    // MARK: - The window mode
+
+    @Test func modeIsClassicByDefault() throws {
+        let f = try make()
+        defer { finish(f) }
+        #expect(f.state.windowMode(in: nil) == .classic)
+        f.state.setWindowMode(.topics, in: nil)
+        #expect(f.state.windowMode(in: nil) == .topics)
+        #expect(f.state.windowsForSaving().first { $0.id == f.state.frontWindowID }?.mode == .topics)
+        f.state.setWindowMode(.classic, in: nil)
+        #expect(f.state.windowMode(in: nil) == .classic)
+    }
+
+    @Test func modeNeedsSpaceSwitch() throws {
+        let f = try make(topicsEnabled: false)
+        defer { finish(f) }
+        f.state.setWindowMode(.topics, in: nil)
+        // The record says topics, but the Space has Topics off: the window stays classic.
+        #expect(f.state.windowMode(in: nil) == .classic)
+        f.state.mutateSpace(f.workID) { $0.topicsEnabled = true }
+        #expect(f.state.windowMode(in: nil) == .topics)
+    }
+
+    // MARK: - Entering
+
+    @Test func enterTopicSelectsStageAndRecordsVisit() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let (alpha, beta) = try await writeTopics(f, alphaStage: f.a2)
+        f.state.setWindowMode(.topics, in: nil)
+        let listed: Set<UUID> = Set(f.state.topicGroups(in: nil).flatMap(\.topics).map(\.id))
+        #expect(listed == [alpha, beta])
+
+        #expect(f.state.enterTopic(alpha, in: nil) == .entered)
+        #expect(f.state.selectedTopic(in: nil)?.id == alpha)
+        // The file's `stage` is the stage, and it is the window's selected tab.
+        #expect(f.work.selectedTabID == f.a2)
+        #expect(f.state.stageTabID(in: nil) == f.a2)
+        #expect(f.state.topicMemory.places[alpha]?.stageTabID == f.a2)
+        #expect(f.state.stageIsOpen(in: nil))
+        let window = try #require(f.state.frontWindowID)
+        #expect(!f.state.topicMemory.canGoBack(window: window))
+
+        // Beta has no `stage`: its first kept item.
+        #expect(f.state.enterTopic(beta, in: nil) == .entered)
+        #expect(f.work.selectedTabID == f.b1)
+        #expect(f.state.topicMemory.canGoBack(window: window))
+    }
+
+    @Test func enterTopicWithoutFolderRefuses() async throws {
+        let f = try make()
+        defer { finish(f) }
+        try writeThread(f, "nofolder.md", title: "No folder", fields: [.topic: "true", .space: "Work", .spaceID: f.workID.uuidString])
+        try writeThread(f, "plain.md", title: "Plain", fields: [.space: "Work", .spaceID: f.workID.uuidString,
+                                                                  .folder: "Alpha", .folderID: f.alphaID.uuidString])
+        await f.state.threads.rescan()
+        let noFolder = try #require(f.state.threads.threads.first { $0.title == "No folder" })
+        let plain = try #require(f.state.threads.threads.first { $0.title == "Plain" })
+        #expect(f.state.enterTopic(noFolder.id, in: nil) == .noFolder)
+        #expect(f.state.enterTopic(plain.id, in: nil) == .notATopic)
+        #expect(f.state.enterTopic(UUID(), in: nil) == .notATopic)
+        #expect(f.work.selectedTabID == f.loose)
+        #expect(f.state.selectedTopic(in: nil) == nil)
+    }
+
+    /// Entering is not a move (R-10): the file isn't written, so the sidebar's order stays.
+    @Test func enterTopicKeepsGroupOrder() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let (alpha, beta) = try await writeTopics(f)
+        let before = f.state.topicGroups(in: nil)
+        let bytes = text(f.threads.appending(path: "beta.md"))
+        #expect(f.state.enterTopic(beta, in: nil) == .entered)
+        #expect(f.state.enterTopic(alpha, in: nil) == .entered)
+        await f.state.threads.rescan()
+        #expect(text(f.threads.appending(path: "beta.md")) == bytes)
+        #expect(f.state.topicGroups(in: nil).map { $0.topics.map(\.id) } == before.map { $0.topics.map(\.id) })
+    }
+
+    @Test func switchingKeepsEachTopicsStageAndDraft() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let (alpha, beta) = try await writeTopics(f)
+        f.state.setWindowMode(.topics, in: nil)
+        #expect(f.state.enterTopic(alpha, in: nil) == .entered)
+        #expect(f.work.selectedTabID == f.a1)
+        f.state.putOnStage(f.a2, in: nil)
+        #expect(f.work.selectedTabID == f.a2)
+        #expect(f.state.stageIsOpen(in: nil))
+
+        #expect(f.state.enterTopic(beta, in: nil) == .entered)
+        f.state.closeStage(in: nil)
+        #expect(!f.state.stageIsOpen(in: nil))
+        // The selected tab stays the stage item.
+        #expect(f.work.selectedTabID == f.b1)
+
+        #expect(f.state.enterTopic(alpha, in: nil) == .entered)
+        #expect(f.work.selectedTabID == f.a2)
+        #expect(f.state.stageIsOpen(in: nil))
+        #expect(f.state.enterTopic(beta, in: nil) == .entered)
+        #expect(f.work.selectedTabID == f.b1)
+        #expect(!f.state.stageIsOpen(in: nil))
+        // The draft and the stream's place live in the topic agent's page (plan 2), not here.
+    }
+
+    @Test func backForwardBetweenTopics() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let (alpha, beta) = try await writeTopics(f)
+        _ = f.state.enterTopic(alpha, in: nil)
+        _ = f.state.enterTopic(beta, in: nil)
+        f.state.topicBack(in: nil)
+        #expect(f.state.selectedTopic(in: nil)?.id == alpha)
+        #expect(f.work.selectedTabID == f.a1)
+        f.state.topicBack(in: nil) // nothing further back
+        #expect(f.state.selectedTopic(in: nil)?.id == alpha)
+        f.state.topicForward(in: nil)
+        #expect(f.state.selectedTopic(in: nil)?.id == beta)
+        #expect(f.work.selectedTabID == f.b1)
+    }
+
+    // MARK: - Making
+
+    @Test func makeTopicCreatesFolderAndFile() async throws {
+        let f = try make()
+        defer { finish(f) }
+        f.state.setWindowMode(.topics, in: nil)
+        #expect(f.state.makeTopic(line: "   ", in: nil) == nil)
+        #expect(f.work.folders.count == 2)
+
+        let long = "PLAT-460 " + String(repeating: "x", count: 80)
+        let id = try #require(f.state.makeTopic(line: long, in: nil))
+        let folder = try #require(f.work.folders.first { $0.id != f.alphaID && $0.id != f.betaID })
+        #expect(folder.name == String(long.prefix(60)))
+        await f.state.topicEntry?.value
+        let topic = try #require(f.state.threads.threads.first { $0.id == id })
+        #expect(TopicRules.isTopic(topic))
+        #expect(topic.pointer == .resolved(spaceID: f.workID, folderID: folder.id))
+        #expect(f.state.selectedTopic(in: nil)?.id == id)
+    }
+
+    @Test func makeTopicFromFolderAddsKey() async throws {
+        let f = try make()
+        defer { finish(f) }
+        // A plain thread on Alpha becomes its topic (no second file).
+        let plain = try writeThread(f, "plain.md", title: "Plain", fields: [.space: "Work", .spaceID: f.workID.uuidString,
+                                                                              .folder: "Alpha", .folderID: f.alphaID.uuidString])
+        await f.state.threads.rescan()
+        let made = await f.state.makeTopic(fromFolder: f.alphaID, in: f.workID)?.value
+        let thread = try #require(f.state.threads.threads.first { $0.title == "Plain" })
+        #expect(made == thread.id)
+        #expect(TopicRules.isTopic(thread))
+        #expect(text(plain).contains("topic: true"))
+        #expect(f.state.threads.threads.count == 1)
+
+        // Beta has no thread: a new topic file named after the folder.
+        let beta = await f.state.makeTopic(fromFolder: f.betaID, in: f.workID)?.value
+        let betaTopic = try #require(f.state.threads.threads.first { $0.id == beta })
+        #expect(betaTopic.title == "Beta")
+        #expect(betaTopic.pointer == .resolved(spaceID: f.workID, folderID: f.betaID))
+
+        // A thread with a Space and no folder gets one named after its title.
+        try writeThread(f, "loose.md", title: "Loose thread", fields: [.space: "Work", .spaceID: f.workID.uuidString])
+        await f.state.threads.rescan()
+        let loose = try #require(f.state.threads.threads.first { $0.title == "Loose thread" })
+        await f.state.makeTopic(fromThread: loose.id)?.value
+        let after = try #require(f.state.threads.threads.first { $0.id == loose.id })
+        let folder = try #require(f.work.folders.first { $0.name == "Loose thread" })
+        #expect(TopicRules.isTopic(after))
+        #expect(after.pointer == .resolved(spaceID: f.workID, folderID: folder.id))
+    }
+
+    // MARK: - Closing
+
+    @Test func closeTopicAsksForRunningTerminal() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let (alpha, _) = try await writeTopics(f)
+        let fake = FakeTerminal()
+        fake.foregroundProgram = "claude"
+        let terminalID = f.aTerminal
+        f.state.terminalHandleOverride = { $0 == terminalID ? fake : nil }
+        var asked: [String] = []
+        f.state.askToCloseTerminals = { asked.append($1); return false }
+        #expect(f.state.closeTopic(alpha) == nil)
+        #expect(asked.count == 1 && asked[0].contains("claude"))
+        #expect(f.work.tab(f.aTerminal) != nil)
+        #expect(f.state.threads.threads.first { $0.id == alpha }?.path == "alpha.md")
+
+        f.state.askToCloseTerminals = { asked.append($1); return true }
+        await f.state.closeTopic(alpha)?.value
+        #expect(asked.count == 2)
+        #expect(f.work.tab(f.aTerminal) == nil)
+    }
+
+    @Test func closeTopicClosesFolderTabsAndForgets() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let (alpha, beta) = try await writeTopics(f)
+        _ = f.state.enterTopic(alpha, in: nil)
+        _ = f.state.enterTopic(beta, in: nil)
+        _ = f.state.enterTopic(alpha, in: nil)
+        await f.state.closeTopic(alpha)?.value
+        #expect(f.state.threads.threads.first { $0.id == alpha }?.path.hasPrefix("Closed/") == true)
+        for tab in [f.a1, f.a2, f.aTerminal] { #expect(f.work.tab(tab) == nil) }
+        #expect(f.work.tab(f.b1) != nil && f.work.tab(f.loose) != nil)
+        #expect(f.state.topicMemory.places[alpha] == nil)
+        #expect(f.state.selectedTopic(in: nil) == nil)
+        let window = try #require(f.state.frontWindowID)
+        #expect(!f.state.topicMemory.canGoBack(window: window))
+        // The selection is not left on a closed tab.
+        #expect(f.work.selectedTabID.map { f.work.tab($0) != nil } ?? true)
+    }
+
+    @Test func topicFollowsOutsideEdit() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let (alpha, _) = try await writeTopics(f)
+        _ = f.state.enterTopic(alpha, in: nil)
+        f.state.putOnStage(f.a2, in: nil)
+        let file = f.threads.appending(path: "alpha.md")
+        try Data(text(file).replacingOccurrences(of: "# Alpha topic", with: "# Alpha renamed").utf8).write(to: file)
+        await f.state.threads.rescan()
+        #expect(f.state.selectedTopic(in: nil)?.title == "Alpha renamed")
+        #expect(f.state.topicMemory.places[alpha]?.stageTabID == f.a2)
+        #expect(f.state.stageTabID(in: nil) == f.a2)
+    }
+
+    // MARK: - Two windows
+
+    /// R-8: the stage is the topic's, one place per tab: the front window has it live, the other
+    /// says it is shown elsewhere and never shows a tab from outside the topic.
+    @Test func stageInTwoWindowsFollowsFront() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let (alpha, _) = try await writeTopics(f, alphaStage: f.a2)
+        let first = try #require(f.state.frontWindowID)
+        f.state.setWindowMode(.topics, in: first)
+        #expect(f.state.enterTopic(alpha, in: first) == .entered)
+
+        let second = f.state.addWindow()
+        f.state.activateWindow(second)
+        f.state.setWindowMode(.topics, in: second)
+        #expect(f.state.enterTopic(alpha, in: second) == .entered)
+        // The front (second) has the stage; the first shows nothing rather than a free tab.
+        #expect(f.work.selectedTabID == f.a2)
+        #expect(f.state.shownTabIDs(in: first).isEmpty)
+        #expect(f.state.stageShownElsewhere(in: first))
+        #expect(!f.state.stageShownElsewhere(in: second))
+
+        // The first window coming forward does not take the stage by itself.
+        f.state.activateWindow(first)
+        #expect(f.state.shownTabIDs(in: first).isEmpty)
+        #expect(f.state.stageShownElsewhere(in: first))
+        #expect(f.state.shownTabIDs(in: second) == [f.a2])
+        // "Show it here" does.
+        f.state.bringStageHere(in: first)
+        #expect(f.state.frontWindowID == first)
+        #expect(f.state.shownTabIDs(in: first) == [f.a2])
+        #expect(f.state.stageShownElsewhere(in: second))
+        #expect(f.state.shownTabIDs(in: second).isEmpty)
+
+        // putOnStage from the background window: live in the front one, which shows the topic.
+        f.state.putOnStage(f.a1, in: second)
+        #expect(f.state.shownTabIDs(in: first) == [f.a1])
+        #expect(f.state.shownTabIDs(in: second).isEmpty)
+        // Never a tab from outside the topic in either.
+        let topicTabs: Set<UUID> = [f.a1, f.a2, f.aTerminal]
+        #expect(f.state.shownTabIDs(in: second).isSubset(of: topicTabs))
+    }
+
+    @Test func putOnStageGoesToMostRecentlyFrontWindowShowingTopic() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let (alpha, beta) = try await writeTopics(f)
+        let first = try #require(f.state.frontWindowID)
+        f.state.setWindowMode(.topics, in: first)
+        _ = f.state.enterTopic(alpha, in: first)
+        let second = f.state.addWindow()
+        f.state.activateWindow(second)
+        f.state.setWindowMode(.topics, in: second)
+        _ = f.state.enterTopic(beta, in: second)
+        // The front shows Beta; Alpha's item goes live in the first window (it shows Alpha).
+        f.state.putOnStage(f.a2, in: first)
+        #expect(f.state.shownTabIDs(in: first) == [f.a2])
+        #expect(f.work.selectedTabID == f.b1)
+    }
+
+    // MARK: - One-off pages
+
+    @Test func keepOneOffClearsTheMark() throws {
+        let f = try make()
+        defer { finish(f) }
+        f.state.mutateSpace(f.workID) { space in
+            if let i = space.tabs.firstIndex(where: { $0.id == f.a2 }) { space.tabs[i].isOneOff = true }
+        }
+        f.state.keepOneOff(f.a2)
+        #expect(f.work.tab(f.a2)?.isOneOff == false)
+    }
+}
+}

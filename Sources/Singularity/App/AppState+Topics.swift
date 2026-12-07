@@ -1,0 +1,373 @@
+import AppKit
+import SingularityCore
+
+/// What `enterTopic` did.
+enum EnterTopicResult: Equatable {
+    case entered
+    /// A topic whose folder is gone (or that never had one): nothing to show.
+    case noFolder
+    /// Not a topic (no `topic: true`, closed, or no such thread).
+    case notATopic
+}
+
+/// The topic workspace in a browser window (spec 2026-12-07-topic-workspace-design.md): the
+/// window's mode, the topic it shows, the stage, making and closing topics. Like the overview, the
+/// mode lives in the window's record (`BrowserWindowState.mode`, `selectedTopicIDs`) for every
+/// window, the front one included. The rules are Core's (`TopicRules`, `TopicMemory`); the files
+/// are `ThreadCenter`'s.
+///
+/// **The stage and one place per tab.** In topic mode a window's stage is its topic's
+/// `TopicPlace.stageTabID` (through `TopicRules.firstStage`), not whatever happens to be selected.
+/// The stage tab is also the window's selected tab, so the existing one-place rule keeps it live in
+/// one window: the front window wins, and `reconcileWindows` pins every other topic-mode window to
+/// its stage tab while it is free, else to nothing (never to a free tab from outside the topic).
+/// Such a window then reports `stageShownElsewhere(in:)` and the view draws a placeholder whose
+/// button calls `bringStageHere(in:)`. A window coming forward does not take the stage by itself
+/// (a window coming forward is not going to a tab).
+extension AppState {
+    // MARK: - The window mode
+
+    private func windowRecord(_ windowID: UUID?) -> BrowserWindowState? {
+        guard let id = windowID ?? frontWindowID else { return nil }
+        return windows.first { $0.id == id }
+    }
+
+    /// `.topics` only when the window's record says so and the Space it shows has Topics on.
+    func windowMode(in windowID: UUID?) -> WindowMode {
+        guard windowRecord(windowID)?.mode == .topics, shownSpace(in: windowID)?.topicsEnabled == true else { return .classic }
+        return .topics
+    }
+
+    /// Switches a window between classic and topics (nil: the front window). Saved with the window.
+    func setWindowMode(_ mode: WindowMode, in windowID: UUID?) {
+        guard let id = windowID ?? frontWindowID, let index = windows.firstIndex(where: { $0.id == id }),
+              windows[index].mode != mode else { return }
+        windows[index].mode = mode
+        stateFileDirty = true
+        scheduleSave()
+        if isFront(id) { repinFrontStage() }
+        reconcileWindows()
+    }
+
+    // MARK: - Reading
+
+    /// The sidebar's groups for the Space the window shows.
+    func topicGroups(in windowID: UUID?) -> [TopicGroup] {
+        guard let space = shownSpace(in: windowID) else { return [] }
+        return TopicRules.groups(TopicRules.topics(in: space, threads: threads.threads), space: space, facts: threadFacts)
+    }
+
+    /// The topic the window shows in its Space: still a topic, still on a folder of that Space.
+    func selectedTopic(in windowID: UUID?) -> ThreadSummary? {
+        guard let space = shownSpace(in: windowID), let id = windowRecord(windowID)?.selectedTopicIDs[space.id],
+              let thread = threads.threads.first(where: { $0.id == id }) else { return nil }
+        return TopicRules.topics(in: space, threads: [thread]).first
+    }
+
+    /// The topic's items, in strip order.
+    private func topicItems(_ topic: ThreadSummary) -> (space: Space, items: [TopicItem])? {
+        guard case .resolved(let spaceID, let folderID) = topic.pointer, let space = space(spaceID),
+              space.folder(folderID) != nil else { return nil }
+        return (space, TopicRules.strip(folderID: folderID, space: space, board: threadFacts.board))
+    }
+
+    /// The topic's stage item: where it was left, else the file's `stage`, else its first kept item.
+    private func stage(of topic: ThreadSummary) -> UUID? {
+        guard let (_, items) = topicItems(topic) else { return nil }
+        let fileStage = topic.fields[.stage].flatMap { UUID(uuidString: $0.trimmingCharacters(in: .whitespaces)) }
+        return TopicRules.firstStage(stage: topicMemory.places[topic.id]?.stageTabID ?? fileStage, items: items)
+    }
+
+    /// The tab on the window's stage (its selected topic's), whether or not the stage is open.
+    func stageTabID(in windowID: UUID?) -> UUID? {
+        selectedTopic(in: windowID).flatMap(stage(of:))
+    }
+
+    /// The stage is open (the stream narrowed to the left) for the window's topic.
+    func stageIsOpen(in windowID: UUID?) -> Bool {
+        guard let topic = selectedTopic(in: windowID) else { return false }
+        return topicMemory.places[topic.id]?.stageOpen ?? false
+    }
+
+    /// For the view (a placeholder instead of the stage): the window is in topic mode and its stage
+    /// tab is live in another window. `bringStageHere(in:)` takes it back.
+    func stageShownElsewhere(in windowID: UUID?) -> Bool {
+        guard windowMode(in: windowID) == .topics, let stage = stageTabID(in: windowID),
+              let shower = windowIDShowing(stage) else { return false }
+        return shower != (windowID ?? frontWindowID)
+    }
+
+    // MARK: - Entering
+
+    /// Shows a topic in a window: the place of the topic being left is kept, the visit is recorded
+    /// for back/forward, and the stage item becomes the window's selected tab. Writes nothing to the
+    /// thread's file (entering is not a move).
+    @discardableResult
+    func enterTopic(_ id: ThreadSummary.ID, in windowID: UUID?) -> EnterTopicResult {
+        guard let thread = threads.threads.first(where: { $0.id == id }), TopicRules.isTopic(thread) else { return .notATopic }
+        guard case .resolved(let spaceID, let folderID) = thread.pointer, let space = space(spaceID),
+              space.folder(folderID) != nil else { return .noFolder }
+        guard let windowID = windowID ?? frontWindowID, windows.contains(where: { $0.id == windowID }) else { return .notATopic }
+        let front = isFront(windowID)
+
+        // The topic being left keeps the tab its window had on the stage.
+        if let leaving = selectedTopic(in: windowID), leaving.id != id, let shown = shownSpace(in: windowID),
+           let selected = shownTabID(in: windowID, space: shown),
+           topicItems(leaving)?.items.contains(where: { $0.tabID == selected }) == true {
+            topicMemory.places[leaving.id, default: TopicPlace()].stageTabID = selected
+        }
+
+        if front {
+            leaveOverview(in: windowID)
+            if selectedSpaceID != spaceID { userSelectSpace(spaceID) }
+        } else if let index = windows.firstIndex(where: { $0.id == windowID }), windows[index].spaceID != spaceID {
+            windows[index].spaceID = spaceID
+        }
+        topicMemory.visit(id, window: windowID)
+        if let index = windows.firstIndex(where: { $0.id == windowID }) {
+            windows[index].selectedTopicIDs[spaceID] = id
+        }
+        stateFileDirty = true
+        scheduleSave()
+
+        let stage = stage(of: thread)
+        if var place = topicMemory.places[id] {
+            place.stageTabID = stage
+            topicMemory.places[id] = place
+        } else {
+            topicMemory.places[id] = TopicPlace(stageTabID: stage, stageOpen: stage != nil)
+        }
+
+        if front {
+            if let stage {
+                selectTab(stage)
+            } else if self.space(spaceID)?.selectedTabID != nil {
+                mutateSpace(spaceID) { $0.selectedTabID = nil }
+            }
+        } else if let index = windows.firstIndex(where: { $0.id == windowID }) {
+            windows[index].selectedTabIDs[spaceID] = stage
+            reconcileWindows()
+            loadBackgroundWindows()
+        }
+        return .entered
+    }
+
+    /// Back through the topics this window visited (⌘[ in topic mode).
+    func topicBack(in windowID: UUID?) {
+        guard let window = windowID ?? frontWindowID, let id = topicMemory.back(window: window) else { return }
+        enterTopic(id, in: window)
+    }
+
+    func topicForward(in windowID: UUID?) {
+        guard let window = windowID ?? frontWindowID, let id = topicMemory.forward(window: window) else { return }
+        enterTopic(id, in: window)
+    }
+
+    // MARK: - The stage
+
+    /// A pill or a card: the item goes on the window's topic's stage, and the stage opens. It is
+    /// made live in the front window when that window shows the topic, else in the window that was
+    /// front most recently among those that show it.
+    func putOnStage(_ tabID: UUID, in windowID: UUID?) {
+        guard let topic = selectedTopic(in: windowID), let (space, items) = topicItems(topic),
+              items.contains(where: { $0.tabID == tabID }) else { return }
+        topicMemory.places[topic.id, default: TopicPlace()].stageTabID = tabID
+        topicMemory.places[topic.id]?.stageOpen = true
+        guard let target = windowShowingTopic(topic.id) else { return }
+        if isFront(target) {
+            leaveOverview(in: target)
+            selectTab(tabID)
+        } else {
+            selectInBackground(tabID, spaceID: space.id, windowID: target)
+        }
+    }
+
+    /// The stage closes; the stage item stays the window's selected tab (and the topic's stage).
+    func closeStage(in windowID: UUID?) {
+        guard let topic = selectedTopic(in: windowID) else { return }
+        topicMemory.places[topic.id, default: TopicPlace()].stageOpen = false
+    }
+
+    /// The placeholder's button: this window comes forward and its stage tab is live here (the
+    /// other window then shows the placeholder).
+    func bringStageHere(in windowID: UUID?) {
+        guard let window = windowID ?? frontWindowID, let stage = stageTabID(in: window) else { return }
+        if !isFront(window) {
+            activateWindow(window)
+            // A click on the placeholder has already made the window key; from elsewhere (a key,
+            // the palette) bring the NSWindow forward too. No NSWindow in tests.
+            nsWindow(for: window)?.makeKeyAndOrderFront(nil)
+        }
+        if let topic = selectedTopic(in: window) { topicMemory.places[topic.id, default: TopicPlace()].stageOpen = true }
+        selectTab(stage)
+    }
+
+    /// The front window if it shows the topic in topic mode, else the most recently front one that does.
+    private func windowShowingTopic(_ topicID: UUID) -> UUID? {
+        func shows(_ id: UUID) -> Bool { windowMode(in: id) == .topics && selectedTopic(in: id)?.id == topicID }
+        if let front = frontWindowID, shows(front) { return front }
+        let others = windows.map(\.id).filter { $0 != frontWindowID && shows($0) }
+        return others.min { (recentFronts.firstIndex(of: $0) ?? .max) < (recentFronts.firstIndex(of: $1) ?? .max) }
+    }
+
+    /// Topic-mode windows other than the front one and their stage tab, for `WindowLayout.reconcile`.
+    func topicStages() -> [UUID: UUID?] {
+        var stages: [UUID: UUID?] = [:]
+        for window in windows where window.id != frontWindowID && window.mode == .topics {
+            guard windowMode(in: window.id) == .topics else { continue }
+            stages[window.id] = .some(stageTabID(in: window.id))
+        }
+        return stages
+    }
+
+    /// The front window in topic mode with a topic: its selected tab is the topic's stage (after a
+    /// tab closed and its neighbour was picked, or after switching to topics).
+    func repinFrontStage() {
+        guard windowMode(in: frontWindowID) == .topics, let topic = selectedTopic(in: frontWindowID),
+              let spaceID = selectedSpaceID else { return }
+        let stage = stage(of: topic)
+        topicMemory.places[topic.id, default: TopicPlace()].stageTabID = stage
+        guard space(spaceID)?.selectedTabID != stage else { return }
+        if let stage { selectTab(stage) } else { mutateSpace(spaceID) { $0.selectedTabID = nil } }
+    }
+
+    // MARK: - Making
+
+    /// The topic sidebar's or the palette's one line: a folder named after the cleaned line (60
+    /// characters at most) in the window's Space, then the topic's file on it. Returns its id; the
+    /// window enters it once the threads folder's scan lists it (`topicEntry`). nil (and no folder
+    /// left behind) for an empty line or a file that couldn't be written: the caller keeps the line.
+    func makeTopic(line: String, in windowID: UUID?) -> ThreadSummary.ID? {
+        guard let clean = CaptureRules.clean(line), let space = shownSpace(in: windowID) else { return nil }
+        let folder = Folder(name: String(clean.prefix(60)))
+        mutateSpace(space.id) { $0.folders.append(folder) }
+        let made = threads.createTopic(line: line, place: CapturePlace(spaceID: space.id, spaceName: space.name,
+                                                                      folderID: folder.id, folderName: folder.name))
+        guard let id = made.id else {
+            mutateSpace(space.id) { $0.deleteFolder(folder.id) }
+            return nil
+        }
+        let threads = self.threads
+        topicEntry = Task { [weak self] in
+            await threads.rescan()
+            self?.enterTopic(id, in: windowID)
+        }
+        return id
+    }
+
+    /// Classic's "Make Topic" on a folder: the open thread already on that folder becomes its topic
+    /// (`topic: true`), else a new topic file named after the folder. The task gives the topic's id.
+    @discardableResult
+    func makeTopic(fromFolder folderID: UUID, in spaceID: UUID) -> Task<ThreadSummary.ID?, Never>? {
+        guard let space = space(spaceID), let folder = space.folder(folderID) else { return nil }
+        let threads = self.threads
+        let here = PointerResult.resolved(spaceID: spaceID, folderID: folderID)
+        if let existing = threads.threads.first(where: { $0.pointer == here && !Self.isClosed($0) }) {
+            if TopicRules.isTopic(existing) { return Task { existing.id } }
+            return Task {
+                await threads.apply(ThreadPatch(set: [.topic: "true"]), to: existing.id)
+                return existing.id
+            }
+        }
+        let made = threads.createTopic(line: folder.name, place: CapturePlace(spaceID: spaceID, spaceName: space.name,
+                                                                             folderID: folderID, folderName: folder.name))
+        guard let id = made.id else { return nil }
+        return Task {
+            await threads.rescan()
+            return id
+        }
+    }
+
+    /// Classic's "Make Topic" on a thread: `topic: true`; a thread without a folder gets one named
+    /// after its title (in its Space, else the front window's).
+    @discardableResult
+    func makeTopic(fromThread id: ThreadSummary.ID) -> Task<Void, Never>? {
+        guard let thread = threads.threads.first(where: { $0.id == id }), !Self.isClosed(thread) else { return nil }
+        let threads = self.threads
+        var patch = ThreadPatch(set: [.topic: "true"])
+        let spaceID: UUID?
+        switch thread.pointer {
+        case .resolved:
+            return Task { await threads.apply(patch, to: id) }
+        case .spaceOnly(let known, _):
+            spaceID = known
+        case .noPlace:
+            spaceID = shownSpace(in: nil)?.id
+        }
+        guard let spaceID, let space = space(spaceID) else { return nil }
+        let folder = Folder(name: String((CaptureRules.clean(thread.title) ?? "Topic").prefix(60)))
+        mutateSpace(spaceID) { $0.folders.append(folder) }
+        patch.set[.space] = space.name
+        patch.set[.spaceID] = space.id.uuidString
+        patch.set[.folder] = folder.name
+        patch.set[.folderID] = folder.id.uuidString
+        return Task { await threads.apply(patch, to: id) }
+    }
+
+    private static func isClosed(_ thread: ThreadSummary) -> Bool {
+        thread.path.hasPrefix(ThreadFolder.closedFolder + "/")
+            || thread.fields[.status]?.trimmingCharacters(in: .whitespaces).lowercased() == "closed"
+    }
+
+    // MARK: - Closing
+
+    /// Closes a topic: asks first when a terminal of its folder has a program in front (or herdr
+    /// terminals under it), then the file moves to `Closed/`, the folder's tabs close and the
+    /// topic's place and history go. nil when the owner said no (nothing changed). A close that
+    /// didn't happen (refused, failed) closes no tab.
+    @discardableResult
+    func closeTopic(_ id: ThreadSummary.ID) -> Task<Void, Never>? {
+        guard threads.threads.contains(where: { $0.id == id }) else { return nil }
+        var spaceID: UUID?
+        var tabIDs: [UUID] = []
+        if let thread = threads.threads.first(where: { $0.id == id }),
+           case .resolved(let found, let folderID) = thread.pointer, let space = space(found) {
+            spaceID = found
+            tabIDs = ThreadRules.tabs(inFolder: folderID, of: space)
+            let warnings = tabIDs.compactMap { tabID -> String? in
+                guard space.tab(tabID)?.isTerminal == true else { return nil }
+                return herdr.children(of: tabID).closeWarning(program: terminalHandle(tabID)?.foregroundProgram)
+            }
+            if !warnings.isEmpty, !askToCloseTerminals("Close this topic?", warnings.joined(separator: " ")) { return nil }
+        }
+        let threads = self.threads
+        return Task { [weak self] in
+            await threads.close(id)
+            guard let self,
+                  threads.threads.first(where: { $0.id == id })?.path.hasPrefix(ThreadFolder.closedFolder + "/") == true
+            else { return }
+            if let spaceID {
+                for tabID in tabIDs where self.space(spaceID)?.tab(tabID) != nil {
+                    self.closeTab(tabID, in: spaceID, confirmIfBusy: false)
+                }
+            }
+            self.topicMemory.forget(id)
+            for index in self.windows.indices where self.windows[index].selectedTopicIDs.values.contains(id) {
+                self.windows[index].selectedTopicIDs = self.windows[index].selectedTopicIDs.filter { $0.value != id }
+                self.stateFileDirty = true
+            }
+            self.scheduleSave()
+        }
+    }
+
+    // MARK: - One-off pages
+
+    /// The strip's "Keep": a one-off page becomes one of the topic's items.
+    func keepOneOff(_ tabID: UUID) {
+        guard let spaceID = spaces.first(where: { $0.tab(tabID)?.isOneOff == true })?.id else { return }
+        mutateSpace(spaceID) { space in
+            if let index = space.tabs.firstIndex(where: { $0.id == tabID }) { space.tabs[index].isOneOff = false }
+        }
+    }
+
+    /// The question before closing terminals with a program in front (a tab or a topic). Tests
+    /// replace it through `askToCloseTerminals`: no real alert.
+    static func closeTerminalsAlert(_ title: String, _ warning: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = warning
+        alert.addButton(withTitle: "Close")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+}

@@ -131,8 +131,13 @@ public enum WindowLayout {
     /// selection that is gone or on screen in the front window (or an earlier window, in order)
     /// moves to `freeTab`; entries for Spaces or tabs that no longer exist are dropped. The front
     /// window's record is returned as it was: its truth is the live fields passed in.
+    ///
+    /// `stages`: windows in topic mode, each with its topic's stage tab (nil: the topic has none).
+    /// Such a window shows its stage tab while it is free, else nothing: it never falls back to
+    /// `freeTab`, which could put a tab from outside the topic on screen there.
     public static func reconcile(_ windows: [BrowserWindowState], frontID: UUID?, frontSpaceID: UUID?,
-                                 frontSelected: UUID?, spaces: [Space]) -> [BrowserWindowState] {
+                                 frontSelected: UUID?, spaces: [Space],
+                                 stages: [UUID: UUID?] = [:]) -> [BrowserWindowState] {
         let byID = Dictionary(spaces.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         // Space id → the tabs on screen in windows already settled.
         var taken: [UUID: Set<UUID>] = [:]
@@ -146,7 +151,12 @@ public enum WindowLayout {
             window.selectedTabIDs = window.selectedTabIDs.filter { spaceID, tabID in
                 byID[spaceID]?.tab(tabID) != nil
             }
-            if let spaceID = window.spaceID, let space = byID[spaceID] {
+            if let spaceID = window.spaceID, let space = byID[spaceID], let pinned = stages[window.id] {
+                let stage = pinned.flatMap { space.tab($0) != nil ? $0 : nil }
+                let free = stage.map { shownTabIDs(in: space, selected: $0).isDisjoint(with: taken[spaceID] ?? []) } ?? false
+                window.selectedTabIDs[spaceID] = free ? stage : nil
+                taken[spaceID, default: []].formUnion(shownTabIDs(in: space, selected: window.selectedTabIDs[spaceID]))
+            } else if let spaceID = window.spaceID, let space = byID[spaceID] {
                 let current = window.selectedTabIDs[spaceID]
                 let needsMove = current == nil
                     || !shownTabIDs(in: space, selected: current).isDisjoint(with: taken[spaceID] ?? [])

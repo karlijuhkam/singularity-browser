@@ -203,6 +203,12 @@ extension AppState {
         if let old = windows.firstIndex(where: { $0.id == frontWindowID }) {
             windows[old] = liveRecord(of: windows[old])
         }
+        if let old = frontWindowID {
+            recentFronts.removeAll { $0 == old }
+            recentFronts.insert(old, at: 0)
+        }
+        recentFronts.removeAll { $0 == id }
+        recentFronts.insert(id, at: 0)
         frontWindowID = id
         sidebarPeek.close()
         // The palette acts on the front window's tab: it doesn't follow the owner to another window.
@@ -221,7 +227,9 @@ extension AppState {
         guard let space = selectedSpace, let selected = space.selectedTabID else { return }
         let taken = takenByOtherWindows(spaceID: space.id, except: frontWindowID)
         guard !WindowLayout.shownTabIDs(in: space, selected: selected).isDisjoint(with: taken) else { return }
-        let free = WindowLayout.freeTab(in: space, preferring: selected, taken: taken)
+        // In topic mode the front shows its stage or nothing, never a tab from outside the topic.
+        let free = windowMode(in: frontWindowID) == .topics
+            ? nil : WindowLayout.freeTab(in: space, preferring: selected, taken: taken)
         let wasReconciling = reconcilingWindows
         reconcilingWindows = true
         defer { reconcilingWindows = wasReconciling }
@@ -250,7 +258,8 @@ extension AppState {
         reconcilingWindows = true
         defer { reconcilingWindows = false }
         let fixed = WindowLayout.reconcile(windows, frontID: frontWindowID, frontSpaceID: selectedSpaceID,
-                                           frontSelected: selectedSpace?.selectedTabID, spaces: spaces)
+                                           frontSelected: selectedSpace?.selectedTabID, spaces: spaces,
+                                           stages: topicStages())
         guard fixed != windows else { return }
         windows = fixed
         stateFileDirty = true
@@ -404,6 +413,7 @@ extension AppState {
     func windowClosed(_ id: UUID) {
         nsWindows[id] = nil
         claimedWindowIDs.remove(id)
+        recentFronts.removeAll { $0 == id }
         // Counted by windows really open: a record whose window is gone (the last browser window
         // closed while a little window kept the app running) doesn't count.
         guard !isTerminating, openBrowserWindowCount > 0,

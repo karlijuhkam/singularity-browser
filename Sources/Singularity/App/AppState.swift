@@ -71,6 +71,16 @@ final class AppState {
     /// Asks "Move N threads to <folder>?" (Move / Leave). Tests replace it: no real alert.
     @ObservationIgnored var askThreadsFolderMove: @MainActor (_ count: Int, _ folder: URL) -> ThreadsFolderMoveAnswer
         = AppState.threadsFolderMoveAlert
+    /// Where each topic was left (its stage) and each window's back/forward through topics (in memory).
+    var topicMemory = TopicMemory()
+    /// The entry into a topic just made (`makeTopic(line:in:)`), which waits for the threads scan.
+    @ObservationIgnored var topicEntry: Task<Void, Never>?
+    /// Browser windows, the front one first, then the ones that were front before it (in memory).
+    @ObservationIgnored var recentFronts: [UUID] = []
+    /// Asks before closing terminals with a program in front (a tab, a topic): title, warning.
+    /// Tests replace it: no real alert.
+    @ObservationIgnored var askToCloseTerminals: @MainActor (_ title: String, _ warning: String) -> Bool
+        = AppState.closeTerminalsAlert
     /// Lets the owner pick a folder (an Open panel). Tests replace it: no real panel.
     @ObservationIgnored var chooseFolderPanel: @MainActor (_ startingAt: URL?) -> URL? = AppState.threadsFolderPanel
     /// The global capture hotkey (Carbon; registered only where `HotKeyPolicy` allows it).
@@ -476,6 +486,8 @@ final class AppState {
         // The overview covers the front window's page: its tab is not on screen, so what its
         // program asks still makes an inbox entry (and shows as "needs you" in the overview).
         guard !showsOverview(in: frontWindowID) else { return false }
+        // In topic mode with the stage closed only the stream is on screen.
+        if windowMode(in: frontWindowID) == .topics, !stageIsOpen(in: frontWindowID) { return false }
         return selectedSpace?.visibleTabIDs.contains(tabID) ?? false
     }
 
@@ -1285,12 +1297,7 @@ final class AppState {
         // started with `hc run --bg`, a Bot's workers): most of them end with it.
         if confirmIfBusy, let warning = herdr.children(of: tabID).closeWarning(
             program: terminals.existingSession(tabID)?.foregroundProgram) {
-            let alert = NSAlert()
-            alert.messageText = "Close this terminal?"
-            alert.informativeText = warning
-            alert.addButton(withTitle: "Close")
-            alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            guard askToCloseTerminals("Close this terminal?", warning) else { return }
         }
         shownChild[tabID] = nil
         web.removeControllers(for: [tabID])
@@ -1301,6 +1308,8 @@ final class AppState {
         withoutTakingTabs { mutateSpace(spaceID) { $0.closeTab(tabID) } }
         missingArtifactTabs.remove(tabID)
         herdr.updateRunning() // the last terminal tab may be gone: nothing left to listen for
+        // In topic mode the neighbour picked above may be outside the topic: back to its stage.
+        if spaceID == selectedSpaceID { repinFrontStage() }
         if spaceID == selectedSpaceID { loadSelectedTab() }
     }
 

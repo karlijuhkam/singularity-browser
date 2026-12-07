@@ -139,6 +139,35 @@ import Testing
         #expect(result[2].selectedTabIDs[space.id] == t[3])
     }
 
+    // A window in topic mode shows its topic's stage tab or nothing: never a free tab from
+    // outside the topic.
+    @Test func reconcileTopicWindowNeverFallsBackToAFreeTab() {
+        let (space, t) = makeSpace()
+        let front = window(space.id, t[1])
+        let other = window(space.id, t[1])
+        let result = WindowLayout.reconcile([front, other], frontID: front.id, frontSpaceID: space.id,
+                                            frontSelected: t[1], spaces: [space], stages: [other.id: t[1]])
+        #expect(result[1].selectedTabIDs[space.id] == nil)
+    }
+
+    @Test func reconcileTopicWindowTakesItsStageBackWhenFree() {
+        let (space, t) = makeSpace()
+        let front = window(space.id, t[0])
+        let other = window(space.id, nil)
+        let result = WindowLayout.reconcile([front, other], frontID: front.id, frontSpaceID: space.id,
+                                            frontSelected: t[0], spaces: [space], stages: [other.id: t[3]])
+        #expect(result[1].selectedTabIDs[space.id] == t[3])
+    }
+
+    @Test func reconcileTopicWindowWithoutStageShowsNothing() {
+        let (space, t) = makeSpace()
+        let front = window(space.id, t[0])
+        let other = window(space.id, t[2])
+        let result = WindowLayout.reconcile([front, other], frontID: front.id, frontSpaceID: space.id,
+                                            frontSelected: t[0], spaces: [space], stages: [other.id: nil])
+        #expect(result[1].selectedTabIDs[space.id] == nil)
+    }
+
     @Test func reconcileOtherSpaceIsIndependent() {
         let (work, t) = makeSpace()
         let (home, h) = makeSpace("Home")
