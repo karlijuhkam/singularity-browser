@@ -7,6 +7,9 @@
 // - It stops after 600 s without activity (a message, a piece of the answer, a card) while no turn
 //   is answered and no card waits. Before a 7th run starts, the least recently used idle run is
 //   stopped (the app runs at most six topic programs); when all six are busy, the message is refused.
+// - The first run for a Space (by slug) since the plugin started is preceded by a connector
+//   discovery (provider-topic.ts, discoverConnectors; R-32) in the same topic's program slot; its
+//   list goes to singularity.topic.reportConnectors. A run never starts without the door.
 // - A new run waits for the program it replaces (the same topic's, or the one stopped to make room)
 //   to exit: the app counts a stopping program until then.
 // - Any error ends the run; the next message starts a new one. A session that can't be continued is
@@ -18,12 +21,17 @@
 //   { type: "draft", text }     { type: "scroll", anchor }   (kept for the page, per topic)
 //   { type: "stage", tabID }    puts a tab of the topic on the stage (singularity.topic.stage's answer)
 //   { type: "permit", id, allow }   the owner's answer to a card (allow: true is Allow once)
+//   { type: "discover" }        finds the Space account's claude.ai connectors and reports them to the
+//                               app ({ ok, connectors }); refused while this topic has a run
 // Posted to that topic's page (singularity.topic.post):
 //   { type: "delta", text, version }   a piece of the answer
 //   { type: "state", ...state }        after every other change
 //   { type: "cards", items }           the topic's strip (singularity.topic.items)
 //   { type: "card", tabID, data }      one item's card (singularity.topic.card)
-//   { type: "permission", id, tool, server, summary }   a connector call waiting for the owner
+//   { type: "permission", id, tool, server, summary, input }   a connector call waiting for the owner:
+//                                      `summary` one line of at most 300 characters, `input` the whole
+//                                      input as pretty JSON (at most 20 000; a larger one is denied
+//                                      without a card, R-29). Both cleaned, untrusted: draw as text.
 // The state: { topicID, messages, status, error, draft, scroll, permissions, version, sdkVersion }.
 // `status`: "stopped" (no run; the next message starts one), "answering", "ready", or an error
 // ("signedOut", "limit", "programEnded", "programsOff", "error").
@@ -43,6 +51,7 @@ import {
   cleanLine,
   type QueryFunction,
   type RunEvent,
+  discoverConnectors,
   TopicRun,
   type TopicSpawn,
 } from "./provider-topic.ts";
@@ -102,7 +111,7 @@ type Dependencies = {
 };
 
 type Status = "stopped" | "answering" | "ready" | "signedOut" | "limit" | "programEnded" | "programsOff" | "error";
-type Card = { id: string; tool: string; server: string; summary: string; settle: (allow: boolean) => void };
+type Card = { id: string; tool: string; server: string; summary: string; input: string; settle: (allow: boolean) => void };
 
 /** One topic as the background knows it (made at its page's first message). */
 type Topic = {
@@ -159,6 +168,10 @@ export function createTopicAgent(deps: Dependencies) {
   const runs = new Map<string, TopicRun>();
   /** Programs that were stopped and may not have exited yet. */
   const exiting = new Set<Promise<void>>();
+  /** Topics whose program slot a connector discovery is using. */
+  const discovering = new Set<string>();
+  /** Spaces (by slug) whose connectors were looked for since the plugin started. */
+  const discoveredSpaces = new Set<string>();
   let nextCardID = 1;
 
   const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -227,7 +240,7 @@ export function createTopicAgent(deps: Dependencies) {
       error: topic.error,
       draft: topic.draft,
       scroll: topic.scroll,
-      permissions: [...topic.cards.values()].map(({ id, tool, server, summary }) => ({ id, tool, server, summary })),
+      permissions: [...topic.cards.values()].map(({ id, tool, server, summary, input }) => ({ id, tool, server, summary, input })),
       version: topic.version,
       sdkVersion: deps.sdkVersion,
     };
@@ -274,7 +287,7 @@ export function createTopicAgent(deps: Dependencies) {
 
   // ---- Cards ----
 
-  function askOwner(topic: Topic, run: () => TopicRun | undefined, card: { tool: string; server: string; summary: string }, signal: AbortSignal | undefined): Promise<boolean> {
+  function askOwner(topic: Topic, run: () => TopicRun | undefined, card: { tool: string; server: string; summary: string; input: string }, signal: AbortSignal | undefined): Promise<boolean> {
     return new Promise((resolve) => {
       if (signal?.aborted || runs.get(topic.id) !== run()) return resolve(false);
       const id = "card-" + nextCardID++;
@@ -355,6 +368,44 @@ export function createTopicAgent(deps: Dependencies) {
    * returns an error text when it can't start.
    */
   async function startRun(topic: Topic, resume: string | undefined): Promise<string | null> {
+    const ready = await prepare(topic);
+    if (typeof ready === "string") return ready;
+    if (runs.has(topic.id)) return null; // started meanwhile
+    const room = makeRoom();
+    if (room !== null) return room;
+    // The first run for a Space finds the account's connectors first, in this topic's program slot.
+    const slug = typeof ready.context.spaceSlug === "string" ? ready.context.spaceSlug : "";
+    if (!discoveredSpaces.has(slug)) {
+      discoveredSpaces.add(slug);
+      await discover(topic, ready.context, ready.browser);
+      if (runs.has(topic.id)) return null;
+      const again = makeRoom();
+      if (again !== null) return again;
+    }
+    const previousExit = Promise.all([...exiting]);
+    let run: TopicRun | undefined;
+    const current = () => run;
+    run = new TopicRun(
+      { spawn: deps.spawn, loadQuery: deps.loadQuery, log },
+      {
+        topicID: topic.id,
+        connectors: ready.context.connectors,
+        cwd: typeof ready.context.cwd === "string" ? ready.context.cwd : undefined,
+        browser: ready.browser,
+        resume,
+        askOwner: (card, signal) => askOwner(topic, current, card, signal),
+      },
+      (event) => {
+        if (runs.get(topic.id) === run) onEvent(topic, run!, event);
+      },
+      previousExit,
+    );
+    runs.set(topic.id, run);
+    return null;
+  }
+
+  /** The topic's context and the door, or the text that says why the agent can't start. */
+  async function prepare(topic: Topic): Promise<{ context: Record<string, any>; browser: BrowserServer } | string> {
     let context: Answer;
     try {
       context = await api.context(topic.id);
@@ -370,43 +421,47 @@ export function createTopicAgent(deps: Dependencies) {
     } catch (e) {
       log("couldn't get the browser's tools: " + errorText(e));
     }
-    if (runs.has(topic.id)) return null; // started meanwhile
-    // Room for it: stop the least recently used idle run, or refuse while all are busy.
-    if (runs.size >= MAX_RUNS) {
-      const oldest = leastRecentlyUsedIdle();
-      if (!oldest) return "Six topic agents are busy. Try again when one of them is done.";
-      stopRun(oldest);
-      changed(oldest);
-      postState(oldest);
-    }
-    const previousExit = Promise.all([...exiting]);
-    let run: TopicRun | undefined;
-    const current = () => run;
-    run = new TopicRun(
-      { spawn: deps.spawn, loadQuery: deps.loadQuery, log },
-      {
-        topicID: topic.id,
-        connectors: context.context.connectors,
-        cwd: typeof context.context.cwd === "string" ? context.context.cwd : undefined,
-        browser,
-        resume,
-        askOwner: (card, signal) => askOwner(topic, current, card, signal),
-        onConnectors: (list) => {
-          api.reportConnectors(topic.id, list).then(
-            (answer) => {
-              if (!answer?.ok) log("the app didn't keep the reported connectors");
-            },
-            (e: unknown) => log("couldn't report the connectors: " + errorText(e)),
-          );
-        },
-      },
-      (event) => {
-        if (runs.get(topic.id) === run) onEvent(topic, run!, event);
-      },
-      previousExit,
-    );
-    runs.set(topic.id, run);
+    // Without the door there is no stdio server, and then the connector allow-list lets nothing through.
+    if (!browser) return "The topic agent can't start: Singularity's tools for it aren't available.";
+    return { context: context.context, browser };
+  }
+
+  /** Room for one more program: the least recently used idle run is stopped, or the text of a refusal. */
+  function makeRoom(): string | null {
+    if (runs.size + discovering.size < MAX_RUNS) return null;
+    const oldest = leastRecentlyUsedIdle();
+    if (!oldest) return "Six topic agents are busy. Try again when one of them is done.";
+    stopRun(oldest);
+    changed(oldest);
+    postState(oldest);
     return null;
+  }
+
+  /**
+   * Finds the claude.ai connectors of the topic's Space account (R-32) and reports them to the app.
+   * Uses the topic's program slot, so the topic must have no run. Resolves with the list, or null.
+   */
+  async function discover(topic: Topic, context: Record<string, any>, browser: BrowserServer): Promise<{ name: string; url: string }[] | null> {
+    discovering.add(topic.id);
+    try {
+      // Programs just stopped (to make room, or this topic's last) must be gone first.
+      await Promise.race([Promise.all([...exiting]), new Promise((resolve) => setTimeout(resolve, 5000))]);
+      const list = await discoverConnectors(
+        { spawn: deps.spawn, loadQuery: deps.loadQuery, log },
+        { topicID: topic.id, cwd: typeof context.cwd === "string" ? context.cwd : undefined, browser },
+      );
+      if (list !== null) {
+        try {
+          const answer = await api.reportConnectors(topic.id, list);
+          if (!answer?.ok) log("the app didn't keep the reported connectors");
+        } catch (e) {
+          log("couldn't report the connectors: " + errorText(e));
+        }
+      }
+      return list;
+    } finally {
+      discovering.delete(topic.id);
+    }
   }
 
   function onEvent(topic: Topic, run: TopicRun, event: RunEvent): void {
@@ -632,6 +687,20 @@ export function createTopicAgent(deps: Dependencies) {
         } catch (e) {
           return { ok: false, error: errorText(e) };
         }
+      }
+
+      case "discover": {
+        // Edit Space asks which connectors the account has (Task 10). Uses this topic's slot.
+        if (runs.has(topic.id) || discovering.has(topic.id)) return { ok: false, error: "This topic's agent is running; try again when it has stopped." };
+        const ready = await prepare(topic);
+        if (typeof ready === "string") return { ok: false, error: ready };
+        if (runs.has(topic.id) || discovering.has(topic.id)) return { ok: false, error: "This topic's agent is running; try again when it has stopped." };
+        const room = makeRoom();
+        if (room !== null) return { ok: false, error: room };
+        const slug = typeof ready.context.spaceSlug === "string" ? ready.context.spaceSlug : "";
+        discoveredSpaces.add(slug);
+        const list = await discover(topic, ready.context, ready.browser);
+        return list === null ? { ok: false, error: "The connectors couldn't be read." } : { ok: true, connectors: list };
       }
 
       case "permit": {

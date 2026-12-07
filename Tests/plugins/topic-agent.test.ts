@@ -19,6 +19,7 @@ import { FakeProgram } from "./assistant/fake-claude.ts";
 import { helloTurn, initializeResponse, result } from "./assistant/recording.ts";
 import {
   connectorCallNeedsCard,
+  permissionInput,
   permissionSummary,
   sdkOptions,
   TOPIC_SYSTEM_PROMPT,
@@ -86,14 +87,18 @@ class FakeClock {
 /**
  * A fake singularity.spawn that behaves like the app for topic programs: a program per topic, a
  * second one for a topic whose program hasn't exited is refused, and so is a 7th live one.
+ * `programs` are the runs' programs; `discoveries` the connector discoveries' (started with no tools,
+ * "--tools=", as the real SDK writes `tools: []`).
  */
 function fakeTopicSpawn(script: Script) {
+  const all: (FakeProgram & { topic?: string })[] = [];
   const programs: (FakeProgram & { topic?: string })[] = [];
+  const discoveries: (FakeProgram & { topic?: string })[] = [];
   const refused: { topic?: string; reason: string }[] = [];
   const spawn = (program: string, args: string[], options: { env: Record<string, string>; topic?: string }) => {
     const fake = new FakeProgram(program, args, options.env, script) as FakeProgram & { topic?: string };
     fake.topic = options.topic;
-    const live = programs.filter((p) => !p.ended);
+    const live = all.filter((p) => !p.ended);
     let reason: string | null = null;
     if (options.topic === undefined) reason = "a program is already running";
     else if (live.some((p) => p.topic === options.topic)) reason = "a program is already running for this topic";
@@ -101,10 +106,13 @@ function fakeTopicSpawn(script: Script) {
     if (reason) {
       refused.push({ topic: options.topic, reason });
       setTimeout(() => fake.refuse(reason!), 1);
-    } else programs.push(fake);
+    } else {
+      all.push(fake);
+      (args.includes("--tools=") ? discoveries : programs).push(fake);
+    }
     return fake;
   };
-  return { spawn, programs, refused };
+  return { spawn, programs, discoveries, refused };
 }
 
 /** The options each query() got. */
@@ -118,6 +126,7 @@ function fakeQuery(params: { prompt: AsyncIterable<unknown>; options: Record<str
   const args = ["--output-format", "stream-json", "--verbose", "--input-format", "stream-json"];
   if (options.resume) args.push("--resume=" + options.resume);
   if (options.permissionMode) args.push("--permission-mode=" + options.permissionMode);
+  args.push("--tools=" + (options.tools ?? []).join(","));
   const program = options.spawnClaudeCodeProcess({
     command: options.pathToClaudeCodeExecutable,
     args,
@@ -282,6 +291,8 @@ type MakeOptions = {
   connectors?: string[];
   cwd?: string;
   reportFails?: boolean;
+  /** browser.server() answers null. */
+  noDoor?: boolean;
   clock?: FakeClock;
   dataFolder?: string;
 };
@@ -296,7 +307,7 @@ function make(options: MakeOptions = {}) {
   const logs: string[] = [];
   let changeHandler: ((change: { topicID: string; items: unknown[] }) => void) | null = null;
   const clock = options.clock ?? new FakeClock();
-  const { spawn, programs, refused } = fakeTopicSpawn(options.script ?? chat());
+  const { spawn, programs, discoveries, refused } = fakeTopicSpawn(options.script ?? chat());
   const singularity = {
     storage: {
       get: async (key: string) => storage.get(key),
@@ -304,7 +315,7 @@ function make(options: MakeOptions = {}) {
       delete: async (key: string) => storage.delete(key),
     },
     log: (...values: unknown[]) => void logs.push(values.join(" ")),
-    browser: { server: async () => ({ command: "/App/singularity-mcp", args: [], env: { SINGULARITY_PLUGIN: "topic-agent" } }) },
+    browser: { server: async () => (options.noDoor ? null : { command: "/App/singularity-mcp", args: [], env: { SINGULARITY_PLUGIN: "topic-agent" } }) },
     topic: {
       post: (topicID: string, payload: unknown) => void posts.push({ topicID, payload }),
       items: async (topicID: string) => ({ ok: true, items: [{ tabID: "t1", kind: "terminal", title: "claude", state: "working" }] }),
@@ -327,7 +338,7 @@ function make(options: MakeOptions = {}) {
   };
   const agent = createTopicAgent({ singularity, spawn, loadQuery, dataFolder, clock, sdkVersion: "0.3.323", conversationDelayMs: 5 });
   const page = (topicID: string) => (payload: unknown) => agent.handle("topic:" + topicID, payload);
-  return { agent, page, posts, reported, staged, storage, programs, refused, clock, logs, dataFolder, change: () => changeHandler };
+  return { agent, page, posts, reported, staged, storage, programs, discoveries, refused, clock, logs, dataFolder, change: () => changeHandler };
 }
 
 async function waitFor(check: () => boolean, what: string) {
@@ -617,6 +628,10 @@ test("connectorCallNeedsCard with real tool names", () => {
     "mcp__claude_ai_Atlassian_Rovo__searchJiraIssuesUsingJql",
     "mcp__claude_ai_Atlassian_Rovo__getTransitionsForJiraIssue",
     "mcp__claude_ai_GoWorkaBit_Tooling_Assistant__mysql_describe_table",
+    // R-30: "-" splits words too.
+    "mcp__claude_ai_Notion__notion-search",
+    "mcp__claude_ai_Notion__notion-fetch",
+    "mcp__claude_ai_Attio__get-records-by-ids",
   ]) expect([name, connectorCallNeedsCard(name)]).toEqual([name, false]);
   for (const name of [
     "mcp__claude_ai_Slack__slack_send_message",
@@ -626,6 +641,9 @@ test("connectorCallNeedsCard with real tool names", () => {
     "mcp__claude_ai_GoWorkaBit_Tooling_Assistant__mysql_execute_query",
     "mcp__claude_ai_GoWorkaBit_Tooling_Assistant__bitbucket_merge_pull_request",
     "mcp__claude_ai_GoWorkaBit_Tooling_Assistant__bitbucket_approve_pr",
+    "mcp__claude_ai_Notion__notion-create-pages",
+    "mcp__claude_ai_Notion__notion-update-page",
+    "mcp__claude_ai_Canva__get-design-then-delete",
     // A read verb only in word 2 or later is not enough.
     "mcp__claude_ai_Slack__slack_channel_read",
     // No read verb.
@@ -667,8 +685,9 @@ test("connectorWriteAsksCard: a card to the page, Allow once lets it run", async
   await waitFor(() => t.posts.some((p) => p.payload.type === "permission"), "the card");
   const card = t.posts.find((p) => p.payload.type === "permission")!;
   expect(card.topicID).toBe(TOPIC_A);
-  expect(card.payload).toEqual({ type: "permission", id: card.payload.id, tool: "slack_send_message", server: "claude_ai_Slack", summary: '{"channel":"C1","text":"hello"}' });
-  expect((await a({ type: "hello" })).permissions).toEqual([{ id: card.payload.id, tool: "slack_send_message", server: "claude_ai_Slack", summary: '{"channel":"C1","text":"hello"}' }]);
+  const input = '{\n  "channel": "C1",\n  "text": "hello"\n}';
+  expect(card.payload).toEqual({ type: "permission", id: card.payload.id, tool: "slack_send_message", server: "claude_ai_Slack", summary: '{"channel":"C1","text":"hello"}', input });
+  expect((await a({ type: "hello" })).permissions).toEqual([{ id: card.payload.id, tool: "slack_send_message", server: "claude_ai_Slack", summary: '{"channel":"C1","text":"hello"}', input }]);
   expect(permissionAnswer(t.programs[0])).toBeUndefined();
 
   // Another topic's page can't answer it.
@@ -739,18 +758,49 @@ test("stopDeniesOpenCards: Stop, and a run stopped by the app, deny what waits",
   expect(u.agent.runs.size).toBe(0);
 });
 
-// ---- Connectors reported to the app -------------------------------------------------------------
+// ---- Connectors reported to the app (R-32) -------------------------------------------------------
 
-test("the run reports its claude.ai connectors once", async () => {
-  const t = make();
+test("discoveryReportsAllConnectorsWithoutPrompt: before a Space's first run, once, then the run", async () => {
+  const t = make({ script: chat({ mcpServers: [DOOR, SLACK, { name: "claude.ai Atlassian", status: "connected", scope: "claudeai", config: { type: "claudeai-proxy", url: "https://mcp.atlassian.com/v2/mcp", id: "a1" } }, { name: "newrelic", status: "connected", scope: "user", config: { type: "stdio", command: "nr" } }] }) });
   await t.page(TOPIC_A)({ type: "send", text: "one" });
   await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "the answer");
-  await waitFor(() => t.reported.length === 1, "the report");
-  expect(t.reported[0]).toEqual({ topicID: TOPIC_A, list: [{ name: "claude.ai Slack", url: "https://mcp.slack.com/mcp" }] });
+  expect(t.reported).toEqual([{ topicID: TOPIC_A, list: [{ name: "claude.ai Slack", url: "https://mcp.slack.com/mcp" }, { name: "claude.ai Atlassian", url: "https://mcp.atlassian.com/v2/mcp" }] }]);
+  expect(t.discoveries.length).toBe(1);
+  const discovery = t.discoveries[0];
+  // Its own program for the topic's account, gone before the run's started; no prompt turn.
+  expect(discovery.topic).toBe(TOPIC_A);
+  expect(discovery.ended).toBe(true);
+  expect(discovery.received.some((l) => l.type === "user")).toBe(false);
+  expect(discovery.received.some((l) => l.type === "control_request" && l.request?.subtype === "mcp_status")).toBe(true);
+  const options = seenOptions.find((o) => Array.isArray(o.tools) && o.tools.length === 0)!;
+  expect(options.settings).toEqual({ disableAllHooks: true, allowedMcpServers: [{ serverName: "singularity" }, { serverUrl: "https://*" }] });
+  expect(options.mcpServers.singularity.command).toBe("/App/singularity-mcp");
+  expect(options.permissionMode).toBe("default");
+  expect((await options.canUseTool("Read", {}, {})).behavior).toBe("deny");
+  expect(t.programs.length).toBe(1);
+
+  // Once per Space: another turn, and another topic of the same Space, find nothing again.
   await t.page(TOPIC_A)({ type: "send", text: "two" });
   await waitFor(() => lastState(t.posts, TOPIC_A)?.messages.length === 4, "the second answer");
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await t.page(TOPIC_B)({ type: "send", text: "other" });
+  await waitFor(() => lastState(t.posts, TOPIC_B)?.status === "ready", "B's answer");
+  expect(t.discoveries.length).toBe(1);
   expect(t.reported.length).toBe(1);
+});
+
+test("discover{} from a page reports again; refused while the topic's agent runs", async () => {
+  const t = make();
+  const reply = await t.page(TOPIC_A)({ type: "discover" });
+  expect(reply).toEqual({ ok: true, connectors: [{ name: "claude.ai Slack", url: "https://mcp.slack.com/mcp" }] });
+  expect(t.reported.length).toBe(1);
+  expect(t.programs.length).toBe(0);
+  // A run after it doesn't discover again.
+  await t.page(TOPIC_A)({ type: "send", text: "one" });
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "the answer");
+  expect(t.discoveries.length).toBe(1);
+  expect((await t.page(TOPIC_A)({ type: "discover" })).ok).toBe(false);
+  expect((await t.page(TOPIC_B)({ type: "discover" })).ok).toBe(true);
+  expect(t.reported.length).toBe(2);
 });
 
 test("a failed report or a failed status doesn't stop the run", async () => {
@@ -761,4 +811,40 @@ test("a failed report or a failed status doesn't stop the run", async () => {
     await t.page(TOPIC_A)({ type: "send", text: "two" });
     await waitFor(() => lastState(t.posts, TOPIC_A)?.messages.length === 4, "the second answer");
   }
+});
+
+// ---- The door ------------------------------------------------------------------------------------
+
+test("doorAlwaysInMcpServers, also with no connector chosen", () => {
+  for (const connectors of [[], ["https://mcp.slack.com/*"]]) {
+    const options = sdkOptions({ connectors, cwd: "/work", browser: BROWSER });
+    expect(options.mcpServers.singularity).toEqual({ type: "stdio", command: BROWSER.command, args: BROWSER.args, env: BROWSER.env, timeout: 3_600_000 });
+    expect(options.settings.allowedMcpServers[0]).toEqual({ serverName: "singularity" });
+  }
+});
+
+test("no door: the run doesn't start and the page is told", async () => {
+  const t = make({ noDoor: true });
+  const reply = await t.page(TOPIC_A)({ type: "send", text: "hi" });
+  expect(reply.error).toContain("can't start");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(t.programs.length + t.discoveries.length).toBe(0);
+  const state = await t.page(TOPIC_A)({ type: "hello" });
+  expect(state.status).toBe("stopped");
+  expect(state.messages).toEqual([]);
+  expect((await t.page(TOPIC_A)({ type: "discover" })).ok).toBe(false);
+});
+
+// ---- R-29 ------------------------------------------------------------------------------------------
+
+test("oversizedConnectorInputDeniedWithoutCard", async () => {
+  const t = make({ script: chat({ turn: askingTurn("mcp__claude_ai_Slack__slack_send_message", { channel: "C1", text: "x".repeat(25_000) }) }) });
+  await t.page(TOPIC_A)({ type: "send", text: "tell them" });
+  await waitFor(() => t.programs.length === 1 && permissionAnswer(t.programs[0]) !== undefined, "the answer");
+  const answer = permissionAnswer(t.programs[0])!;
+  expect(answer.behavior).toBe("deny");
+  expect(answer.message).toContain("too large to show the owner");
+  expect(t.posts.some((p) => p.payload.type === "permission")).toBe(false);
+  expect(permissionInput({ text: "y".repeat(19_000) })).not.toBeNull();
+  expect(permissionInput({ text: "a\u202Eb\u0007" })).toBe('{\n  "text": "ab\\u0007"\n}');
 });

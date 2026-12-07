@@ -27,9 +27,11 @@
 //     `permissions.allow` rules still apply (settingSources "user") and are not ours to lift.
 //   - The system prompt is Claude Code's own (the spike's CLAUDE.md and skills were seen with it) with
 //     TOPIC_SYSTEM_PROMPT appended.
-// - After the run's first query started, `query.mcpServerStatus()` is read once and the claude.ai
-//   connectors in it (an entry whose config has a url) are handed to `onConnectors`, so the app can
-//   show their names in Edit Space.
+// - The door is always there: without a stdio server in the MCP config the URL allow-list lets
+//   nothing through (seen by hand with claude 2.1.339), so no run starts without it.
+// - Which claude.ai connectors the account has is found by `discoverConnectors`: a separate query
+//   with every https connector allowed, no tools, every call denied and no prompt turn, closed as
+//   soon as `mcpServerStatus()` answered (R-32). A run's own status would list only the chosen ones.
 //
 // Names used from the SDK (sdk.d.ts of 0.3.323): query({ prompt, options }) returning a Query with
 // initializationResult(), mcpServerStatus(), interrupt(), close(); the CanUseTool callback
@@ -67,12 +69,12 @@ export const WRITE_VERBS = new Set([
 const FILE_TOOLS = ["Read", "Grep", "Glob", "Skill"];
 const DOOR_PREFIX = "mcp__singularity__";
 
-/** A tool's own name in lower-case words: split on "_" and at camelCase humps ("getJiraIssue" → get, jira, issue). */
+/** A tool's own name in lower-case words: split on "_", "-" and at camelCase humps ("getJiraIssue" → get, jira, issue). */
 export function toolWords(name: string): string[] {
   return name
     .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
-    .split("_")
+    .split(/[_-]/)
     .filter((w) => w !== "")
     .map((w) => w.toLowerCase());
 }
@@ -88,7 +90,7 @@ export function mcpParts(toolName: string): { server: string; name: string } | n
 /**
  * Whether a connector call needs the owner's card (R-27). It runs without one only when it is an
  * `mcp__<server>__<name>` call of a server other than the door, whose `<name>`, split into
- * lower-case words on "_" and camelCase, has a read verb as word 0 or 1 and no write verb at all.
+ * lower-case words on "_", "-" (R-30) and camelCase, has a read verb as word 0 or 1 and no write verb at all.
  * The write check also looks at the words split at every other non-alphanumeric ("x-delete"),
  * which can only ask more. Anything that isn't such a call asks (fails toward the owner).
  */
@@ -137,6 +139,25 @@ export function permissionSummary(input: unknown): string {
   return cleanLine(json.replace(/\\[nrt]/g, " ").replace(/\\u00(?:0[0-9a-f]|1[0-9a-f]|7f)/gi, ""), 300);
 }
 
+/** The most input text a card shows; a call with more is denied without one (R-29). */
+export const MAX_CARD_INPUT = 20_000;
+
+/**
+ * The card's full view of a call's input: its JSON, pretty-printed, with every control, format,
+ * separator, private-use and bidi character taken out except the line breaks of the layout. null
+ * when it is longer than MAX_CARD_INPUT (the owner can't be shown it).
+ */
+export function permissionInput(input: unknown): string | null {
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(input ?? null, null, 2);
+  } catch {
+    json = undefined;
+  }
+  const text = (json ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cs}]/gu, (c) => (c === "\n" ? c : ""));
+  return text.length > MAX_CARD_INPUT ? null : text;
+}
+
 /** What a tool line in the stream says: the tool's name only, never its input or answer. */
 export function toolLine(toolName: string): string {
   if (toolName.startsWith(DOOR_PREFIX)) return cleanLine(toolName.slice(DOOR_PREFIX.length), 80);
@@ -160,13 +181,14 @@ function connectorURLs(connectors: unknown): string[] {
  * The SDK options for a topic's run, without the callbacks the run adds (canUseTool and
  * spawnClaudeCodeProcess). Pure, so the tests can read it whole.
  */
-export function sdkOptions(topic: { connectors: unknown; cwd?: string; browser: BrowserServer | null; resume?: string }): Record<string, any> {
+export function sdkOptions(topic: { connectors: unknown; cwd?: string; browser: BrowserServer; resume?: string }): Record<string, any> {
   const urls = connectorURLs(topic.connectors);
   const options: Record<string, any> = {
     pathToClaudeCodeExecutable: "claude",
     settingSources: ["user"],
     tools: [...FILE_TOOLS],
-    mcpServers: {},
+    // Always the door: without a stdio server the URL allow-list lets nothing through.
+    mcpServers: { singularity: doorServer(topic.browser) },
     settings: {
       disableAllHooks: true,
       allowedMcpServers: [{ serverName: "singularity" }, ...urls.map((u) => ({ serverUrl: u }))],
@@ -175,13 +197,30 @@ export function sdkOptions(topic: { connectors: unknown; cwd?: string; browser: 
     includePartialMessages: true,
     systemPrompt: { type: "preset", preset: "claude_code", append: TOPIC_SYSTEM_PROMPT },
   };
-  if (topic.browser) {
-    options.mcpServers = {
-      singularity: { type: "stdio", command: topic.browser.command, args: topic.browser.args, env: topic.browser.env, timeout: 3_600_000 },
-    };
-  }
   if (typeof topic.cwd === "string" && topic.cwd.startsWith("/")) options.cwd = topic.cwd;
   if (topic.resume) options.resume = topic.resume;
+  return options;
+}
+
+function doorServer(browser: BrowserServer) {
+  return { type: "stdio", command: browser.command, args: browser.args, env: browser.env, timeout: 3_600_000 };
+}
+
+/**
+ * The options of the connector discovery (R-32): the account's settings, every https connector
+ * allowed, the door (so the allow-list works at all), no tools, no hooks, and every call denied.
+ */
+export function discoveryOptions(topic: { cwd?: string; browser: BrowserServer }): Record<string, any> {
+  const options: Record<string, any> = {
+    pathToClaudeCodeExecutable: "claude",
+    settingSources: ["user"],
+    tools: [],
+    mcpServers: { singularity: doorServer(topic.browser) },
+    settings: { disableAllHooks: true, allowedMcpServers: [{ serverName: "singularity" }, { serverUrl: "https://*" }] },
+    permissionMode: "default",
+    canUseTool: async () => ({ behavior: "deny", message: "Nothing runs here." }),
+  };
+  if (typeof topic.cwd === "string" && topic.cwd.startsWith("/")) options.cwd = topic.cwd;
   return options;
 }
 
@@ -249,12 +288,10 @@ export type RunOptions = {
   topicID: string;
   connectors: unknown;
   cwd?: string;
-  browser: BrowserServer | null;
+  browser: BrowserServer;
   resume?: string;
   /** Puts a card in front of the owner; resolves true only for Allow. Must resolve false on `signal`. */
-  askOwner: (card: { tool: string; server: string; summary: string }, signal: AbortSignal | undefined) => Promise<boolean>;
-  /** The claude.ai connectors the program found, once per run. */
-  onConnectors: (list: { name: string; url: string }[]) => void;
+  askOwner: (card: { tool: string; server: string; summary: string; input: string }, signal: AbortSignal | undefined) => Promise<boolean>;
 };
 
 function errorText(error: unknown): string {
@@ -408,11 +445,16 @@ export class TopicRun {
     if (decision === "deny" || this.#ended) {
       return { behavior: "deny" as const, message: "The topic agent can't use " + cleanLine(toolName, 100) + "." };
     }
+    const shown = permissionInput(input);
+    if (shown === null) {
+      return { behavior: "deny" as const, message: "This call's input is too large to show the owner, so it was not asked and not run." };
+    }
     const parts = mcpParts(toolName);
     const card = {
       tool: cleanLine(parts?.name ?? toolName, 100),
       server: cleanLine(parts?.server ?? "", 100),
       summary: permissionSummary(input),
+      input: shown,
     };
     let allowed = false;
     try {
@@ -445,15 +487,7 @@ export class TopicRun {
       if (this.#ended) return;
       this.#initialized = true;
     } catch {
-      return; // the program ended before it answered; #programEnded reports it
-    }
-    // Once per run: which claude.ai connectors the account has. A failure changes nothing else.
-    try {
-      if (typeof this.#query!.mcpServerStatus !== "function") return;
-      const statuses = await this.#query!.mcpServerStatus();
-      if (!this.#ended) this.options.onConnectors(claudeAIConnectors(statuses));
-    } catch (error) {
-      this.deps.log?.("couldn't read the connectors: " + errorText(error));
+      // the program ended before it answered; #programEnded reports it
     }
   }
 
@@ -610,5 +644,69 @@ export class TopicRun {
     }
     if (this.#program && this.#program.exitCode === null && !this.#program.killed) this.#program.kill("SIGTERM");
     if (!this.#program) this.#markExited();
+  }
+}
+
+// ---- Connector discovery (R-32) -------------------------------------------------------------------
+
+/** How long a discovery may take before it is given up. */
+const DISCOVERY_LIMIT_MS = 30_000;
+
+/**
+ * Starts the account's `claude` under the topic's tag (so it gets the Space's account), with no
+ * prompt turn, reads `mcpServerStatus()`, closes it and waits for the program to exit. Resolves with
+ * the claude.ai connectors found, or null when it couldn't tell. Never rejects.
+ */
+export async function discoverConnectors(
+  deps: RunDependencies,
+  topic: { topicID: string; cwd?: string; browser: BrowserServer },
+): Promise<{ name: string; url: string }[] | null> {
+  let program: SpawnedProgram | null = null;
+  let exited: Promise<void> = Promise.resolve();
+  const input = new Input(); // never yields: no turn, nothing for the model to do
+  let query: Query | null = null;
+  try {
+    const run = await deps.loadQuery();
+    const options = discoveryOptions(topic);
+    options.spawnClaudeCodeProcess = (o: { args: string[]; env: Record<string, string | undefined>; signal?: AbortSignal }) => {
+      const started = deps.spawn("claude", o.args, { env: programEnvironment(o.env ?? {}), topic: topic.topicID });
+      program = started;
+      exited = new Promise((resolve) => started.on("exit", () => resolve()));
+      started.on("error", () => {});
+      o.signal?.addEventListener("abort", () => started.kill("SIGTERM"), { once: true });
+      return started;
+    };
+    query = run({ prompt: input, options });
+    // The messages must be read for the control answers to come through.
+    void (async () => {
+      try {
+        for await (const _ of query!) {
+          // nothing: no turn is ever sent
+        }
+      } catch {
+        // ended
+      }
+    })();
+    if (typeof query.mcpServerStatus !== "function") return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const statuses = await Promise.race([
+      query.mcpServerStatus(),
+      new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("no answer in time")), DISCOVERY_LIMIT_MS))),
+    ]).finally(() => clearTimeout(timer));
+    return claudeAIConnectors(statuses);
+  } catch (error) {
+    deps.log?.("connector discovery failed: " + errorText(error));
+    return null;
+  } finally {
+    input.close();
+    try {
+      query?.close();
+    } catch {
+      // already closed
+    }
+    const p = program as SpawnedProgram | null;
+    if (p && p.exitCode === null && !p.killed) p.kill("SIGTERM");
+    // The topic's slot is free again only once the program is gone.
+    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, EXIT_WAIT_MS))]);
   }
 }
