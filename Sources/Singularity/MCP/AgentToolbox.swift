@@ -391,10 +391,13 @@ final class AgentToolbox {
 
     private func open(_ space: Space, url: URL, record: CallRecord) async throws -> String {
         try refuseAddress(url, space, record) // before anything is asked
+        // A topic's agent opens its pages in its topic's folder, without asking (read-only still refuses).
+        let topicFolder = try topicFolderIfTopic(space, record)
         try await authorize(
-            AgentActionContext(kind: .open, targetOrigin: AgentApprovalRules.origin(of: url)), space, record,
-            request(record, space, action: "open a page", detail: url.absoluteString))
-        guard let state, let (tab, controller) = state.agentOpenTab(url: url, spaceID: space.id) else {
+            AgentActionContext(kind: .open, targetOrigin: AgentApprovalRules.origin(of: url), inOwnTopic: topicFolder != nil),
+            space, record, request(record, space, action: "open a page", detail: url.absoluteString))
+        let place = topicFolder.map { TopicScope.placeForNewTab(topicFolder: $0) }
+        guard let state, let (tab, controller) = state.agentOpenTab(url: url, spaceID: space.id, place: place) else {
             throw ToolError("Could not open a tab.")
         }
         record.tabID = tab.id
@@ -418,16 +421,19 @@ final class AgentToolbox {
     }
 
     private func close(_ space: Space, tabID: UUID, record: CallRecord) async throws -> String {
+        try refuseOutsideTopic(tabID, space, record)
         guard let state, let tab = space.tab(tabID) else { throw ToolError("No tab \(tabID.uuidString.lowercased()) in this Space.") }
         guard !tab.isTerminal else { throw ToolError("Terminal tabs cannot be closed by agents.") }
         guard !tab.isHiddenFromAgents else { throw Self.notAWebPage(tabID) }
         try refuseOffSite(tab, space, record)
         let origin = AgentApprovalRules.origin(of: tab.url ?? state.artifacts.host(space.id)?.origin)
+        // A topic's own tab closes without asking (read-only still refuses).
         try await authorize(
-            AgentActionContext(kind: .close, pageOrigin: origin), space, record,
+            AgentActionContext(kind: .close, pageOrigin: origin, inOwnTopic: record.caller.topicID != nil), space, record,
             request(record, space, action: "close a tab", detail: tab.displayTitle, url: tab.url))
         // Where the tab is after the owner was asked (`authorize` only re-checks tabs it marked).
         if let now = state.space(space.id)?.tab(tabID) { try refuseOffSite(now, space, record) }
+        try refuseOutsideTopic(tabID, space, record)
         state.closeTab(tabID, in: space.id, confirmIfBusy: false)
         return "Closed tab_id \(tabID.uuidString.lowercased())."
     }
@@ -570,7 +576,7 @@ final class AgentToolbox {
         guard let state, let space = state.space(spaceID), let modal = state.web.existingController(tabID)?.pendingModal else { return nil }
         if case .plugin = record.caller {
             guard isOpen(space, for: record.caller, program: record.program),
-                  let tab = space.tab(tabID), !tabIsOff(tab, space, record.caller),
+                  let tab = space.tab(tabID), tabIsVisible(tab, in: space, to: record.caller),
                   !siteIsOff(modal.origin, space, record.caller) else { return nil }
         }
         let tool = { AgentToolName.make(slug: space.slug, tool: $0) }
@@ -900,6 +906,8 @@ final class AgentToolbox {
     private func readCapture(_ space: Space, tabID: UUID, since: Int?, network: Bool, record: CallRecord) throws -> String {
         guard let state else { throw ToolError("Browser is shutting down.") }
         let current = state.space(space.id) ?? space
+        // Before the tab is marked: `call` would put another tab's waiting dialog in the answer.
+        try refuseOutsideTopic(tabID, current, record)
         guard let tab = current.tab(tabID) else {
             throw ToolError("No tab \(tabID.uuidString.lowercased()) in this Space. Call \(AgentToolName.make(slug: space.slug, tool: "list_tabs")).")
         }
@@ -945,6 +953,8 @@ final class AgentToolbox {
                 throw ToolError(AgentCaller.spaceOff(title: title, space: space.name))
             }
             if let tabID = record.tabID, let tab = now.tab(tabID) { try refuseOffSite(tab, now, record) }
+            // A topic's tab the owner moved out of the topic while the card waited.
+            if let tabID = record.tabID { try refuseOutsideTopic(tabID, now, record) }
         }
     }
 
@@ -956,6 +966,7 @@ final class AgentToolbox {
                                              detail: detail, url: url?.absoluteString, spaceName: space.name,
                                              tabTitle: tabTitle, text: text)
         request.pluginID = record.caller.pluginID
+        request.topicID = record.caller.topicID
         // "Show Tab" on the inbox entry: agent tabs load in the background, so the user may not
         // have seen the page. The entry carries the tab: closing it denies the request.
         if let tabID = record.tabID {
@@ -1037,6 +1048,8 @@ final class AgentToolbox {
     /// Marks the tab as "agent at work" until the call ends.
     private func webController(_ space: Space, _ tabID: UUID, _ record: CallRecord, allowModal: Bool = false) async throws -> WebTabController {
         guard let state else { throw ToolError("Browser is shutting down.") }
+        // A topic's agent: its topic's tabs only, before anything else is said about the tab.
+        try refuseOutsideTopic(tabID, space, record)
         guard let tab = space.tab(tabID) else {
             throw ToolError("No tab \(tabID.uuidString.lowercased()) in this Space. Call \(AgentToolName.make(slug: space.slug, tool: "list_tabs")).")
         }
@@ -1151,9 +1164,44 @@ final class AgentToolbox {
         return PluginReach.siteIsOff(state?.space(space.id) ?? space, pluginID: id, url: url)
     }
 
-    /// A tab `caller` may know about: never a plugin's page; for a plugin, nothing on a switched-off site.
+    /// A tab `caller` may know about: never a plugin's page; for a plugin, nothing on a switched-off
+    /// site; for a topic's agent, only its topic's tabs.
     private func tabIsVisible(_ tab: BrowserTab, in space: Space, to caller: AgentCaller) -> Bool {
-        !tab.isHiddenFromAgents && !tabIsOff(tab, space, caller)
+        !tab.isHiddenFromAgents && !tabIsOff(tab, space, caller) && topicAllows(tab.id, space, caller)
+    }
+
+    // MARK: - A topic's tabs
+
+    /// The answer for a tab outside the topic, also for a tab id that doesn't exist: nothing about
+    /// the tab (no title, no address) and the same for every tab.
+    static let notInTopic = "That tab is not in this topic."
+
+    /// For a topic's agent: the folder of its topic in `space` (as the Space is now), else nil
+    /// (it then reaches no tab). Not called for other callers.
+    private func topicFolder(_ topic: UUID, _ space: Space) -> UUID? {
+        state?.topicScopeFolder(topic, spaceID: space.id)
+    }
+
+    /// Any caller but a topic's agent: true. A topic's agent: the tab is its topic's now
+    /// (`TopicScope`, against the Space as it is now); no topic folder found = false.
+    private func topicAllows(_ tabID: UUID, _ space: Space, _ caller: AgentCaller) -> Bool {
+        guard let topic = caller.topicID else { return true }
+        let current = state?.space(space.id) ?? space
+        guard let folder = topicFolder(topic, current) else { return false }
+        return TopicScope.allows(tabID: tabID, topicFolder: folder, space: current)
+    }
+
+    private func refuseOutsideTopic(_ tabID: UUID, _ space: Space, _ record: CallRecord) throws {
+        guard !topicAllows(tabID, space, record.caller) else { return }
+        throw ToolError(Self.notInTopic)
+    }
+
+    /// For a topic's agent: its topic's folder (where `open` puts a page), refusing when it can't be
+    /// found (`isOpen` already checked the topic; this is the fail-closed side). Nil for any other caller.
+    private func topicFolderIfTopic(_ space: Space, _ record: CallRecord) throws -> UUID? {
+        guard let topic = record.caller.topicID else { return nil }
+        guard let folder = topicFolder(topic, state?.space(space.id) ?? space) else { throw Self.unknownTool(record.tool) }
+        return folder
     }
 
     private func refuseOffSite(_ tab: BrowserTab, _ space: Space, _ record: CallRecord) throws {
@@ -1177,6 +1225,8 @@ final class AgentToolbox {
         guard let now = state?.space(space.id), isOpen(now, for: record.caller, program: record.program) else {
             throw Self.unknownTool(record.tool)
         }
+        // A topic's tab the owner moved out of the topic meanwhile: nothing from its page.
+        if let tabID = record.tabID { try refuseOutsideTopic(tabID, now, record) }
     }
 
     /// A click or type whose call was stopped (Stop, or the connection closing) after it was

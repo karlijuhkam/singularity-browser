@@ -116,6 +116,7 @@ extension AppState {
             $0.topicConnectors = patterns
         }
         if stopsAgents { plugins.stopTopicPrograms(spaceID: spaceID) }
+        switchOffAssistantForOtherAccounts()
     }
 
     static func connectorPatterns(_ text: String) -> [String] {

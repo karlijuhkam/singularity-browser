@@ -72,6 +72,10 @@ final class AgentApprovals {
         /// The plugin whose own connection asked (`AgentCaller.plugin`); nil for an outside agent
         /// or an artifact page.
         var pluginID: String? = nil
+        /// For a topic's connection (`AgentCaller.topicID`): its topic. The plugin's Space
+        /// switches (the Assistant's) don't govern such a request: switching a Space off for the
+        /// plugin leaves it waiting.
+        var topicID: UUID? = nil
         /// For a request that is not asked from the calling task itself (the navigation guard
         /// asks from WebKit's policy callback): cancelling the call cancels this, which withdraws
         /// the request and makes it ask nothing more. Nil: the asking task's own cancellation counts.

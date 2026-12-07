@@ -742,16 +742,40 @@ final class PluginManager {
     /// those is that topic's caller (`topic` set, `program` that topic's program), checked against
     /// `programPID(of:topic:)` at every call. The plugin's own program comes first; programs are
     /// started by the app as siblings, so a process descends from one of them at most.
+    ///
+    /// Fail closed: a descendant of a topic's program is that topic's caller even when the
+    /// plugin's manifest or approval can't be read right now (a pause, a rescan): `AgentToolbox.isOpen`
+    /// then gives it no Space. It never gets an outside agent's view (`ownerOfConnection`).
     func pluginOwning(pid: pid_t) -> (id: String, title: String, program: pid_t, topic: UUID?)? {
-        for (id, supervisor) in supervisors.sorted(by: { $0.key < $1.key }) {
-            guard let manifest = browserManifest(id) else { continue }
-            if let program = supervisor.programPID, ProcessInspector.isDescendant(pid, of: program) {
-                return (id, AgentCaller.title(of: manifest), program, nil)
+        let candidates = supervisors.sorted(by: { $0.key < $1.key }).map { id, supervisor in
+            let manifest = browserManifest(id)
+            return ConnectionCandidate(id: id, title: manifest.map(AgentCaller.title(of:)), program: supervisor.programPID,
+                                       topicPrograms: supervisor.topicProgramPIDs)
+        }
+        return Self.ownerOfConnection(pid: pid, candidates: candidates) { ProcessInspector.isDescendant($0, of: $1) }
+    }
+
+    /// One running plugin as `ownerOfConnection` sees it. `title` is nil when the plugin isn't
+    /// approved with `browser` now (its own program's descendants are then outside agents, as before).
+    struct ConnectionCandidate {
+        let id: String
+        let title: String?
+        let program: pid_t?
+        let topicPrograms: [UUID: pid_t]
+    }
+
+    /// The rule `pluginOwning` applies, kept pure for its tests. A descendant of a plugin's own
+    /// program is that plugin's caller only while it is approved with `browser`; a descendant of
+    /// a topic's program is always that topic's caller (titled with the plugin's id when its
+    /// manifest can't be read), whatever its approval says now.
+    static func ownerOfConnection(pid: pid_t, candidates: [ConnectionCandidate],
+                                  isDescendant: (pid_t, pid_t) -> Bool) -> (id: String, title: String, program: pid_t, topic: UUID?)? {
+        for candidate in candidates {
+            if let title = candidate.title, let program = candidate.program, isDescendant(pid, program) {
+                return (candidate.id, title, program, nil)
             }
-            guard topicsApproved(id) else { continue }
-            for (topic, program) in supervisor.topicProgramPIDs.sorted(by: { $0.value < $1.value })
-            where ProcessInspector.isDescendant(pid, of: program) {
-                return (id, AgentCaller.title(of: manifest), program, topic)
+            for (topic, program) in candidate.topicPrograms.sorted(by: { $0.value < $1.value }) where isDescendant(pid, program) {
+                return (candidate.id, candidate.title ?? candidate.id, program, topic)
             }
         }
         return nil
@@ -1051,6 +1075,33 @@ final class PluginManager {
         approval.developmentMode = on
         saveQuietly(id, approval)
         if let scan = scans[id] { await apply(scan, to: id, restart: false) }
+    }
+
+    /// Topics on in Spaces under another Claude account (`TopicScope.assistantSpacesToSwitchOff`):
+    /// every plugin that can carry a Space's content to its own program (approved with `browser` or
+    /// `frontTab`: the Assistant) loses those Spaces' switches, Space and Terminals, exactly as if
+    /// the owner had switched them off (its waiting approvals there are denied, its connection is
+    /// told). A topic's own connection doesn't use these switches. Writes nothing when nothing
+    /// changes. Not a lock: the owner may switch a Space on again by hand.
+    func switchOffSpaces(_ spaces: Set<UUID>) {
+        guard !spaces.isEmpty else { return }
+        for (id, var approval) in approvals.sorted(by: { $0.key < $1.key })
+        where approval.permissions.browser || approval.permissions.frontTab {
+            let spacesOff = approval.enabledSpaces.intersection(spaces)
+            let terminalsOff = approval.terminalSpaces.intersection(spaces)
+            guard !spacesOff.isEmpty || !terminalsOff.isEmpty else { continue }
+            approval.enabledSpaces.subtract(spaces)
+            approval.terminalSpaces.subtract(spaces)
+            saveQuietly(id, approval)
+            appendLog(id, "info", "switched off in \(spacesOff.union(terminalsOff).count) Space(s) whose topics use another Claude account")
+            reapply(id)
+            frontDidChange()
+            onSpacesChanged?()
+            for space in spacesOff { onSpaceSwitchedOff?(id, space) }
+            if approval.permissions.terminals {
+                for space in terminalsOff.union(spacesOff) { onTerminalsSwitchedOff?(id, space) }
+            }
+        }
     }
 
     /// A Space was deleted: it can't be in any plugin's lists (Spaces, Terminals) any more.

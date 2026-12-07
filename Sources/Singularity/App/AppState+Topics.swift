@@ -393,6 +393,24 @@ extension AppState {
                                    workingDirectory: space.effectiveProject(ofFolder: folderID)?.path)
     }
 
+    /// The folder a topic's agent is scoped to (`TopicScope`): the topic's folder while
+    /// `topicProgramContext` holds (an open topic on a folder that exists, in a Space with Topics
+    /// on), and only in that Space. Nil otherwise: the agent then reaches no tab.
+    func topicScopeFolder(_ topicID: UUID, spaceID: UUID) -> UUID? {
+        guard topicProgramContext(topicID)?.spaceID == spaceID,
+              let thread = threads.threads.first(where: { $0.id == topicID }),
+              case .resolved(let resolvedSpace, let folderID) = thread.pointer, resolvedSpace == spaceID else { return nil }
+        return folderID
+    }
+
+    /// A Space with Topics on under another Claude account than the Assistant's is switched off for
+    /// the Assistant (`TopicScope.assistantSpacesToSwitchOff`, `PluginManager.switchOffSpaces`).
+    /// The app can't read the Assistant's own account folder (it is in the plugin's storage), so
+    /// it is taken to be the default account (R-13). At launch and when a Space's topic settings change.
+    func switchOffAssistantForOtherAccounts() {
+        plugins.switchOffSpaces(TopicScope.assistantSpacesToSwitchOff(spaces: spaces, assistantConfigFolder: nil))
+    }
+
     // MARK: - A selection in topic mode
 
     /// Called at the end of `loadSelectedTab`, where every change of the selected tab ends (New

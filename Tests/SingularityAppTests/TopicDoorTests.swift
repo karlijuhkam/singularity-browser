@@ -141,6 +141,13 @@ struct TopicDoorTests {
         /// Topics on Work's folders Alpha and Beta.
         let alpha: UUID
         let beta: UUID
+        /// Work's tabs: in Alpha, in Alpha's subfolder Inner, in Beta, and a classic one (no folder).
+        let alphaTab: UUID
+        let innerTab: UUID
+        let betaTab: UUID
+        let classicTab: UUID
+        /// Alpha's folder.
+        let alphaFolder: UUID
 
         func caller(_ topic: UUID?) -> AgentCaller {
             .plugin(id: TopicDoorWorkspace.id, title: TopicDoorWorkspace.title, topic: topic)
@@ -205,9 +212,15 @@ struct TopicDoorTests {
         var work = Space(name: "Work", slug: "work", colorHex: "#5E81F4", workingDirectory: "~")
         work.topicsEnabled = true
         let alpha = Folder(name: "Alpha")
+        let inner = Folder(name: "Inner", parentID: alpha.id)
         let beta = Folder(name: "Beta")
-        work.folders = [alpha, beta]
-        work.append(.web(URL(string: "about:blank")!, title: "w1"))
+        work.folders = [alpha, inner, beta]
+        let blank = URL(string: "about:blank")!
+        let classicTab = BrowserTab(kind: .web(url: blank), title: "w1")
+        let alphaTab = BrowserTab(kind: .web(url: blank), title: "a1", folderID: alpha.id)
+        let innerTab = BrowserTab(kind: .web(url: blank), title: "i1", folderID: inner.id)
+        let betaTab = BrowserTab(kind: .web(url: blank), title: "secret-beta-title", folderID: beta.id)
+        for tab in [classicTab, alphaTab, innerTab, betaTab] { work.append(tab) }
         try store.save(work)
         let elsewhere = Folder(name: "Elsewhere")
         var other = Space(name: "Other", slug: "other", colorHex: "#E5534B", workingDirectory: "~")
@@ -245,7 +258,9 @@ struct TopicDoorTests {
         manager.start()
         try await waitUntil("the plugin to run", limit: .seconds(20)) { manager.plugin(TopicDoorWorkspace.id)?.runState == .running }
         return Rig(ws: ws, appRoot: appRoot, manager: manager, state: state, launcher: launcher,
-                   workID: work.id, otherID: other.id, alpha: alphaTopic, beta: betaTopic)
+                   workID: work.id, otherID: other.id, alpha: alphaTopic, beta: betaTopic,
+                   alphaTab: alphaTab.id, innerTab: innerTab.id, betaTab: betaTab.id, classicTab: classicTab.id,
+                   alphaFolder: alpha.id)
     }
 
     private func finish(_ rig: Rig) {
@@ -332,8 +347,11 @@ struct TopicDoorTests {
         // A closed topic is no topic: its caller gets nothing at once, whatever its program does.
         let toolbox = AgentToolbox(state: rig.state)
         #expect(toolbox.listTools(for: rig.caller(rig.alpha), program: alphaPID).map(\.name) == [AgentToolName.listSpaces])
+        let logged = rig.logCount("work")
         let result = await toolbox.call("work.list_tabs", arguments: [:], client: "x", caller: rig.caller(rig.alpha), program: alphaPID)
         #expect(result.isError == true)
+        #expect(Self.text(result) == "Unknown tool work.list_tabs. Call list_spaces to see what is available.", "got \(Self.text(result))")
+        #expect(rig.logCount("work") == logged)
         // Its program stops and its connection closes; Beta's stays.
         try await waitUntil("alpha's connection to close") { !rig.callers.contains(rig.caller(rig.alpha)) }
         #expect(rig.callers == [rig.caller(rig.beta)])
@@ -396,6 +414,245 @@ struct TopicDoorTests {
         try await waitUntil("the topic programs to stop") { rig.manager.topicPrograms(of: id).isEmpty }
         try await waitUntil("the topic's connection to close") { !rig.callers.contains(rig.caller(rig.alpha)) }
         #expect(rig.callers == [rig.caller(nil)])
+    }
+
+    // MARK: - The topic's tabs (Task 4)
+
+    static func text(_ result: CallTool.Result) -> String {
+        result.content.compactMap { if case .text(let text, _, _) = $0 { return text } else { return nil } }.joined(separator: "\n")
+    }
+
+    private static let notInTopic = "That tab is not in this topic."
+
+    /// Calls a Work tool straight through the toolbox as Alpha's caller.
+    @MainActor private struct AlphaCalls {
+        let rig: Rig
+        let program: pid_t
+        let toolbox: AgentToolbox
+        func call(_ tool: String, _ arguments: [String: Value] = [:]) async -> CallTool.Result {
+            await toolbox.call("work." + tool, arguments: arguments, client: "claude-code", caller: rig.caller(rig.alpha), program: program)
+        }
+    }
+
+    private func alphaCalls(_ rig: Rig) async throws -> AlphaCalls {
+        let program = try await rig.start(rig.alpha.uuidString)
+        return AlphaCalls(rig: rig, program: program, toolbox: AgentToolbox(state: rig.state))
+    }
+
+    private func id(_ tab: UUID) -> Value { .string(tab.uuidString.lowercased()) }
+
+    @Test(.timeLimit(.minutes(1))) func topicCallerCannotReachOtherTabs() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let alpha = try await alphaCalls(rig)
+        rig.state.approvals.presenter = { _ in Issue.record("asked unexpectedly"); return .denied }
+        let before = AgentLogStore(file: rig.state.paths.agentLogFile("work")).loadRecent().count
+        // Classic, another topic's, and a tab that doesn't exist: the same plain answer, for every tab tool.
+        for tab in [rig.classicTab, rig.betaTab, UUID()] {
+            let calls: [(String, [String: Value])] = [
+                ("read_page", ["tab_id": id(tab)]), ("find", ["tab_id": id(tab), "query": "x"]),
+                ("screenshot", ["tab_id": id(tab)]), ("close", ["tab_id": id(tab)]),
+                ("navigate", ["tab_id": id(tab), "url": "https://example.com/"]),
+                ("click", ["tab_id": id(tab), "ref": 1]), ("type", ["tab_id": id(tab), "ref": 1, "text": "x"]),
+                ("press_key", ["tab_id": id(tab), "key": "Escape"]), ("hover", ["tab_id": id(tab), "ref": 1]),
+                ("drag", ["tab_id": id(tab), "start_ref": 1, "end_ref": 2]), ("wait_for", ["tab_id": id(tab), "seconds": 1]),
+                ("handle_dialog", ["tab_id": id(tab), "accept": true]), ("file_upload", ["tab_id": id(tab), "paths": []]),
+                ("read_console", ["tab_id": id(tab)]), ("read_network", ["tab_id": id(tab)]),
+            ]
+            for (tool, arguments) in calls {
+                let result = await alpha.call(tool, arguments)
+                #expect(result.isError == true && Self.text(result) == Self.notInTopic, "\(tool): got \(Self.text(result))")
+            }
+        }
+        // Nothing of the other tabs reached the log, and they are all still there.
+        let entries = AgentLogStore(file: rig.state.paths.agentLogFile("work")).loadRecent().dropFirst(before)
+        #expect(!entries.isEmpty)
+        #expect(entries.allSatisfy { $0.result == Self.notInTopic && $0.tabID == nil }, "got \(entries.map(\.result))")
+        #expect(rig.state.space(rig.workID)?.tabs.count == 4)
+        #expect(rig.state.inbox.inbox.entries.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func listTabsShowsOnlyTopicTabs() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let alpha = try await alphaCalls(rig)
+        let tabs = Self.text(await alpha.call("list_tabs"))
+        #expect(tabs.contains(rig.alphaTab.uuidString.lowercased()) && tabs.contains(rig.innerTab.uuidString.lowercased()), "got \(tabs)")
+        #expect(!tabs.contains(rig.betaTab.uuidString.lowercased()) && !tabs.contains(rig.classicTab.uuidString.lowercased()))
+        #expect(!tabs.contains("secret-beta-title") && !tabs.contains("w1"))
+        let spaces = Self.text(await alpha.toolbox.call(AgentToolName.listSpaces, arguments: [:], client: "x",
+                                                        caller: rig.caller(rig.alpha), program: alpha.program))
+        #expect(spaces.contains("\"tabs\" : 2"), "got \(spaces)")
+        // Its own tabs are reachable (a read).
+        let read = await alpha.call("wait_for", ["tab_id": id(rig.innerTab), "seconds": 0.25])
+        #expect(read.isError != true, "got \(Self.text(read))")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func openInTopicDoesNotAsk() async throws {
+        let bench = try BenchServer.start()
+        defer { bench.stop() }
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        #expect(rig.state.space(rig.workID)?.agentPolicy == .ask)
+        let alpha = try await alphaCalls(rig)
+        rig.state.approvals.presenter = { _ in Issue.record("asked unexpectedly"); return .denied }
+        let opened = Self.text(await alpha.call("open", ["url": .string(bench.url("done.html").absoluteString)]))
+        let newID = try #require(opened.firstMatch(of: /tab_id ([0-9a-f-]{36})/).map { UUID(uuidString: String($0.1))! }, "got \(opened)")
+        // In the topic's folder (TopicScope.placeForNewTab), kept, not pinned, and the agent can see it.
+        let tab = try #require(rig.state.space(rig.workID)?.tab(newID))
+        let place = TopicScope.placeForNewTab(topicFolder: rig.alphaFolder)
+        #expect(tab.folderID == place.folderID && tab.isPinned == place.isPinned && !tab.isOneOff && tab.openedByAgent)
+        #expect(Self.text(await alpha.call("list_tabs")).contains(newID.uuidString.lowercased()))
+        // Closing a topic tab doesn't ask either.
+        let closed = await alpha.call("close", ["tab_id": id(newID)])
+        #expect(closed.isError != true, "got \(Self.text(closed))")
+        #expect(rig.state.space(rig.workID)?.tab(newID) == nil)
+        #expect(rig.state.inbox.inbox.entries.isEmpty)
+        // A read-only Space still refuses both.
+        rig.state.mutateSpace(rig.workID) { $0.agentPolicy = .readOnly }
+        let refused = await alpha.call("open", ["url": .string(bench.url("done.html").absoluteString)])
+        #expect(refused.isError == true && Self.text(refused) == AgentApprovalRules.readOnlyReason, "got \(Self.text(refused))")
+        let closeRefused = await alpha.call("close", ["tab_id": id(rig.alphaTab)])
+        #expect(closeRefused.isError == true && Self.text(closeRefused) == AgentApprovalRules.readOnlyReason)
+        #expect(rig.state.space(rig.workID)?.tabs.count == 4)
+    }
+
+    /// Starts a click on Alpha's first page and returns the call and its waiting inbox approval.
+    private func clickWaitingForApproval(_ rig: Rig, _ alpha: AlphaCalls, bench: BenchServer)
+        async throws -> (call: Task<CallTool.Result, Never>, entry: InboxEntry) {
+        let opened = Self.text(await alpha.call("open", ["url": .string(bench.url("form.html").absoluteString)]))
+        let tabID = try #require(opened.firstMatch(of: /tab_id ([0-9a-f-]{36})/).map { String($0.1) }, "got \(opened)")
+        let page = Self.text(await alpha.call("read_page", ["tab_id": .string(tabID)]))
+        let ref = try #require(page.firstMatch(of: /\[(\d+)\] (textbox|button|link)/).map { Int($0.1)! }, "got \(page)")
+        let call = Task { await alpha.call("click", ["tab_id": .string(tabID), "ref": .int(ref)]) }
+        try await waitUntil("the click's approval", limit: .seconds(10)) { !rig.state.inbox.approvals(forPlugin: TopicDoorWorkspace.id).isEmpty }
+        let entry = try #require(rig.state.inbox.approvals(forPlugin: TopicDoorWorkspace.id).first)
+        return (call, entry)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func clickStillFollowsPolicy() async throws {
+        let bench = try BenchServer.start()
+        defer { bench.stop() }
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let alpha = try await alphaCalls(rig)
+        let (call, entry) = try await clickWaitingForApproval(rig, alpha, bench: bench)
+        #expect(entry.spaceID == rig.workID)
+        try await Task.sleep(for: .milliseconds(600)) // past the inbox's answer lock
+        rig.state.inbox.decideApproval(entry.id, .denied)
+        let result = await call.value
+        #expect(result.isError == true && Self.text(result).contains("The user declined this action."), "got \(Self.text(result))")
+    }
+
+    /// The Assistant's Space switch going off denies the plugin's own waiting approvals there, not
+    /// its topics' (they are governed by Topics and the topic being open).
+    @Test(.timeLimit(.minutes(1))) func assistantSwitchOffKeepsTopicApprovals() async throws {
+        let bench = try BenchServer.start()
+        defer { bench.stop() }
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let alpha = try await alphaCalls(rig)
+        let (call, entry) = try await clickWaitingForApproval(rig, alpha, bench: bench)
+        rig.manager.setEnabled(TopicDoorWorkspace.id, space: rig.workID, true)
+        rig.manager.setTerminalsEnabled(TopicDoorWorkspace.id, space: rig.workID, false)
+        rig.manager.setEnabled(TopicDoorWorkspace.id, space: rig.workID, false)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(rig.state.inbox.approvals(forPlugin: TopicDoorWorkspace.id).map(\.id) == [entry.id])
+        try await Task.sleep(for: .milliseconds(400))
+        rig.state.inbox.decideApproval(entry.id, .denied)
+        _ = await call.value
+    }
+
+    @Test(.timeLimit(.minutes(1))) func assistantLosesGwbWhenAccountsDiffer() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let plugin = TopicDoorWorkspace.id
+        func approval() -> PluginApproval? { rig.manager.plugin(plugin)?.approval }
+        rig.manager.setEnabled(plugin, space: rig.workID, true)
+        #expect(approval()?.enabledSpaces == [rig.workID, rig.otherID])
+        #expect(approval()?.terminalSpaces == [rig.workID, rig.otherID])
+        // The default account spelled out: the same account, nothing changes.
+        rig.state.setTopicSettings(spaceID: rig.workID, enabled: true, claudeFolder: "~/.claude", connectors: "")
+        #expect(approval()?.enabledSpaces == [rig.workID, rig.otherID])
+        // Another account: Work goes from both switches; Other (Topics off) stays.
+        rig.state.setTopicSettings(spaceID: rig.workID, enabled: true, claudeFolder: "~/.claude-gwb", connectors: "")
+        #expect(approval()?.enabledSpaces == [rig.otherID])
+        #expect(approval()?.terminalSpaces == [rig.otherID])
+        // The stored approval says so too.
+        let stored = PluginStateStore(file: rig.ws.paths.pluginStateFile).load()[plugin]
+        #expect(stored?.enabledSpaces == [rig.otherID] && stored?.terminalSpaces == [rig.otherID])
+    }
+
+    /// At launch: a Space with Topics on under another account, switched on for the Assistant (by
+    /// an older version, or by hand), is switched off before anything runs. No program, no Bun run.
+    @Test func assistantSwitchedOffAtLaunch() async throws {
+        MainRunLoopGuard.start
+        let ws = try TopicDoorWorkspace()
+        defer { ws.remove() }
+        let appRoot = TestAppState.makeRoot()
+        defer { try? FileManager.default.removeItem(at: appRoot) }
+        let store = SpaceStore(paths: Paths(root: appRoot))
+        var gwb = Space(name: "Gwb", slug: "gwb", colorHex: "#5E81F4", workingDirectory: "~")
+        gwb.topicsEnabled = true
+        gwb.claudeConfigFolder = "~/.claude-gwb"
+        try store.save(gwb)
+        var home = Space(name: "Home", slug: "home", colorHex: "#E5534B", workingDirectory: "~")
+        home.topicsEnabled = true
+        try store.save(home)
+        try store.save(AppStateFile(spaceOrder: [gwb.id, home.id], selectedSpaceID: gwb.id))
+        try ws.approve(spaces: [gwb.id, home.id], terminalSpaces: [gwb.id, home.id])
+
+        let manager = PluginManager(paths: ws.paths, runtime: bunPath, host: hostScript,
+                                    programs: .live(environment: [:], loginPath: { "/usr/bin:/bin" }))
+        let state = TestAppState.make(root: appRoot, plugins: manager)
+        defer { TestAppState.shutDown(state) }
+        let stored = PluginStateStore(file: ws.paths.pluginStateFile).load()[TopicDoorWorkspace.id]
+        #expect(stored?.enabledSpaces == [home.id], "got \(String(describing: stored?.enabledSpaces))")
+        #expect(stored?.terminalSpaces == [home.id])
+        manager.terminateAll()
+    }
+
+    /// Carried from Task 3's review: a descendant of a topic's program never gets an outside
+    /// agent's view, even when the plugin's manifest or approval can't be read at that moment.
+    @Test func topicProgramDescendantFailsClosed() {
+        let topic = UUID()
+        let parents: [pid_t: pid_t] = [501: 500, 502: 501, 601: 600]
+        func descends(_ pid: pid_t, _ ancestor: pid_t) -> Bool {
+            var current: pid_t? = pid
+            while let p = current { if p == ancestor { return true }; current = parents[p] }
+            return false
+        }
+        // Not approved with `browser` now (no title): its own program's child is an outside agent,
+        // as before; its topic program's child is still that topic's caller.
+        let unreadable = PluginManager.ConnectionCandidate(id: "topicdoor", title: nil, program: 600, topicPrograms: [topic: 500])
+        let owner = PluginManager.ownerOfConnection(pid: 502, candidates: [unreadable], isDescendant: descends)
+        #expect(owner?.id == "topicdoor" && owner?.topic == topic && owner?.program == 500)
+        #expect(PluginManager.ownerOfConnection(pid: 601, candidates: [unreadable], isDescendant: descends) == nil)
+        // Approved: the own program's child is the plugin's caller with no topic.
+        let approved = PluginManager.ConnectionCandidate(id: "topicdoor", title: "Topic Door", program: 600, topicPrograms: [topic: 500])
+        let own = PluginManager.ownerOfConnection(pid: 601, candidates: [approved], isDescendant: descends)
+        #expect(own?.title == "Topic Door" && own?.topic == nil && own?.program == 600)
+        // And the toolbox gives such a caller nothing: no Space, no tab.
+        #expect(PluginManager.ownerOfConnection(pid: 777, candidates: [approved], isDescendant: descends) == nil)
+    }
+
+    /// A pop-up from a topic agent's click opens in the topic's folder, so the agent is told of it
+    /// and can use it (and it doesn't land among the classic tabs).
+    @Test(.timeLimit(.minutes(1))) func popupFromTopicTabStaysInTopic() async throws {
+        let bench = try BenchServer.start()
+        defer { bench.stop() }
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        rig.state.mutateSpace(rig.workID) { $0.agentPolicy = .allowAll }
+        let alpha = try await alphaCalls(rig)
+        let opened = Self.text(await alpha.call("open", ["url": .string(bench.url("newtab.html").absoluteString)]))
+        let tabID = try #require(opened.firstMatch(of: /tab_id ([0-9a-f-]{36})/).map { String($0.1) }, "got \(opened)")
+        let page = Self.text(await alpha.call("read_page", ["tab_id": .string(tabID)]))
+        let ref = try #require(page.firstMatch(of: /\[(\d+)\] link "Open report/).map { Int($0.1)! }, "got \(page)")
+        let clicked = Self.text(await alpha.call("click", ["tab_id": .string(tabID), "ref": .int(ref)]))
+        let popupID = try #require(clicked.firstMatch(of: /Opened a new tab tab_id ([0-9a-f-]{36})/).map { UUID(uuidString: String($0.1))! },
+                                   "got \(clicked)")
+        #expect(rig.state.space(rig.workID)?.tab(popupID)?.folderID == rig.alphaFolder)
     }
 }
 }

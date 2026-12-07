@@ -405,6 +405,8 @@ final class AppState {
             terminalLog.error("Could not open the hook socket at \(hookSocketPath, privacy: .public): \(error)")
         }
 
+        // Before any plugin runs: no Space under another account stays switched on for the Assistant.
+        switchOffAssistantForOtherAccounts()
         plugins.start()
 
         herdr.state = self
@@ -1712,6 +1714,11 @@ final class AppState {
         let fromAgent = (web.existingController(sourceTabID)?.agentActions ?? 0) > 0
         var tab = BrowserTab.web(url ?? URL(string: "about:blank")!)
         tab.openedByAgent = fromAgent
+        // An agent's pop-up stays in the folder its page is in: a topic's agent may use only its
+        // topic's tabs (`TopicScope`), so one landing among the classic tabs would be out of its reach.
+        if fromAgent, let space = space(spaceID), let source = space.tab(sourceTabID) {
+            tab.folderID = space.folderShowing(source)
+        }
         mutateSpace(spaceID) {
             $0.insert(tab, after: sourceTabID)
             if !fromAgent { $0.selectedTabID = tab.id }
@@ -1977,9 +1984,15 @@ final class AppState {
 
     /// Opens a URL in a new tab of a Space *without* selecting it, so the user's view doesn't
     /// jump around while an agent works. The web view loads in the background.
-    func agentOpenTab(url: URL, spaceID: UUID) -> (BrowserTab, WebTabController)? {
+    /// - Parameter place: where the tab goes (a topic's agent: its topic's folder,
+    ///   `TopicScope.placeForNewTab`); nil = the Space's Tabs section, as before.
+    func agentOpenTab(url: URL, spaceID: UUID, place: (folderID: UUID, isPinned: Bool)? = nil) -> (BrowserTab, WebTabController)? {
         var tab = BrowserTab.web(url)
         tab.openedByAgent = true
+        if let place {
+            tab.folderID = place.folderID
+            tab.isPinned = place.isPinned
+        }
         mutateSpace(spaceID) { $0.append(tab) }
         guard let space = space(spaceID) else { return nil }
         return (tab, web.controller(for: tab, in: space))

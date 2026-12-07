@@ -49,12 +49,18 @@ public struct AgentActionContext: Sendable, Equatable {
     public var targetOrigin: String?
     /// The action submits a form (type with submit, or clicking a form's submit button).
     public var isFormSubmission: Bool
+    /// A topic's agent opening a page in its own topic, or closing one of its topic's tabs: that
+    /// doesn't ask (topic workspace spec), but a read-only Space still refuses it. Every other
+    /// action of a topic's agent is under the Space's policy as before.
+    public var inOwnTopic: Bool
 
-    public init(kind: AgentActionKind, pageOrigin: String? = nil, targetOrigin: String? = nil, isFormSubmission: Bool = false) {
+    public init(kind: AgentActionKind, pageOrigin: String? = nil, targetOrigin: String? = nil, isFormSubmission: Bool = false,
+                inOwnTopic: Bool = false) {
         self.kind = kind
         self.pageOrigin = pageOrigin
         self.targetOrigin = targetOrigin
         self.isFormSubmission = isFormSubmission
+        self.inOwnTopic = inOwnTopic
     }
 }
 
@@ -85,6 +91,9 @@ public enum AgentApprovalRules {
         // Handing local files to a page always asks the owner too (never remembered per site).
         if context.kind == .terminalSend || context.kind == .fileUpload {
             return policy == .readOnly ? .deny(readOnlyReason) : .ask(siteOrigin: nil)
+        }
+        if context.inOwnTopic, context.kind == .open || context.kind == .close {
+            return policy == .readOnly ? .deny(readOnlyReason) : .allow
         }
         switch policy {
         case .allowAll:

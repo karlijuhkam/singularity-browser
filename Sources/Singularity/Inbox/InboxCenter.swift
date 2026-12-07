@@ -288,10 +288,11 @@ final class InboxCenter {
 
     /// The owner switched Space `spaceID` off for plugin `pluginID`: what that plugin's connection
     /// is waiting for there is denied (an outside agent's approvals and the plugin's in other
-    /// Spaces wait on).
+    /// Spaces wait on). Its topics' requests wait on too: that switch doesn't govern them.
     func denyApprovals(ofPlugin pluginID: String, inSpace spaceID: UUID) {
         for (id, waiting) in waitingApprovals
-        where waiting.pending.spaceID == spaceID && waiting.pending.request.pluginID == pluginID {
+        where waiting.pending.spaceID == spaceID && waiting.pending.request.pluginID == pluginID
+            && waiting.pending.request.topicID == nil {
             finishApproval(id, .denied)
         }
     }
@@ -302,7 +303,7 @@ final class InboxCenter {
     func denyTerminalApprovals(ofPlugin pluginID: String, inSpace spaceID: UUID) {
         for (id, waiting) in waitingApprovals
         where waiting.pending.spaceID == spaceID && waiting.pending.request.pluginID == pluginID
-            && waiting.pending.request.isTerminalRequest {
+            && waiting.pending.request.topicID == nil && waiting.pending.request.isTerminalRequest {
             finishApproval(id, .denied)
         }
     }
