@@ -86,6 +86,18 @@ import Testing
         #expect(TopicCards.cleanRows([]) == [])
     }
 
+    @Test func terminalRowsDropHiddenBreaksAndStrings() {
+        let rows = [
+            "a\u{2028}b\u{2029}c",                         // line and paragraph separators
+            "soft\u{00AD}hy\u{061C}phen\u{E0041}tag",      // format characters (Cf)
+            "x\u{1B}Pdevice control\u{1B}\\y",             // DCS … ST
+            "x\u{1B}Xsos\u{1B}\\y\u{1B}^pm\u{1B}\\z\u{1B}_apc\u{1B}\\w",
+            "c1\u{9B}31mred",                               // a C1 CSI and its parameters
+            "\u{1B}[K",                                    // only an erase: a blank row
+        ]
+        #expect(TopicCards.cleanRows(rows) == ["abc", "softhyphentag", "xy", "xyzw", "c1red"])
+    }
+
     @Test func itemsJSONIsCleaned() {
         let term = UUID(), page = UUID()
         let items = [

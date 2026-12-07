@@ -632,7 +632,7 @@ final class PluginManager {
     /// `singularity.topic.onChange`: the topic's strip as `topic.items` would answer it now.
     func sendTopicChange(_ id: String, topic: UUID, items: JSONValue) {
         guard topicsApproved(id), let supervisor = supervisors[id], supervisor.state == .running else { return }
-        supervisor.send(.topicChanged(topic: topic.uuidString, items: items))
+        supervisor.send(.topicChanged(topic: topic.uuidString.lowercased(), items: items))
     }
 
     /// A card given less than a second ago for this plugin and tab (`TopicCards.CardMemo`).

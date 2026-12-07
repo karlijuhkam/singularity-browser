@@ -99,7 +99,7 @@ struct TopicCardTests {
         var work: Space { state.space(workID)! }
     }
 
-    private func makeRig() async throws -> Rig {
+    private func makeRig(policy: AgentPolicy = .ask) async throws -> Rig {
         MainRunLoopGuard.start
         let ws = try TopicCardWorkspace()
         try ws.approve()
@@ -108,7 +108,7 @@ struct TopicCardTests {
         let store = SpaceStore(paths: Paths(root: appRoot))
         var work = Space(name: "Work", slug: "work", colorHex: "#5E81F4", workingDirectory: "~")
         work.topicsEnabled = true
-        work.agentPolicy = .ask
+        work.agentPolicy = policy
         work.topicConnectors = ["https://mcp.linear.app/*"]
         let alphaFolder = Folder(name: "Alpha"), betaFolder = Folder(name: "Beta")
         work.folders = [alphaFolder, betaFolder]
@@ -348,6 +348,10 @@ struct TopicCardTests {
         #expect(rig.state.stageIsOpen(in: nil))
         // The plugin's selection, not the owner's: no keyboard.
         #expect(rig.state.agentSelectedTabID == rig.alphaWeb)
+        // Logged as topic_show is.
+        let entry = try #require(AgentLogStore(file: rig.state.paths.agentLogFile("work")).loadRecent().last)
+        #expect(entry.tool == "topic.stage" && entry.decision == "auto" && entry.ok && entry.tabID == rig.alphaWeb)
+        #expect(entry.client.contains("Topic Cards Fixture"))
         // Only the topic's own tabs.
         for tab in [rig.betaWeb, rig.looseWeb, rig.alphaNote, UUID()] {
             #expect(await ask(rig, ["stage": .array([s(rig.alpha), s(tab)])]) == refusal("That tab is not in this topic."))
@@ -377,6 +381,46 @@ struct TopicCardTests {
         #expect(rig.state.agentSelectedTabID == rig.alphaTerm)
         #expect(rig.state.inbox.waitsOnPermission(tabID: rig.alphaTerm))
         _ = connection
+    }
+
+    @Test(.timeLimit(.minutes(2))) func concurrentCardsShareOneSnapshot() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        enter(rig, rig.alpha)
+        var shots = 0
+        rig.state.topicCards.snapshotOverride = { _ in
+            shots += 1
+            // Slow, so the other asks arrive while this one is out.
+            try? await Task.sleep(for: .milliseconds(200))
+            return Self.picture()
+        }
+        // Five asks at once from the plugin: one snapshot, one answer for all.
+        let answers = await withTaskGroup(of: [String: JSONValue].self) { group in
+            for _ in 0..<5 { group.addTask { await self.ask(rig, ["card": self.s(rig.alphaWeb)]) } }
+            var all: [[String: JSONValue]] = []
+            for await answer in group { all.append(answer) }
+            return all
+        }
+        #expect(shots == 1)
+        #expect(answers.count == 5)
+        #expect(answers.allSatisfy { $0["ok"] == .bool(true) })
+        #expect(answers.allSatisfy { $0 == answers[0] })
+    }
+
+    @Test(.timeLimit(.minutes(2))) func stageRefusedInReadOnlySpace() async throws {
+        let rig = try await makeRig(policy: .readOnly)
+        defer { finish(rig) }
+        enter(rig, rig.alpha)
+        let selected = rig.work.selectedTabID
+        // The same answer as topic_show's.
+        #expect(await ask(rig, ["stage": .array([s(rig.alpha), s(rig.alphaTerm)])])
+                == refusal(AgentApprovalRules.readOnlyReason))
+        #expect(rig.work.selectedTabID == selected)
+        #expect(rig.state.agentSelectedTabID == nil)
+        let log = AgentLogStore(file: rig.state.paths.agentLogFile("work")).loadRecent()
+        let entry = try #require(log.last)
+        #expect(entry.tool == "topic.stage" && entry.decision == "readonly" && !entry.ok)
+        #expect(entry.tabID == rig.alphaTerm)
     }
 
     // MARK: - Context and connectors (R-2)
@@ -466,7 +510,7 @@ struct TopicCardTests {
         rig.state.mutateSpace(rig.workID) { $0.name = "Work" }
         let before = try await waitForChange(rig, "the first event") { !$0.isEmpty }
         #expect(before.count == 1)
-        #expect(topicOf(before[0]) == .string(rig.alpha.uuidString))
+        #expect(topicOf(before[0]) == .string(rig.alpha.uuidString.lowercased()))
         #expect(titles(before[0]) == ["PR 3004 review", "claude"])
 
         // Ten renames within about 100 ms: at most 4 a second, and the newest title comes last.
@@ -502,7 +546,7 @@ struct TopicCardTests {
             if let i = space.tabs.firstIndex(where: { $0.id == rig.betaWeb }) { space.tabs[i].title = "beta renamed" }
         }
         try await Task.sleep(for: .milliseconds(400))
-        #expect(!(await changes(rig)).contains { topicOf($0) == .string(rig.beta.uuidString) })
+        #expect(!(await changes(rig)).contains { topicOf($0) == .string(rig.beta.uuidString.lowercased()) })
     }
 }
 }

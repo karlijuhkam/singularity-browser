@@ -73,13 +73,14 @@ public enum TopicCards {
     // MARK: - Terminal rows
 
     /// The last 12 rows of a terminal's screen (blank rows under the last written one don't
-    /// count), each cleaned: escape sequences, control characters, direction overrides and
-    /// invisible formatting removed, a tab as four spaces, trailing spaces dropped, cut to 200.
-    /// Indents and spacing inside a row stay (a screen is laid out with spaces).
+    /// count, judged after cleaning), each cleaned: escape sequences and strings, control
+    /// characters, format characters (Cf: invisible formatting, direction marks, soft hyphens,
+    /// tags), line and paragraph separators removed, a tab as four spaces, trailing spaces dropped,
+    /// cut to 200. Indents and spacing inside a row stay (a screen is laid out with spaces).
     public static func cleanRows(_ rows: [String]) -> [String] {
-        var kept = rows[...]
-        while let last = kept.last, last.trimmingCharacters(in: .whitespaces).isEmpty { kept = kept.dropLast() }
-        return kept.suffix(terminalRows).map(cleanRow)
+        var kept = rows.map(cleanRow)[...]
+        while let last = kept.last, last.isEmpty { kept = kept.dropLast() }
+        return Array(kept.suffix(terminalRows))
     }
 
     static func cleanRow(_ row: String) -> String {
@@ -88,9 +89,11 @@ public enum TopicCards {
         while let scalar = scalars.next() {
             if scalar == "\u{1B}" {
                 skipEscape(&scalars)
+            } else if scalar == "\u{9B}" {
+                skipCSI(&scalars)           // the one-character (C1) form of Esc [
             } else if scalar == "\t" {
                 out.append(contentsOf: "    ".unicodeScalars)
-            } else if !InboxText.isForbidden(scalar) {
+            } else if !isHidden(scalar) {
                 out.append(scalar)
             }
         }
@@ -100,21 +103,36 @@ public enum TopicCards {
         return String(text.prefix(rowLimit - 1)) + "…"
     }
 
-    /// After an Esc: skips a CSI sequence (`[` … a final byte @ to ~), an OSC string (`]` … BEL or
-    /// Esc \), or the one character of a two-character sequence.
+    /// Never shown in a row: what `InboxText` forbids, any format character (Cf), and line or
+    /// paragraph separators (a hidden line break).
+    private static func isHidden(_ s: Unicode.Scalar) -> Bool {
+        if InboxText.isForbidden(s) { return true }
+        switch s.properties.generalCategory {
+        case .format, .lineSeparator, .paragraphSeparator: return true
+        default: return false
+        }
+    }
+
+    /// After an Esc: skips a CSI sequence (`[` … a final byte @ to ~), a string (OSC `]`, DCS `P`,
+    /// SOS `X`, PM `^`, APC `_`: its whole contents up to ST, Esc \, or BEL), or the one character
+    /// of a two-character sequence.
     private static func skipEscape(_ scalars: inout String.UnicodeScalarView.Iterator) {
         guard let next = scalars.next() else { return }
         switch next {
         case "[":
-            while let s = scalars.next(), !(0x40...0x7E).contains(s.value) {}
-        case "]":
+            skipCSI(&scalars)
+        case "]", "P", "X", "^", "_":
             while let s = scalars.next() {
-                if s == "\u{07}" { return }
+                if s == "\u{07}" || s == "\u{9C}" { return }
                 if s == "\u{1B}" { _ = scalars.next(); return }
             }
         default:
             return
         }
+    }
+
+    private static func skipCSI(_ scalars: inout String.UnicodeScalarView.Iterator) {
+        while let s = scalars.next(), !(0x40...0x7E).contains(s.value) {}
     }
 
     // MARK: - Items

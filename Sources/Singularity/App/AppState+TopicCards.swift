@@ -10,6 +10,8 @@ final class TopicCardMemory {
     var waits: [String: [UUID: Task<Void, Never>]] = [:]
     /// The claude.ai connectors a topic plugin reported for each Space's account (R-2).
     var reportedConnectors: [UUID: [ReportedConnector]] = [:]
+    /// The card being made per plugin and tab: asks meanwhile wait for it (one snapshot).
+    var inFlight: [String: [UUID: Task<JSONValue?, Never>]] = [:]
     /// Tests only: a page's picture without a live web view (never renders a window).
     var snapshotOverride: ((UUID) async -> CGImage?)?
 }
@@ -49,18 +51,57 @@ extension AppState {
             }
             // The gates first, then the last answer: a tab that left the topic gets nothing kept.
             if let recent = plugins.recentTopicCard(pluginID, tab: tab) { return recent }
-            guard let card = await topicCard(tab, topic: topic, pluginID: pluginID) else { return refuse(Self.topicCardNotInTopic) }
-            let answer: JSONValue = .object(["ok": .bool(true), "card": card])
-            plugins.storeTopicCard(pluginID, tab: tab, answer: answer)
-            return answer
+            // One card at a time per plugin and tab: asks that come while it is being made wait
+            // for it (one snapshot), then pass the gates again as things are then.
+            if let running = topicCards.inFlight[pluginID]?[tab] {
+                let answer = await running.value
+                guard shownTopic(of: tab, pluginID: pluginID) != nil, let answer else { return refuse(Self.topicCardNotInTopic) }
+                return answer
+            }
+            let making = Task { @MainActor [weak self] () -> JSONValue? in
+                guard let self, let card = await self.topicCard(tab, topic: topic, pluginID: pluginID) else { return nil }
+                let answer: JSONValue = .object(["ok": .bool(true), "card": card])
+                self.plugins.storeTopicCard(pluginID, tab: tab, answer: answer)
+                return answer
+            }
+            topicCards.inFlight[pluginID, default: [:]][tab] = making
+            let answer = await making.value
+            topicCards.inFlight[pluginID]?[tab] = nil
+            return answer ?? refuse(Self.topicCardNotInTopic)
         case "topic.stage":
             guard let topic = uuid("topicID"), topicProgramContext(topic) != nil else { return refuse(Self.topicCardNotATopic) }
             guard let tab = uuid("tabID"), topicCardItems(topic, pluginID: pluginID)?.contains(where: { $0.tabID == tab }) == true else {
                 return refuse(Self.topicCardNotInTopic)
             }
-            // A click on a card, but the plugin may call this at any time: an agent's selection
-            // (R-24), never the owner's. No keyboard, nothing held handed back.
+            // A click on a card, but the plugin (which runs the topic's agent) may call this at any
+            // time and the two can't be told apart: held to the Space policy and logged as
+            // `topic_show` is (R-26), and an agent's selection (R-24), never the owner's: no
+            // keyboard, nothing held handed back. The owner still has the native strip.
+            guard let space = space(topicProgramContext(topic)?.spaceID ?? UUID()) else { return refuse(Self.topicCardNotATopic) }
+            let started = Date()
+            let client = "plugin " + (plugins.plugin(pluginID)?.validManifest?.name ?? pluginID)
+            var request = AgentApprovals.Request(actor: client, action: "act in its topic", detail: "", url: nil,
+                                                 spaceName: space.name, tabTitle: nil, text: nil)
+            request.pluginID = pluginID
+            request.topicID = topic
+            let outcome = await approvals.check(AgentActionContext(kind: .topicTerminal, inOwnTopic: true),
+                                                space: self.space(space.id) ?? space, request: request)
+            func log(ok: Bool, result: String) {
+                appendAgentLog(AgentLogEntry(client: client, tool: "topic.stage", tabID: tab, args: [:],
+                                             decision: outcome.logValue, ok: ok, result: result,
+                                             milliseconds: Int(Date().timeIntervalSince(started) * 1000)), spaceID: space.id)
+            }
+            if let refusal = outcome.refusal {
+                log(ok: false, result: refusal)
+                return refuse(refusal)
+            }
+            // As it is after the check: still this topic's tab.
+            guard topicCardItems(topic, pluginID: pluginID)?.contains(where: { $0.tabID == tab }) == true else {
+                log(ok: false, result: Self.topicCardNotInTopic)
+                return refuse(Self.topicCardNotInTopic)
+            }
             let shown = showTopicTab(tab, topic: topic) == .shown
+            log(ok: true, result: shown ? "shown" : "remembered")
             return .object(["ok": .bool(true), "shown": .bool(shown)])
         case "topic.context":
             guard let topic = uuid("topicID"), let context = topicProgramContext(topic),
