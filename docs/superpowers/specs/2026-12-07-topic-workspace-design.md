@@ -255,3 +255,34 @@ These settle questions a reviewer raised; each is open to the owner's change.
 - How the agent matches a one-line request to sources; what it does when it finds nothing (it still
   makes the topic, with only the line).
 - Migration: none needed; existing threads and folders keep working, a topic is opt-in per thread.
+
+## As built (plan 1)
+
+Plan 1 built the topic view (no agent). It overrides the design where they differ:
+
+- **Connectors are stored as server URL patterns, not names** (`Space.topicConnectors`, one pattern per
+  line in Edit Space, for example `https://mcp.slack.com/*`). The spike found Claude Code matches
+  claude.ai connectors only by URL.
+- **`TopicPlace` holds only the stage** (`stageTabID`, `stageOpen`). Draft and scroll live in the
+  agent's page (plan 2), so plan 1 does not keep them.
+- **Entering a topic does not stamp `moved`.** Entering is not a move; the sidebar order stays put, so
+  ⌃⌘↑/↓ do not jump. Leave notes are the agent's, in plan 3.
+- **One place per tab.** A topic stage whose tab is live in another window draws a native
+  "Shown in another window" placeholder (with a button to bring it here); a window in topic mode never
+  shows a tab outside its topic on the stage. The snapshot card is plan 2's.
+- **Selecting in a topic-mode window:** a selection in the current topic goes onto the stage; a tab in
+  another topic enters that topic; a tab in no topic (including a ⌘T home) switches the window to
+  classic. One-off pages inside a topic are plan 3.
+- **Sidebar groups** are ordered waiting on you / waiting on others / agent working (only "waiting on
+  you" is open by default; collapsed groups are stored as `AppSettings.collapsedTopicGroups`). The
+  terminal pill is accent while working, orange when it needs you, green when done, grey otherwise.
+- **`ThreadSummary.sources`** is filled from the `## Sources` section, next to "Where I left off".
+- **`createTopic`** returns `.failed` when the threads folder can't be written or the place has no
+  folder (a topic needs a folder); `.nothing` only for an empty line. It never uses the pending folder,
+  and returns the new id so the app can enter the topic once the scan lists it.
+- **Topic mode needs the Space's Topics switch**; with it off the window draws the classic layout.
+  Page commands (Find, Reload, Zoom, Print, Back/Forward) are off while the stage is closed.
+
+**Not tried by hand** (only off-screen tests and snapshots ran): switching speed, the animations, the
+stage with a real terminal, ⌃⌘T and the Go keys, real clicks and hover, and how the sidebar looks (only
+off-screen snapshots).

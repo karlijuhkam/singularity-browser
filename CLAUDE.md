@@ -66,6 +66,8 @@ calendar, per-Space shapes, sync (a folder some other program syncs is that prog
 business), a second machine, a database or index of threads, outside agents reading threads,
 notifications for threads or suggestions.
 
+**Scope change (owner decision, 2026-12-07):** the topic view and the per-Space topic settings are in (plan 1 of the topic workspace; spec `docs/superpowers/specs/2026-12-07-topic-workspace-design.md`, its "As built (plan 1)" section overrides the design). A topic is a thread with `topic: true`; a window can be switched to topic mode (⌃⌘T), per Space on a "Topics" switch (off by default) in Edit Space, which also holds the Space's Claude account folder and its connector URL patterns. It is a per-window mode like the overview, not a tab type. Nothing here starts or runs an agent. The topic agent (plan 2) is being built next and plan 2's last task will replace this sentence; the leave notes, the on-entry refresh and one-off pages (plan 3) are not built.
+
 ## Hard constraints
 - Swift + SwiftUI (AppKit where SwiftUI falls short). No Electron, no web-based app chrome.
 - WKWebView only. macOS 15.4+ (since 2026-11-17, for `WKWebExtension`), Apple Silicon first.
@@ -147,6 +149,10 @@ Sources/
                      a leave), CaptureRules (CapturePlace, the cleaned line, the new file's text, `threads-pending`),
                      LeaveRules (LeaveMachine: dwell and away over events with a clock; LeaveFacts and the note's
                      text; LaunchRule: first launch of the day from 04:00), HotKeyPolicy (may this copy register?)
+    Topics/          TopicRules (what is a topic, the sidebar's three groups in the order waiting on you / waiting on
+                     others / agent working, a topic's strip of tabs in sidebar order, the first stage item),
+                     TopicMemory (per topic: which tab is on the stage and whether the stage is open; each
+                     window's back/forward history, 50 long)
     Plugins/         PluginManifest, SitePattern, CommandPolicy, PluginPackages, PluginApproval (fingerprint, status,
                      development mode), SandboxProfile, PluginProcess (supervised Bun), CommandBroker, FillGuard,
                      PluginScan (scan → status, launch decision, status texts), PluginPage (page-message checks),
@@ -237,6 +243,12 @@ Sources/
                      CaptureWindow: the non-activating panel), OverviewModel (`state.overview`: selection, filter, inline
                      edits, undo, the ⌃⌘⌫ strip, last tab per thread), OverviewView (sections, rows, banners, keys),
                      OverviewDetail (the detail pane), OverviewButton (top of the Space rail, with its count)
+    Topics/          TopicView (the topic view: header, strip, stage, full-width stream slot), TopicSidebar
+                     (groups, the New topic field), TopicStrip (the pills), TopicStreamSlot (a native placeholder
+                     where the agent's page will go in plan 2; "Shown in another window" for a stage live in
+                     another window). `AppState+Topics` (entering, making and closing topics, the stage, a
+                     selection in topic mode, repin after a Space switch), `AppState+TopicCommands` (⌃⌘T,
+                     Previous/Next Topic ⌃⌘[ ⌃⌘], Topic Above/Below ⌃⌘↑↓, palette items, Make Topic, Edit Space save)
     Split/           SplitViews (recursive panes + draggable gaps), PaneContainerView (hosts a tab's view; drop
                      overlay during tab drags; click-to-focus monitor), PaneDragHandle (pane header drag source;
                      its right-click menu), NewInSplitMenu (Split Right / Split Down → New Tab, Terminal, launchers, Note: a
@@ -261,8 +273,8 @@ Apps/template/          a starter app (wrangler.jsonc, worker.ts, migrations, ap
 docs/apps/AUTHORING.md  the guide for agents that write apps; shipped inside the app with the template
 scripts/                build, run, test and release scripts (see Build / run / test); scripts/lib has the shared shell helpers
 LICENSE                 MIT
-Tests/SingularityCoreTests/   Swift Testing (part 3: `PluginTerminalsTests` (the permission, `terminalSpaces`, tool names, the send rule), `TerminalBoardTests`, `TerminalSendRulesTests` (with the screen text and answer rules); threads: `ThreadFileTests`, `ThreadFolderTests`, `ThreadPointerTests`, `ThreadRulesTests`, `CaptureRulesTests`, `LeaveRulesTests` (with the launch rule), `HotKeyPolicyTests`)
-Tests/SingularityAppTests/    real AppKit/WebKit in off-screen windows: browser extensions (`ExtensionTests`: a fixture MV3 extension
+Tests/SingularityCoreTests/   Swift Testing (part 3: `PluginTerminalsTests` (the permission, `terminalSpaces`, tool names, the send rule), `TerminalBoardTests`, `TerminalSendRulesTests` (with the screen text and answer rules); threads: topics: `TopicRulesTests`, `TopicMemoryTests`, `SpaceTopicsTests` (the new Space, window and tab settings); `ThreadFileTests`, `ThreadFolderTests`, `ThreadPointerTests`, `ThreadRulesTests`, `CaptureRulesTests`, `LeaveRulesTests` (with the launch rule), `HotKeyPolicyTests`)
+Tests/SingularityAppTests/    real AppKit/WebKit in off-screen windows: topics (`TopicStateTests`: entering, making and closing, the stage and its rules across windows; `TopicViewTests`: the drawn layout, with an optional snapshot; `TopicCommandsTests`: ⌃⌘T, the topic keys, palette items, Edit Space; `ThreadCenterTests` also covers `createTopic`), browser extensions (`ExtensionTests`: a fixture MV3 extension
                               per Space, switches, paused on change, Install from a zip, options page, the store button;
                               `SG_REAL_STORE=1` opts in to one real Chrome Web Store download), the web tab (error page, login sheet, find, zoom,
                               print), browser approvals as inbox entries (same outcomes and log values as the old sheet),
