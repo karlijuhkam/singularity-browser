@@ -1716,7 +1716,8 @@ final class AppState {
         tab.openedByAgent = fromAgent
         // In a Space with Topics on, an agent's pop-up stays in the folder its page is in: a topic's
         // agent may use only its topic's tabs (`TopicScope`), so one landing among the classic tabs
-        // would be out of its reach. Spaces with Topics off keep classic's place (the Tabs section).
+        // would be out of its reach. This holds for every agent's pop-up there (outside agents and
+        // the Assistant too). Spaces with Topics off keep classic's place (the Tabs section).
         if fromAgent, let space = space(spaceID), space.topicsEnabled, let source = space.tab(sourceTabID) {
             tab.folderID = space.folderShowing(source)
         }

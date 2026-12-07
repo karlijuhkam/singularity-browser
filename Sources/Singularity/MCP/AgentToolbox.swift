@@ -1183,12 +1183,11 @@ final class AgentToolbox {
     }
 
     /// Any caller but a topic's agent: true. A topic's agent: the tab is its topic's now
-    /// (`TopicScope`, against the Space as it is now); no topic folder found = false.
+    /// (`AppState.topicTabIDs`: `TopicScope`, less other topics' folders inside it, against the
+    /// Space as it is now); no topic folder found = false.
     private func topicAllows(_ tabID: UUID, _ space: Space, _ caller: AgentCaller) -> Bool {
         guard let topic = caller.topicID else { return true }
-        let current = state?.space(space.id) ?? space
-        guard let folder = topicFolder(topic, current) else { return false }
-        return TopicScope.allows(tabID: tabID, topicFolder: folder, space: current)
+        return state?.topicTabIDs(topic, spaceID: space.id)?.contains(tabID) ?? false
     }
 
     private func refuseOutsideTopic(_ tabID: UUID, _ space: Space, _ record: CallRecord) throws {

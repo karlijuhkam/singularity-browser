@@ -567,6 +567,8 @@ struct TopicDoorTests {
         let rig = try await makeRig()
         defer { finish(rig) }
         let plugin = TopicDoorWorkspace.id
+        // The fixture stands in for the bundled Assistant here.
+        rig.manager.assistantID = plugin
         func approval() -> PluginApproval? { rig.manager.plugin(plugin)?.approval }
         rig.manager.setEnabled(plugin, space: rig.workID, true)
         #expect(approval()?.enabledSpaces == [rig.workID, rig.otherID])
@@ -604,6 +606,7 @@ struct TopicDoorTests {
 
         let manager = PluginManager(paths: ws.paths, runtime: bunPath, host: hostScript,
                                     programs: .live(environment: [:], loginPath: { "/usr/bin:/bin" }))
+        manager.assistantID = TopicDoorWorkspace.id // the fixture stands in for the bundled Assistant
         let state = TestAppState.make(root: appRoot, plugins: manager)
         defer { TestAppState.shutDown(state) }
         let stored = PluginStateStore(file: ws.paths.pluginStateFile).load()[TopicDoorWorkspace.id]
@@ -632,7 +635,7 @@ struct TopicDoorTests {
         let approved = PluginManager.ConnectionCandidate(id: "topicdoor", title: "Topic Door", program: 600, topicPrograms: [topic: 500])
         let own = PluginManager.ownerOfConnection(pid: 601, candidates: [approved], isDescendant: descends)
         #expect(own?.title == "Topic Door" && own?.topic == nil && own?.program == 600)
-        // And the toolbox gives such a caller nothing: no Space, no tab.
+        // A process descending from no program has no owner (an outside agent).
         #expect(PluginManager.ownerOfConnection(pid: 777, candidates: [approved], isDescendant: descends) == nil)
     }
 
@@ -704,6 +707,85 @@ struct TopicDoorTests {
         let opened = await toolbox.call("work.open", arguments: ["url": "https://example.com/"], client: "x", caller: caller, program: 4242)
         #expect(Self.text(opened) == "Unknown tool work.open. Call list_spaces to see what is available.")
         #expect(state.space(work.id)?.tabs.isEmpty == true)
+    }
+
+    // MARK: - Fix round 1: topics never nest; only the Assistant loses switches
+
+    /// Writes a topic (or a plain thread) file on `folder` of Work, as the owner's phone would.
+    private func writeThread(_ rig: Rig, _ name: String, folder: UUID, topic: Bool) throws -> UUID {
+        let space = try #require(rig.state.space(rig.workID))
+        let folderName = try #require(space.folder(folder)).name
+        let id = UUID()
+        var fields: [ThreadKey: String] = [.id: id.uuidString, .status: "open", .space: space.name,
+                                           .spaceID: space.id.uuidString, .folder: folderName, .folderID: folder.uuidString,
+                                           .moved: OverviewModel.stamp(Self.clock), .created: OverviewModel.stamp(Self.clock)]
+        if topic { fields[.topic] = "true" }
+        let text = try #require(ThreadFile.apply(ThreadPatch(set: fields), to: ""))
+        let threads = rig.appRoot.appending(path: "threads", directoryHint: .isDirectory)
+        try Data((text + "\n# \(name)\n").utf8).write(to: threads.appending(path: "\(name).md"))
+        return id
+    }
+
+    private func innerFolder(_ rig: Rig) throws -> UUID {
+        try #require(rig.state.space(rig.workID)?.tab(rig.innerTab)?.folderID)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func outerTopicCannotReachInnerTopic() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        // A topic on Inner (inside Alpha), written outside the app.
+        _ = try writeThread(rig, "inner", folder: try innerFolder(rig), topic: true)
+        await rig.state.threads.rescan()
+        let alpha = try await alphaCalls(rig)
+        let read = await alpha.call("read_page", ["tab_id": id(rig.innerTab)])
+        #expect(read.isError == true && Self.text(read) == Self.notInTopic, "got \(Self.text(read))")
+        let close = await alpha.call("close", ["tab_id": id(rig.innerTab)])
+        #expect(close.isError == true && Self.text(close) == Self.notInTopic)
+        let tabs = Self.text(await alpha.call("list_tabs"))
+        #expect(tabs.contains(rig.alphaTab.uuidString.lowercased()) && !tabs.contains(rig.innerTab.uuidString.lowercased()), "got \(tabs)")
+        #expect(rig.state.space(rig.workID)?.tab(rig.innerTab) != nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func makingANestedTopicIsRefused() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let inner = try innerFolder(rig)
+        let files = { (try? FileManager.default.contentsOfDirectory(atPath: rig.appRoot.appending(path: "threads").path).count) ?? -1 }
+        let before = files()
+        // From Folder: Inner lies inside Alpha's topic.
+        #expect(rig.state.makeTopic(fromFolder: inner, in: rig.workID) == nil)
+        #expect(files() == before)
+        // From Thread: a plain thread on Inner stays plain.
+        let plain = try writeThread(rig, "plain", folder: inner, topic: false)
+        await rig.state.threads.rescan()
+        #expect(rig.state.makeTopic(fromThread: plain) == nil)
+        await rig.state.threads.rescan()
+        #expect(rig.state.threads.threads.first { $0.id == plain }.map(TopicRules.isTopic) == false)
+        // Containing a topic: a new folder Outer around Beta can't become one.
+        let outer = Folder(name: "Outer")
+        rig.state.mutateSpace(rig.workID) { space in
+            space.folders.append(outer)
+            if let index = space.folders.firstIndex(where: { $0.name == "Beta" }) { space.folders[index].parentID = outer.id }
+        }
+        let count = files()
+        #expect(rig.state.makeTopic(fromFolder: outer.id, in: rig.workID) == nil)
+        #expect(files() == count)
+        // Alpha's own topic: still fine (no nesting with itself).
+        let again = rig.state.makeTopic(fromFolder: rig.alphaFolder, in: rig.workID)
+        #expect(await again?.value == rig.alpha)
+    }
+
+    /// Only the bundled Assistant ("assistant") loses its switches; another plugin with `browser`
+    /// (here the fixture, under its own id) keeps them.
+    @Test(.timeLimit(.minutes(1))) func otherBrowserPluginKeepsSwitches() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        #expect(rig.manager.assistantID == "assistant")
+        rig.manager.setEnabled(TopicDoorWorkspace.id, space: rig.workID, true)
+        rig.state.setTopicSettings(spaceID: rig.workID, enabled: true, claudeFolder: "~/.claude-gwb", connectors: "")
+        let approval = rig.manager.plugin(TopicDoorWorkspace.id)?.approval
+        #expect(approval?.enabledSpaces == [rig.workID, rig.otherID])
+        #expect(approval?.terminalSpaces == [rig.workID, rig.otherID])
     }
 }
 }

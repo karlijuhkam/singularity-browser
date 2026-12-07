@@ -5,14 +5,27 @@ import Foundation
 /// agents run under another Claude account.
 public enum TopicScope {
     /// The topic's tabs: those in its folder or a folder inside it (a split's pane counts as its
-    /// row's folder). The same walk as the overview's (`ThreadRules.tabs(inFolder:of:)`).
-    public static func tabIDs(topicFolder: UUID, space: Space) -> Set<UUID> {
-        Set(ThreadRules.tabs(inFolder: topicFolder, of: space))
+    /// row's folder), the same walk as the overview's (`ThreadRules.tabs(inFolder:of:)`), less the
+    /// tabs of any other topic's folder inside it (`otherTopicFolders`: the Space's open topics'
+    /// folders; the topic's own may be among them). One topic's agent never reaches another's tabs.
+    public static func tabIDs(topicFolder: UUID, space: Space, otherTopicFolders: Set<UUID> = []) -> Set<UUID> {
+        let inner = otherTopicFolders.filter { $0 != topicFolder && space.isFolder($0, inside: topicFolder) }
+        return inner.reduce(Set(ThreadRules.tabs(inFolder: topicFolder, of: space))) {
+            $0.subtracting(ThreadRules.tabs(inFolder: $1, of: space))
+        }
     }
 
     /// A topic's agent may see and use `tabID`: it is one of the topic's tabs now.
-    public static func allows(tabID: UUID, topicFolder: UUID, space: Space) -> Bool {
-        tabIDs(topicFolder: topicFolder, space: space).contains(tabID)
+    public static func allows(tabID: UUID, topicFolder: UUID, space: Space, otherTopicFolders: Set<UUID> = []) -> Bool {
+        tabIDs(topicFolder: topicFolder, space: space, otherTopicFolders: otherTopicFolders).contains(tabID)
+    }
+
+    /// Making `folderID` a topic would nest it with a topic: it lies inside one of `topicFolders`
+    /// or contains one (its own folder doesn't count). Such a topic is refused: topics never nest.
+    public static func nestsWithTopic(folderID: UUID, topicFolders: Set<UUID>, space: Space) -> Bool {
+        topicFolders.contains { other in
+            other != folderID && (space.isFolder(folderID, inside: other) || space.isFolder(other, inside: folderID))
+        }
     }
 
     /// Where a page a topic's agent opens goes: the topic's folder, kept (not pinned).

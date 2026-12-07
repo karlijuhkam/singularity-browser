@@ -275,9 +275,12 @@ extension AppState {
 
     /// Classic's "Make Topic" on a folder: the open thread already on that folder becomes its topic
     /// (`topic: true`), else a new topic file named after the folder. The task gives the topic's id.
+    /// Nil, with nothing written, for a folder inside another topic's folder or containing one:
+    /// topics never nest, or one topic's agent would reach the other's tabs.
     @discardableResult
     func makeTopic(fromFolder folderID: UUID, in spaceID: UUID) -> Task<ThreadSummary.ID?, Never>? {
-        guard let space = space(spaceID), let folder = space.folder(folderID) else { return nil }
+        guard let space = space(spaceID), let folder = space.folder(folderID),
+              !folderNestsWithTopic(folderID, in: space) else { return nil }
         let threads = self.threads
         let here = PointerResult.resolved(spaceID: spaceID, folderID: folderID)
         if let existing = threads.threads.first(where: { $0.pointer == here && !Self.isClosed($0) }) {
@@ -297,7 +300,8 @@ extension AppState {
     }
 
     /// Classic's "Make Topic" on a thread: `topic: true`; a thread without a folder gets one named
-    /// after its title (in its Space, else the front window's).
+    /// after its title (in its Space, else the front window's). Nil, with nothing written, for a
+    /// thread whose folder nests with a topic (`folderNestsWithTopic`).
     @discardableResult
     func makeTopic(fromThread id: ThreadSummary.ID) -> Task<Void, Never>? {
         guard let thread = threads.threads.first(where: { $0.id == id }), !Self.isClosed(thread) else { return nil }
@@ -305,7 +309,8 @@ extension AppState {
         var patch = ThreadPatch(set: [.topic: "true"])
         let spaceID: UUID?
         switch thread.pointer {
-        case .resolved:
+        case .resolved(let spaceID, let folderID):
+            if let space = space(spaceID), folderNestsWithTopic(folderID, in: space) { return nil }
             return Task { await threads.apply(patch, to: id) }
         case .spaceOnly(let known, _):
             spaceID = known
@@ -401,6 +406,26 @@ extension AppState {
               let thread = threads.threads.first(where: { $0.id == topicID }),
               case .resolved(let resolvedSpace, let folderID) = thread.pointer, resolvedSpace == spaceID else { return nil }
         return folderID
+    }
+
+    /// The folders of the open topics of `space` (`TopicRules.topics`).
+    func topicFolderIDs(in space: Space) -> Set<UUID> {
+        Set(TopicRules.topics(in: space, threads: threads.threads).compactMap { topic -> UUID? in
+            guard case .resolved(_, let folderID) = topic.pointer else { return nil }
+            return folderID
+        })
+    }
+
+    /// The tabs a topic's agent may reach in `spaceID` (`TopicScope.tabIDs`, less any other topic's
+    /// folder inside it); nil when `topicScopeFolder` finds no folder (it then reaches none).
+    func topicTabIDs(_ topicID: UUID, spaceID: UUID) -> Set<UUID>? {
+        guard let folder = topicScopeFolder(topicID, spaceID: spaceID), let space = space(spaceID) else { return nil }
+        return TopicScope.tabIDs(topicFolder: folder, space: space, otherTopicFolders: topicFolderIDs(in: space))
+    }
+
+    /// Topics never nest: `folderID` lies inside an open topic's folder or contains one.
+    func folderNestsWithTopic(_ folderID: UUID, in space: Space) -> Bool {
+        TopicScope.nestsWithTopic(folderID: folderID, topicFolders: topicFolderIDs(in: space), space: space)
     }
 
     /// A Space with Topics on under another Claude account than the Assistant's is switched off for

@@ -726,6 +726,9 @@ final class PluginManager {
     /// Tests only (nil otherwise): plugin id → topic → its program's pid, standing in for
     /// `programPID(of:topic:)` with a topic and for `topicPrograms(of:)`.
     @ObservationIgnored var topicProgramPIDOverride: [String: [UUID: pid_t]]?
+    /// The bundled Assistant's id (`Plugins/assistant/plugin.json`): the one plugin whose Space
+    /// switches `switchOffSpaces` takes away. A variable only so a test's fixture can stand in.
+    @ObservationIgnored var assistantID = "assistant"
 
     /// The plugin whose own connection this is: `pid` (the agent socket's peer) is the running
     /// program of an approved plugin with the `browser` permission, or descends from it. Nil for
@@ -1078,15 +1081,13 @@ final class PluginManager {
     }
 
     /// Topics on in Spaces under another Claude account (`TopicScope.assistantSpacesToSwitchOff`):
-    /// every plugin that can carry a Space's content to its own program (approved with `browser` or
-    /// `frontTab`: the Assistant) loses those Spaces' switches, Space and Terminals, exactly as if
-    /// the owner had switched them off (its waiting approvals there are denied, its connection is
-    /// told). A topic's own connection doesn't use these switches. Writes nothing when nothing
-    /// changes. Not a lock: the owner may switch a Space on again by hand.
+    /// the bundled Assistant (`assistantID`) loses those Spaces' switches, Space and Terminals,
+    /// exactly as if the owner had switched them off (its waiting approvals there are denied, its
+    /// connection is told). Other plugins keep theirs (the spec names the Assistant only). Writes
+    /// nothing when nothing changes. Not a lock: the owner may switch a Space on again by hand.
     func switchOffSpaces(_ spaces: Set<UUID>) {
         guard !spaces.isEmpty else { return }
-        for (id, var approval) in approvals.sorted(by: { $0.key < $1.key })
-        where approval.permissions.browser || approval.permissions.frontTab {
+        for (id, var approval) in approvals.sorted(by: { $0.key < $1.key }) where id == assistantID {
             let spacesOff = approval.enabledSpaces.intersection(spaces)
             let terminalsOff = approval.terminalSpaces.intersection(spaces)
             guard !spacesOff.isEmpty || !terminalsOff.isEmpty else { continue }

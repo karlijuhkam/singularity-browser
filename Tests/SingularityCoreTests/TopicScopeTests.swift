@@ -85,4 +85,27 @@ import Testing
         upload.inOwnTopic = true
         #expect(AgentApprovalRules.decide(upload, policy: .allowAll, allowedOrigins: []) == .ask(siteOrigin: nil))
     }
+
+    /// A topic inside another topic's folder (made outside the app, or a folder moved in): the
+    /// outer topic's agent doesn't reach the inner topic's tabs, nor its subfolders'.
+    @Test func innerTopicIsLeftOut() {
+        let w = world()
+        // Inner (inside Alpha) is a topic of its own.
+        #expect(TopicScope.tabIDs(topicFolder: w.alpha.id, space: w.space, otherTopicFolders: [w.inner.id, w.beta.id]) == [w.inAlpha])
+        #expect(!TopicScope.allows(tabID: w.inInner, topicFolder: w.alpha.id, space: w.space, otherTopicFolders: [w.inner.id]))
+        #expect(TopicScope.allows(tabID: w.inAlpha, topicFolder: w.alpha.id, space: w.space, otherTopicFolders: [w.inner.id]))
+        // The inner topic itself keeps its tabs; its own folder in the list changes nothing.
+        #expect(TopicScope.tabIDs(topicFolder: w.inner.id, space: w.space, otherTopicFolders: [w.inner.id, w.alpha.id]) == [w.inInner])
+    }
+
+    @Test func nestingWithATopicIsRefused() {
+        let w = world()
+        // Alpha is a topic: Inner (inside it) can't become one.
+        #expect(TopicScope.nestsWithTopic(folderID: w.inner.id, topicFolders: [w.alpha.id], space: w.space))
+        // Inner is a topic: Alpha (containing it) can't become one.
+        #expect(TopicScope.nestsWithTopic(folderID: w.alpha.id, topicFolders: [w.inner.id], space: w.space))
+        // Beta sits apart; a folder that is already the topic's own is no nesting.
+        #expect(!TopicScope.nestsWithTopic(folderID: w.beta.id, topicFolders: [w.alpha.id, w.inner.id], space: w.space))
+        #expect(!TopicScope.nestsWithTopic(folderID: w.alpha.id, topicFolders: [w.alpha.id], space: w.space))
+    }
 }
