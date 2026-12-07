@@ -204,10 +204,14 @@ struct NewTopicField: View {
     @Environment(AppState.self) private var state
     @Environment(\.browserWindowID) private var windowID
     @State private var line = ""
+    @FocusState private var focused: Bool
 
     var body: some View {
         TextField("New topic", text: $line)
             .textFieldStyle(.roundedBorder)
+            .focused($focused)
+            // The palette's "New Topic…".
+            .onChange(of: state.newTopicFocusRequests) { focused = true }
             .onSubmit {
                 if state.makeTopic(line: line, in: windowID) != nil { line = "" }
             }

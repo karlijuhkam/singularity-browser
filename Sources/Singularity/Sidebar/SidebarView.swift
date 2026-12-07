@@ -495,6 +495,9 @@ private struct FolderGroup: View {
                 }
                 .contextMenu {
                     Button("New Terminal") { state.openTerminal(inFolder: folder.id) }
+                    if space.topicsEnabled {
+                        Button("Make Topic") { state.makeTopic(fromFolder: folder.id, in: space.id) }
+                    }
                     if !space.projects.isEmpty {
                         Menu("Project") {
                             // A Toggle in a menu is drawn as an item with a checkmark.

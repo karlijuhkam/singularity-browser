@@ -156,6 +156,21 @@ struct SingularityCommands: Commands {
                 }
             }
             Divider()
+            // Topic mode: back and forward through the topics visited, and up and down the sidebar.
+            // (⌘[ and ⌘] stay the page's Back and Forward.)
+            Button("Previous Topic") { state.topicBack(in: nil) }
+                .keyboardShortcut("[", modifiers: [.control, .command])
+                .disabled(topicOff || !state.canTopicBack(in: nil))
+            Button("Next Topic") { state.topicForward(in: nil) }
+                .keyboardShortcut("]", modifiers: [.control, .command])
+                .disabled(topicOff || !state.canTopicForward(in: nil))
+            Button("Topic Above") { state.selectAdjacentTopic(-1, in: nil) }
+                .keyboardShortcut(.upArrow, modifiers: [.control, .command])
+                .disabled(topicOff || !state.canSelectAdjacentTopic(-1, in: nil))
+            Button("Topic Below") { state.selectAdjacentTopic(1, in: nil) }
+                .keyboardShortcut(.downArrow, modifiers: [.control, .command])
+                .disabled(topicOff || !state.canSelectAdjacentTopic(1, in: nil))
+            Divider()
             Button("Next Tab") { state.selectAdjacentTab(1) }
                 .keyboardShortcut(.tab, modifiers: [.control])
                 .disabled(covered || littleInFront)
@@ -182,6 +197,10 @@ struct SingularityCommands: Commands {
             Button(state.pluginPanelCommandTitle) { inMainWindow { state.togglePluginPanel() } }
                 .keyboardShortcut("j", modifiers: [.control, .command])
                 .disabled(!state.pluginPanelCommandEnabled)
+            // Topics (needs the Space's Topics switch) or back to the classic sidebar and page.
+            Button(state.windowModeToggleTitle(in: nil)) { inMainWindow { state.closeWelcome(); state.toggleWindowMode(in: nil) } }
+                .keyboardShortcut("t", modifiers: [.control, .command])
+                .disabled(covered || littleInFront || !state.topicsAvailable(in: nil))
             Divider()
             Button("Split with Previous Tab") { state.splitWithPrevious() }
                 .keyboardShortcut("\\")
@@ -258,5 +277,11 @@ struct SingularityCommands: Commands {
     /// The page in front: a little window's when one has the keyboard, else the selected tab's
     /// (nil while the welcome flow hides it). Every page command (Find, Print, Reload, Back,
     /// Forward, Zoom) goes through this.
-    private var selectedController: WebTabController? { state.frontController }
+    /// In topic mode with the stage closed no page is in front, though the stage tab is still selected.
+    private var selectedController: WebTabController? {
+        littleInFront || state.pageCommandsAvailable(in: nil) ? state.frontController : nil
+    }
+
+    /// The topic commands are off outside topic mode, under the welcome flow and in little or private windows.
+    private var topicOff: Bool { covered || littleInFront || !state.topicCommandsAvailable(in: nil) }
 }

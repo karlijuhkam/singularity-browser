@@ -219,6 +219,8 @@ final class AppState {
     /// other palette. Set by `showPalette(_:intoFolder:)`, taken once by `PaletteItem.perform`
     /// (`takePaletteTargetFolder`), cleared by any other `showPalette` and by `closePalette`.
     @ObservationIgnored var paletteTargetFolder: UUID?
+    /// Counts the palette's "New Topic…": the "New topic" line watches it and takes the keyboard.
+    var newTopicFocusRequests = 0
     /// Moves on whenever a Space's notes or artifact files may have changed, so a shown home reads
     /// its Recent list again. In memory only.
     private(set) var homeFilesRevision = 0

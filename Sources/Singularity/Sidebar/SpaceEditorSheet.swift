@@ -16,6 +16,9 @@ struct SpaceEditorSheet: View {
     @State private var agentPolicy: AgentPolicy = .ask
     @State private var agentInspection = false
     @State private var projects: [Project] = []
+    @State private var topicsEnabled = false
+    @State private var claudeFolder = ""
+    @State private var connectors = ""
 
     private var existing: Space? { request.spaceID.flatMap { state.space($0) } }
 
@@ -29,6 +32,28 @@ struct SpaceEditorSheet: View {
 
                 LabeledContent("Projects") {
                     ProjectsEditor(projects: $projects)
+                }
+
+                Toggle(isOn: $topicsEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Topics")
+                        Text("Lets a window show this Space as topics (⌃⌘T), one per folder.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if topicsEnabled {
+                    TextField("Claude account folder", text: $claudeFolder, prompt: Text("Default (~/.claude)"))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Connectors for topics")
+                        TextEditor(text: $connectors)
+                            .font(.system(.body, design: .monospaced))
+                            .frame(height: 64)
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(.quaternary))
+                        Text("One connector server URL pattern per line, for example https://mcp.slack.com/*")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 Toggle(isOn: $agentsEnabled) {
@@ -95,6 +120,9 @@ struct SpaceEditorSheet: View {
                 agentPolicy = existing.agentPolicy
                 agentInspection = existing.agentInspection
                 projects = existing.projects
+                topicsEnabled = existing.topicsEnabled
+                claudeFolder = existing.claudeConfigFolder ?? ""
+                connectors = existing.topicConnectors.joined(separator: "\n")
             } else {
                 // Pick the first colour no other Space uses yet.
                 let used = Set(state.spaces.map(\.colorHex))
@@ -113,12 +141,14 @@ struct SpaceEditorSheet: View {
             state.setSpaceIcon(icon, spaceID: existing.id)
             state.setAgentInspection(agentInspection, spaceID: existing.id)
             state.setProjects(projects, spaceID: existing.id)
+            state.setTopicSettings(spaceID: existing.id, enabled: topicsEnabled, claudeFolder: claudeFolder, connectors: connectors)
         } else {
             let space = state.createSpace(name: trimmed, colorHex: colorHex, workingDirectory: workingDirectory,
                                           agentsEnabled: agentsEnabled, agentPolicy: agentPolicy)
             state.setSpaceIcon(icon, spaceID: space.id)
             state.setAgentInspection(agentInspection, spaceID: space.id)
             state.setProjects(projects, spaceID: space.id)
+            state.setTopicSettings(spaceID: space.id, enabled: topicsEnabled, claudeFolder: claudeFolder, connectors: connectors)
         }
         dismiss()
     }

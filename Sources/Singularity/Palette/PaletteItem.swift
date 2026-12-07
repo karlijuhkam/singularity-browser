@@ -292,6 +292,31 @@ enum PaletteResults {
         return items
     }
 
+    /// Topic commands: only in a Space with Topics on. The topics themselves are listed only in
+    /// topic mode (in classic mode they would be a second, hidden way around the tab list).
+    private static func topicItems(state: AppState, space: Space,
+                                   command: (String, String, String, @escaping @MainActor () -> Void) -> PaletteItem) -> [PaletteItem] {
+        guard space.topicsEnabled else { return [] }
+        var items = [command("new-topic", "New Topic…", "plus.bubble") { state.startNewTopic(in: nil) }]
+        for topic in state.paletteTopics(in: nil) {
+            let title = OverviewModel.clean(topic.title, limit: 80)
+            items.append(command("go-topic-\(topic.id)", "Go to Topic: \(title)", "bubble.left") {
+                state.enterTopic(topic.id, in: nil)
+            })
+        }
+        if let folderID = state.makeTopicFolderID(in: space.id) {
+            items.append(command("make-topic-folder", "Make Topic from Folder", "folder.badge.plus") {
+                state.makeTopic(fromFolder: folderID, in: space.id)
+            })
+        }
+        // ⌘⇧W is Close Window: closing a topic is a palette command and the topic header's menu.
+        if state.topicCommandsAvailable(in: nil), let topic = state.selectedTopic(in: nil) {
+            let title = OverviewModel.clean(topic.title, limit: 80)
+            items.append(command("close-topic", "Close Topic: \(title)", "xmark.circle") { state.closeTopic(topic.id) })
+        }
+        return items
+    }
+
     private static func commandItems(state: AppState, space: Space) -> [PaletteItem] {
         func command(_ id: String, _ title: String, _ symbol: String, _ run: @escaping @MainActor () -> Void) -> PaletteItem {
             PaletteItem(id: "cmd-\(id)", title: title, subtitle: "", hint: "Command", icon: .symbol(symbol), action: .run(run))
@@ -335,6 +360,7 @@ enum PaletteResults {
                                  "checkmark.circle") { state.closeThreadInFront() })
         }
         items += pluginPageItems(state: state, command: command)
+        items += topicItems(state: state, space: space, command: command)
         if !space.projects.isEmpty {
             items.append(command("new-terminal-in", "New Terminal in…", "terminal") { state.openTerminalChoosingProject() })
         }

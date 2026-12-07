@@ -70,8 +70,20 @@ struct OverviewDetail: View {
             detailButton("Not now", "S") { model.press(.snooze) }
                 .disabled(tooLarge)
             detailButton("Open as Note", "E") { model.press(.openNote) }
+            // A thread that has a Space and is not a topic yet (the folder is made if it has none).
+            if hasSpace, thread.fields[.topic] != "true" {
+                detailButton("Make Topic", "") { state.makeTopic(fromThread: thread.id) }
+                    .disabled(tooLarge)
+            }
         }
         .disabled(editing)
+    }
+
+    private var hasSpace: Bool {
+        switch thread.pointer {
+        case .resolved, .spaceOnly: true
+        case .noPlace: false
+        }
     }
 
     private func detailButton(_ title: String, _ key: String, action: @escaping () -> Void) -> some View {
