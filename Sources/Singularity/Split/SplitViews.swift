@@ -10,6 +10,10 @@ struct TabContentView: View {
     /// In a split, only the focused pane's terminal grabs keyboard focus.
     var isFocused = true
 
+    /// Focused, and not put there by an agent's call (`AppState.selectTabForAgent`): an agent
+    /// never takes the owner's keyboard.
+    private var takesKeyboard: Bool { isFocused && state.agentSelectedTabID != tab.id }
+
     var body: some View {
         let onDrop: (UUID, PaneDropZone) -> Void = { [state, tabID = tab.id] dropped, zone in
             state.handleTabDrop(dropped, onto: tabID, zone: zone)
@@ -21,7 +25,7 @@ struct TabContentView: View {
         } else if tab.isNote {
             if let host = state.notes.existingHost(tab.id) {
                 // The editor takes the keyboard when its tab is shown, like a terminal.
-                HostedView(view: host.webView, tabID: tab.id, focusOnShow: isFocused, onDrop: onDrop)
+                HostedView(view: host.webView, tabID: tab.id, focusOnShow: takesKeyboard, onDrop: onDrop)
                     // A tab that is closed and opened again gets a new editor; `.id` rebuilds the host view.
                     .id(ObjectIdentifier(host))
             } else if !state.notes.editorIsAvailable {
@@ -42,7 +46,7 @@ struct TabContentView: View {
             // The pane shows one of the tab's child terminals (a Bot's worker) instead of the
             // tab's own, which keeps running behind it.
             VStack(spacing: 0) {
-                HostedView(view: child.view, tabID: tab.id, focusOnShow: isFocused, onDrop: onDrop)
+                HostedView(view: child.view, tabID: tab.id, focusOnShow: takesKeyboard, onDrop: onDrop)
                     .padding(8)
                     .background(Color(nsColor: .textBackgroundColor))
                     .id(ObjectIdentifier(child))
@@ -52,7 +56,7 @@ struct TabContentView: View {
             // The child that was shown here has ended. The owner goes back (the button, ⌘W).
             HerdrChildEnded(tab: tab)
         } else if let session = state.terminals.existingSession(tab.id) {
-            HostedView(view: session.view, tabID: tab.id, focusOnShow: isFocused, onDrop: onDrop)
+            HostedView(view: session.view, tabID: tab.id, focusOnShow: takesKeyboard, onDrop: onDrop)
                 .padding(8)
                 .background(Color(nsColor: .textBackgroundColor))
                 // A new session (after a restart) gets a new view; `.id` makes SwiftUI rebuild the host.

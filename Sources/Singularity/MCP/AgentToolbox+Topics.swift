@@ -26,8 +26,6 @@ extension AgentToolbox {
     static let accountUnusable = "The Space's Claude account folder can't be used, so no terminal was started."
     static let stageShown = "On the stage of the window that shows this topic."
     static let stageRemembered = "No window shows this topic now; it will be on the stage when the topic is opened."
-    static let stageOwnerLooking = "Not shown: the owner has this topic in the window in front, and showing it there would "
-        + "take the owner's keyboard. Tell the owner instead."
     static let updateMerged = "Saved: it is written together with your next changes within 10 seconds."
 
     // MARK: - Who gets them
@@ -146,7 +144,6 @@ extension AgentToolbox {
             try await authorizeTopicAction(space, record)
             switch state?.showTopicTab(tabID, topic: topic) {
             case .shown: return Self.stageShown
-            case .ownerIsLooking: return Self.stageOwnerLooking
             case .remembered, nil: return Self.stageRemembered
             }
         case "topic_update":

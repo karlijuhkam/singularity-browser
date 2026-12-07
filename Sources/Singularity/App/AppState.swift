@@ -196,6 +196,9 @@ final class AppState {
     /// Environment changes for a terminal tab's shell, set by `openTopicTerminal` (the Space's
     /// `CLAUDE_CONFIG_DIR`; nil = removed). Kept while the tab is open, so a restarted shell gets
     /// them too; in memory only (after a relaunch the tab's new shell has none).
+    /// The front window's selected tab when an agent's call put it there (`selectTabForAgent`):
+    /// its view takes no keyboard. Cleared by the owner's `selectTab` and `selectSpace`.
+    var agentSelectedTabID: UUID?
     @ObservationIgnored private(set) var terminalEnvironments: [UUID: [String: String?]] = [:]
     /// What a topic's agent's tools remember per topic: the start limit and `topic_update`'s merge.
     @ObservationIgnored let topicTools = TopicToolMemory()
@@ -816,6 +819,7 @@ final class AppState {
     func selectSpace(_ id: UUID) {
         guard spaces.contains(where: { $0.id == id }) else { return }
         selectedSpaceID = id
+        agentSelectedTabID = nil
         // Switching Space never takes a tab away from another window: if the Space's last tab is
         // on screen there, this window shows a free one (or the Space's home).
         keepFrontOffOtherWindows()
@@ -903,14 +907,33 @@ final class AppState {
 
     // MARK: - Tabs
 
+    /// The owner's selection: the tab is shown, takes the keyboard, and counts as the owner going
+    /// to each tab now on screen (`inboxNoteVisibleTabs`: held questions and permissions go back
+    /// to their terminals). An agent's call uses `selectTabForAgent` instead.
     func selectTab(_ tabID: UUID) {
         guard let spaceID = selectedSpaceID else { return }
         if let current = space(spaceID)?.selectedTabID, current != tabID {
             previousTabBySpace[spaceID] = current
         }
+        agentSelectedTabID = nil
         mutateSpace(spaceID) { $0.selectedTabID = tabID }
         loadSelectedTab()
         inboxNoteVisibleTabs()
+        plugins.frontDidChange()
+    }
+
+    /// A selection an agent's call caused in the front window (`topic_show`, the neighbour after
+    /// an agent's `close`): the tab is shown, but it doesn't take the keyboard (`TabContentView`
+    /// reads `agentSelectedTabID`) and the owner hasn't gone there, so nothing held is handed
+    /// back to a terminal. Only the owner's own selection does that (R-24).
+    func selectTabForAgent(_ tabID: UUID) {
+        guard let spaceID = selectedSpaceID else { return }
+        if let current = space(spaceID)?.selectedTabID, current != tabID {
+            previousTabBySpace[spaceID] = current
+        }
+        agentSelectedTabID = tabID
+        mutateSpace(spaceID) { $0.selectedTabID = tabID }
+        loadSelectedTab()
         plugins.frontDidChange()
     }
 
@@ -1354,7 +1377,9 @@ final class AppState {
 
     /// Closes a tab. When a terminal is running a program (an agent, an editor, a server),
     /// asks first, so Cmd+W can't kill it by accident.
-    func closeTab(_ tabID: UUID, in spaceID: UUID? = nil, confirmIfBusy: Bool = true) {
+    /// `byAgent`: an agent's call closes it (`work.close`); the neighbour that takes its place in
+    /// the front window is then the agent's selection (`selectTabForAgent`), not the owner's.
+    func closeTab(_ tabID: UUID, in spaceID: UUID? = nil, confirmIfBusy: Bool = true, byAgent: Bool = false) {
         guard let spaceID = spaceID ?? selectedSpaceID else { return }
         terminalLog.notice("closeTab \(tabID, privacy: .public): confirmIfBusy=\(confirmIfBusy) program=\(self.terminals.existingSession(tabID)?.foregroundProgram ?? "<none>", privacy: .public)")
         // Also with the shell at its prompt when herdr terminals hang under the tab (a dev server
@@ -1370,11 +1395,15 @@ final class AppState {
         notes.removeHosts(for: [tabID])
         inbox.tabClosed(tabID)
         // The neighbour picked for the front window must not be a tab another window shows.
+        let selectedBefore = space(spaceID)?.selectedTabID
         withoutTakingTabs { mutateSpace(spaceID) { $0.closeTab(tabID) } }
+        if byAgent, spaceID == selectedSpaceID, let now = space(spaceID)?.selectedTabID, now != selectedBefore {
+            agentSelectedTabID = now
+        }
         missingArtifactTabs.remove(tabID)
         herdr.updateRunning() // the last terminal tab may be gone: nothing left to listen for
         // In topic mode the neighbour picked above may be outside the topic: back to its stage.
-        if spaceID == selectedSpaceID { repinFrontStage() }
+        if spaceID == selectedSpaceID { repinFrontStage(byAgent: byAgent) }
         if spaceID == selectedSpaceID { loadSelectedTab() }
     }
 

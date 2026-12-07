@@ -230,14 +230,17 @@ extension AppState {
     /// a tab closed and its neighbour was picked, after a Space switch, and when topic mode or a
     /// Space's Topics switch came on. Like a Space switch, it never takes a tab from another window:
     /// only entering a topic, `putOnStage` and `bringStageHere` do.
-    func repinFrontStage() {
+    /// `byAgent`: after an agent's close, the stage comes back as the agent's selection.
+    func repinFrontStage(byAgent: Bool = false) {
         guard windowMode(in: frontWindowID) == .topics, let topic = selectedTopic(in: frontWindowID),
               let spaceID = selectedSpaceID else { return }
         let stage = stage(of: topic)
         topicMemory.places[topic.id, default: TopicPlace()].stageTabID = stage
         let pinned = freeFrontStage()
         guard space(spaceID)?.selectedTabID != pinned else { return }
-        if let pinned { selectTab(pinned) } else { mutateSpace(spaceID) { $0.selectedTabID = nil } }
+        if let pinned {
+            if byAgent { selectTabForAgent(pinned) } else { selectTab(pinned) }
+        } else { mutateSpace(spaceID) { $0.selectedTabID = nil } }
     }
 
     /// The front window's stage tab when no other window shows it (nor a tab of its split); nil
@@ -578,12 +581,10 @@ extension AppState {
 
 /// What `showTopicTab` did.
 enum TopicShowResult: Equatable {
-    /// Live on the stage of a window that shows the topic and isn't in front.
+    /// Live on the stage of the window that shows the topic (the front one first).
     case shown
     /// No window shows the topic: it is the topic's stage when the topic is next entered.
     case remembered
-    /// The window in front shows the topic: nothing changed (see `showTopicTab`).
-    case ownerIsLooking
 }
 
 /// What `offerTopicUpdate` did.
@@ -613,20 +614,21 @@ final class TopicToolMemory {
 
 extension AppState {
     /// `topic_show`: the topic's stage becomes `tabID` (a tab of the topic, checked by the
-    /// caller). Live only in a window that shows the topic and is **not** in front (the plan 1
-    /// rule picks the front window first, then the most recently front one; here the front one
-    /// is left alone): selecting a tab in the front window would take the owner's keyboard and
-    /// count as the owner going to that terminal, which hands its held question or permission
-    /// back to the terminal. No window shows the topic: remembered for the next time it is entered.
+    /// caller), live in the window `putOnStage` would pick (R-8: the front window when it shows the
+    /// topic, else the most recently front one that does). In the front window through
+    /// `selectTabForAgent`: no keyboard, and nothing held is handed back to a terminal (R-24).
+    /// No window shows the topic: remembered for the next time it is entered.
     func showTopicTab(_ tabID: UUID, topic topicID: UUID) -> TopicShowResult {
         guard let thread = threads.threads.first(where: { $0.id == topicID }),
               case .resolved(let spaceID, _) = thread.pointer else { return .remembered }
-        let target = windowShowingTopic(topicID)
-        if let target, isFront(target) { return .ownerIsLooking }
         topicMemory.places[topicID, default: TopicPlace()].stageTabID = tabID
         topicMemory.places[topicID]?.stageOpen = true
-        guard let target else { return .remembered }
-        selectInBackground(tabID, spaceID: spaceID, windowID: target)
+        guard let target = windowShowingTopic(topicID) else { return .remembered }
+        if isFront(target) {
+            selectTabForAgent(tabID)
+        } else {
+            selectInBackground(tabID, spaceID: spaceID, windowID: target)
+        }
         return .shown
     }
 

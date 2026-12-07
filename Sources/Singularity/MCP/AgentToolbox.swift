@@ -444,7 +444,7 @@ final class AgentToolbox {
         // Where the tab is after the owner was asked (`authorize` only re-checks tabs it marked).
         if let now = state.space(space.id)?.tab(tabID) { try refuseOffSite(now, space, record) }
         try refuseOutsideTopic(tabID, space, record)
-        state.closeTab(tabID, in: space.id, confirmIfBusy: false)
+        state.closeTab(tabID, in: space.id, confirmIfBusy: false, byAgent: true)
         return "Closed tab_id \(tabID.uuidString.lowercased())."
     }
 

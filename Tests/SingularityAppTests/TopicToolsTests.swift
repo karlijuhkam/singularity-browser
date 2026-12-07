@@ -435,21 +435,68 @@ extension AppTests {
         #expect(state.shownTabIDs(in: second) == [rig.classicWeb])
         #expect(state.frontWindowID == second)
 
-        // The window in front shows the topic: not put there (it would take the owner's keyboard
-        // and hand a held request back to its terminal).
+        // The window in front shows the topic (R-8): live there too, through the agent's select.
         state.activateWindow(first)
-        let held = rig.hold(HeldRequestTests.permissionJSON(), tab: rig.alphaTerm)
-        _ = held
+        #expect(state.agentSelectedTabID == nil)
         let front = await rig.call("topic_show", ["tab_id": id(rig.alphaWeb)])
-        #expect(text(front) == AgentToolbox.stageOwnerLooking)
-        #expect(state.shownTabIDs(in: first) == [rig.alphaTerm])
-        #expect(rig.state.inbox.waitsOnPermission(tabID: rig.alphaTerm))
+        #expect(text(front) == AgentToolbox.stageShown, "got \(text(front))")
+        #expect(state.shownTabIDs(in: first) == [rig.alphaWeb])
         #expect(rig.approvals.isEmpty)
     }
 
-    /// Advisor check 1: the agent's own `close` of the stage tab in the front window must not hand
-    /// a held permission back (the stage then moves to the terminal), and `topic_update {stage}`
-    /// leaves the front window alone.
+    /// R-24: `topic_show` in the front window puts a terminal on the stage without the owner
+    /// going there: its held permission stays held, it doesn't take the keyboard, and a send is
+    /// still refused.
+    @Test func showInFrontWindowKeepsHeldPermission() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let state = rig.state
+        state.setWindowMode(.topics, in: nil)
+        #expect(state.enterTopic(rig.alpha, in: nil) == .entered)
+        state.putOnStage(rig.alphaWeb, in: nil)
+        rig.hold(HeldRequestTests.permissionJSON(), tab: rig.alphaTerm)
+        #expect(state.inbox.waitsOnPermission(tabID: rig.alphaTerm))
+        let shown = await rig.call("topic_show", ["tab_id": id(rig.alphaTerm)])
+        #expect(text(shown) == AgentToolbox.stageShown, "got \(text(shown))")
+        #expect(rig.work.selectedTabID == rig.alphaTerm)
+        #expect(state.topicMemory.places[rig.alpha]?.stageTabID == rig.alphaTerm)
+        #expect(state.agentSelectedTabID == rig.alphaTerm) // so its view takes no keyboard
+        #expect(state.inbox.waitsOnPermission(tabID: rig.alphaTerm))
+        let send = await rig.call("topic_send", ["tab_id": id(rig.alphaTerm), "text": "1"])
+        #expect(text(send) == waitsOnPermission)
+        let key = await rig.call("topic_key", ["tab_id": id(rig.alphaTerm), "key": "escape"])
+        #expect(text(key) == waitsOnPermission)
+        #expect(rig.fakes[rig.alphaTerm]?.pasted.isEmpty == true)
+        #expect(rig.fakes[rig.alphaTerm]?.keys.isEmpty == true)
+    }
+
+    /// R-24: the owner's own selection of the terminal still counts as going there and hands
+    /// the held permission back, as before (also after an agent put it on the stage).
+    @Test func ownerSelectionStillHandsBack() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let state = rig.state
+        state.setWindowMode(.topics, in: nil)
+        #expect(state.enterTopic(rig.alpha, in: nil) == .entered)
+        state.putOnStage(rig.alphaWeb, in: nil)
+        rig.hold(HeldRequestTests.permissionJSON(), tab: rig.alphaTerm)
+        _ = await rig.call("topic_show", ["tab_id": id(rig.alphaTerm)])
+        #expect(state.inbox.waitsOnPermission(tabID: rig.alphaTerm))
+        state.selectTab(rig.alphaTerm)
+        #expect(state.agentSelectedTabID == nil)
+        #expect(!state.inbox.waitsOnPermission(tabID: rig.alphaTerm))
+
+        // Classic mode, a fresh hold: the owner's selectTab hands it back the same way.
+        rig.hold(HeldRequestTests.permissionJSON(), tab: rig.classicTerm)
+        #expect(state.inbox.waitsOnPermission(tabID: rig.classicTerm))
+        state.setWindowMode(.classic, in: nil)
+        state.selectTab(rig.classicTerm)
+        #expect(!state.inbox.waitsOnPermission(tabID: rig.classicTerm))
+    }
+
+    /// R-24: the agent's own `close` of the stage tab in the front window must not hand a held
+    /// permission back (the stage then moves to the terminal), and `topic_update {stage}` leaves
+    /// the front window alone.
     @Test func agentActionsInFrontWindowKeepHeldPermission() async throws {
         let rig = try await Rig()
         defer { rig.tearDown() }
@@ -466,18 +513,14 @@ extension AppTests {
         #expect(state.inbox.waitsOnPermission(tabID: rig.alphaTerm))
         let closed = await rig.call("work.close", ["tab_id": id(rig.alphaWeb)])
         #expect(closed.isError != true, "got \(text(closed))")
-        // KNOWN HOLE (needs a ruling, see task-5-report Concerns 1): the agent's own close (no
-        // card in its topic) moves the front window's stage to the terminal through `selectTab`,
-        // which counts as the owner going there and hands the held permission back; with no
-        // status record from the program, `waitsOnPermission` is then false and a send passes.
-        withKnownIssue("an agent's close hands a held permission back to the terminal") {
-            #expect(state.inbox.waitsOnPermission(tabID: rig.alphaTerm), "selected now: \(String(describing: rig.work.selectedTabID))")
-        }
+        // R-24: the close's new selection (the terminal, back on the stage) is the agent's, not
+        // the owner's: nothing is handed back, no keyboard, a send is still refused.
+        #expect(rig.work.selectedTabID == rig.alphaTerm)
+        #expect(state.agentSelectedTabID == rig.alphaTerm)
+        #expect(state.inbox.waitsOnPermission(tabID: rig.alphaTerm), "selected now: \(String(describing: rig.work.selectedTabID))")
         let send = await rig.call("topic_send", ["tab_id": id(rig.alphaTerm), "text": "1"])
-        withKnownIssue("so a send then reaches the program's permission prompt") {
-            #expect(text(send) == waitsOnPermission)
-            #expect(rig.fakes[rig.alphaTerm]?.pasted.isEmpty == true)
-        }
+        #expect(text(send) == waitsOnPermission)
+        #expect(rig.fakes[rig.alphaTerm]?.pasted.isEmpty == true)
     }
 
     /// One predicate with `list_tabs`: a page of the topic on a site the plugin is switched off
