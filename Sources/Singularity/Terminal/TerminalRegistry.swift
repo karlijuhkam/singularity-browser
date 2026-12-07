@@ -31,7 +31,9 @@ final class TerminalRegistry {
             herdr: state?.settings.terminalUsesHerdrCore == true ? HerdrCore.locate() : nil,
             // A launcher's command, for the tab's first shell only: taking it forgets it, so a
             // restarted shell (`restart`) gets nothing typed.
-            initialCommand: state?.takePendingCommand(tab.id)
+            initialCommand: state?.takePendingCommand(tab.id),
+            // A topic's terminal: its Space's Claude account (`openTopicTerminal`); kept, not taken.
+            extraEnvironment: state?.terminalEnvironments[tab.id] ?? [:]
         )
         sessions[tab.id] = session
         // The first terminal tab of this run: the sidebar may now have rows to listen for.

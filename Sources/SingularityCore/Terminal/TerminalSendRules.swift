@@ -76,6 +76,21 @@ public enum TerminalSendRules {
     }
 }
 
+/// The two keys a topic's agent may press in its topic's terminals (topic workspace spec): Esc
+/// and Ctrl-C, each written as one byte. No other key exists for any agent.
+public enum TerminalKey: String, Sendable, CaseIterable {
+    case escape
+    case ctrlC
+
+    /// What the terminal is sent: ESC (0x1B) or ETX (0x03, what Ctrl-C types).
+    public var byte: UInt8 {
+        switch self {
+        case .escape: 0x1B
+        case .ctrlC: 0x03
+        }
+    }
+}
+
 /// The part of a terminal's screen an agent may read.
 public enum TerminalScreenText {
     public static let defaultLines = 100, maxLines = 500, maxCharacters = 32_000

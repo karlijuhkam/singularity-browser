@@ -56,12 +56,19 @@ final class TerminalSession {
 
     /// A launcher's command, typed into the shell once it is ready, then forgotten (nil).
     @ObservationIgnored private var initialCommand: String?
+    /// Variables a topic's terminal sets (a String) or removes (nil) in its shell's environment:
+    /// `CLAUDE_CONFIG_DIR`, the Space's Claude account. Kept for restarts of the shell.
+    @ObservationIgnored private let extraEnvironment: [String: String?]
+
+    /// For `sendKey` (TerminalHandle.swift): true once the tab is closing.
+    var isClosingForInput: Bool { isClosing }
 
     /// - Parameter herdr: the installed `hc` to run the shell through, or nil for the built-in terminal.
     /// - Parameter initialCommand: a launcher's command (Settings → Terminal → Launchers).
     init(tabID: UUID, spaceID: UUID, spaceSlug: String, workingDirectory: String, font: NSFont, state: AppState?,
-         herdr: String? = nil, initialCommand: String? = nil) {
+         herdr: String? = nil, initialCommand: String? = nil, extraEnvironment: [String: String?] = [:]) {
         self.initialCommand = initialCommand
+        self.extraEnvironment = extraEnvironment
         self.tabID = tabID
         self.spaceID = spaceID
         self.spaceSlug = spaceSlug
@@ -237,7 +244,7 @@ final class TerminalSession {
     private func startThroughHerdr(hc: String, shell: String, directory: String) {
         let name = HerdrCore.terminalName(tabID: tabID)
         let run = HerdrCore.runArguments(name: name, directory: directory, spaceSlug: spaceSlug, tabID: tabID,
-                                         hookSocket: hookSocketPath, shell: shell)
+                                         hookSocket: hookSocketPath, shell: shell, extraEnvironment: extraEnvironment)
         isRunning = true // "starting": the tab isn't offered a new shell meanwhile
         Task { [weak self] in
             let outcome = await Self.prepareHerdrTerminal(hc: hc, name: name, runArguments: run)
@@ -366,6 +373,8 @@ final class TerminalSession {
         environment["SINGULARITY_TAB"] = tabID.uuidString
         environment["SINGULARITY_HOOK_SOCKET"] = hookSocketPath
         if environment["LANG"] == nil { environment["LANG"] = "en_US.UTF-8" }
+        // A topic's terminal: its Space's Claude account (or none, for the default account).
+        for (key, value) in extraEnvironment { environment[key] = value }
         return environment.map { "\($0.key)=\($0.value)" }
     }
 

@@ -45,6 +45,8 @@ final class AgentToolbox {
         // A plugin with `terminals`: the overview, and the per-Space terminal tools of each Space
         // whose Terminals switch counts. Outside agents never get these.
         if terminalsPermitted(caller, program: program) { tools.append(terminalsTool()) }
+        // A topic's agent: its own tools, while its topic is open (`topicSpace`).
+        if topicSpace(caller, program: program) != nil { tools += topicTools() }
         for space in spaces(for: caller, program: program) {
             tools += spaceTools(space)
             if terminalsOpen(space, for: caller, program: program) { tools += terminalTools(space) }
@@ -245,6 +247,9 @@ final class AgentToolbox {
         if name == AgentToolName.terminals {
             return .init(content: [.plain(try listTerminals(record))])
         }
+        if AgentToolName.topicTools.contains(name) {
+            return .init(content: [.plain(try await performTopicTool(name, arguments: arguments, record: record))])
+        }
         guard let state, let (slug, tool) = AgentToolName.parse(name),
               let space = state.spaces.first(where: { $0.slug == slug }) else {
             throw Self.unknownTool(name)
@@ -338,10 +343,15 @@ final class AgentToolbox {
             return entry
         }
         if spaces.isEmpty {
+            if caller.topicID != nil { return AgentCaller.noTopicSpace }
             if case .plugin(_, let title, _) = caller { return AgentCaller.noSpaces(title: title) }
             return "No Spaces are open to agents. The user can allow agents per Space in the Space's settings (right-click the Space → Edit Space…)."
         }
         var note = "policy: readOnly = you may only look; ask = the user confirms each action (open, navigate, close, click, type, press_key, handle_dialog, drag) in a dialog; allowAll = no confirmation. file_upload always asks."
+        if caller.topicID != nil {
+            // A topic's agent: open and close in its topic don't ask, nor do its topic_* tools.
+            note = "policy: readOnly = you may only look; ask = the user confirms each action (navigate, click, type, press_key, handle_dialog, drag) in a dialog, but open and close in this topic don't ask; allowAll = no confirmation. file_upload always asks. Your topic_* tools never ask, except that a readOnly Space refuses them."
+        }
         // Where an agent learns to build an app (an artifact with a Worker and a database).
         if caller == .outside, let guide = ArtifactApps.guideFile(resources: Self.appGuideResources) {
             note += "\napp_guide: \(guide.path) (read it before building an app; a starter is in the template folder next to it)"

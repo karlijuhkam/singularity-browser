@@ -140,7 +140,8 @@ extension AgentToolbox {
         return UntrustedContent.wrap(try Self.json(list), source: "terminals")
     }
 
-    private func terminalEntry(_ tab: BrowserTab, in space: Space, now: Date) -> [String: Any] {
+    /// One terminal in the overview (also `topic_terminals`).
+    func terminalEntry(_ tab: BrowserTab, in space: Space, now: Date) -> [String: Any] {
         let cut = { (text: String) in InboxText.clean(text, limit: Self.terminalListLimit) }
         var entry: [String: Any] = [
             "space": ["slug": space.slug, "name": space.name],

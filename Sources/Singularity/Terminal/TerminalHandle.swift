@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SingularityCore
 import SwiftTerm
 
 /// What the Assistant's terminal tools need from a terminal tab: is it running, what is in front,
@@ -23,6 +24,12 @@ protocol TerminalHandle: AnyObject {
     /// before Return: false before the paste pastes nothing, false before Return leaves the text
     /// pasted but presses no Return. Returns whether Return was pressed.
     func paste(_ text: String, onlyIf stillSame: (@MainActor () -> Bool)?) async -> Bool
+    /// Writes one key (Esc or Ctrl-C, `TerminalKey`) to the program in front, as typing it would.
+    /// The caller checks first, without waiting in between, that this is still the same session,
+    /// running, with the same foreground group; the session checks again that it runs. Returns
+    /// whether the key was written. Nothing waits here (no shell start-up): a key is written now
+    /// or not at all.
+    func sendKey(_ key: TerminalKey) async -> Bool
 }
 
 extension TerminalSession: TerminalHandle {
@@ -41,6 +48,13 @@ extension TerminalSession: TerminalHandle {
             // The short pause lets the program finish handling the paste before Return.
             pause: { try? await Task.sleep(for: .milliseconds(150)) },
             pressReturn: { self.view.send(txt: "\r") })
+    }
+
+    func sendKey(_ key: TerminalKey) async -> Bool {
+        // Only a running shell's view (or `hc attach`'s) takes input; never while the tab closes.
+        guard isRunning, !isClosingForInput else { return false }
+        view.send([key.byte])
+        return true
     }
 }
 

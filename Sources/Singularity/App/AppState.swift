@@ -193,6 +193,12 @@ final class AppState {
     private(set) var agentLogs: [UUID: [AgentLogEntry]] = [:]
     /// Launcher commands waiting for their tab's first shell (see `takePendingCommand`).
     @ObservationIgnored private(set) var pendingCommands: [UUID: String] = [:]
+    /// Environment changes for a terminal tab's shell, set by `openTopicTerminal` (the Space's
+    /// `CLAUDE_CONFIG_DIR`; nil = removed). Kept while the tab is open, so a restarted shell gets
+    /// them too; in memory only (after a relaunch the tab's new shell has none).
+    @ObservationIgnored private(set) var terminalEnvironments: [UUID: [String: String?]] = [:]
+    /// What a topic's agent's tools remember per topic: the start limit and `topic_update`'s merge.
+    @ObservationIgnored let topicTools = TopicToolMemory()
     /// The MCP server agents connect to (set at the end of init, since it needs `self`).
     @ObservationIgnored private(set) var mcp: MCPHub?
     /// The socket Claude Code's hook (`singularity-hook`) talks to: questions and permission
@@ -843,6 +849,7 @@ final class AppState {
         for tab in space.tabs { shownChild[tab.id] = nil }
         web.removeControllers(for: space.tabs.map(\.id))
         terminals.removeSessions(for: space.tabs.map(\.id))
+        for tab in space.tabs { terminalEnvironments[tab.id] = nil }
         notes.removeHosts(for: space.tabs.map(\.id))
         for tab in space.tabs { inbox.tabClosed(tab.id) }
         inbox.spaceDeleted(id) // approvals without a tab (artifact prompts) are denied too
@@ -1220,6 +1227,42 @@ final class AppState {
         return tabID
     }
 
+    /// `topic_start_terminal`: a terminal tab in the topic's folder `folderID` of `spaceID`, in
+    /// `projectID`'s folder (nil: the Space's own), **not selected** (as `openTerminal(typing:)`:
+    /// the agent picks the moment, and a tab that took the page and the keyboard would take what
+    /// the owner was typing), with `command` typed once into its first shell (`pendingCommands`)
+    /// and the Space's Claude account in its environment (`environment`, from
+    /// `topicTerminalEnvironment`). Returns the tab's id; nil when the Space or folder is gone.
+    func openTopicTerminal(spaceID: UUID, folderID: UUID, projectID: UUID?, command: String,
+                           environment: [String: String?]) -> UUID? {
+        guard let space = space(spaceID), space.folder(folderID) != nil, !command.isEmpty else { return nil }
+        let directory = space.project(projectID)?.path ?? space.workingDirectory
+        var tabID: UUID?
+        mutateSpace(spaceID) {
+            tabID = $0.addTerminal(directory: directory, projectID: projectID, inFolder: folderID, select: false)
+        }
+        guard let tabID, let tab = self.space(spaceID)?.tab(tabID) else { return nil }
+        // Both before the session is made: it takes them when it starts its shell.
+        pendingCommands[tabID] = command
+        terminalEnvironments[tabID] = environment
+        // Not on screen, so nothing would start its shell: start it now. (Tests hand in fake
+        // terminals and must never start a shell: see `loadTab`.)
+        if terminalHandleOverride == nil, let current = self.space(spaceID) {
+            _ = terminals.session(for: tab, in: current)
+        }
+        return tabID
+    }
+
+    /// The environment of a topic's terminal in `space`: `CLAUDE_CONFIG_DIR` set to the Space's
+    /// Claude account folder (`~` expanded), or removed for the default account. Nil when the
+    /// folder can't be used (not absolute after expanding): then no terminal is started rather
+    /// than one on the default account (`ProgramTopicContext.configDirectory`, as for the agent).
+    func topicTerminalEnvironment(_ space: Space) -> [String: String?]? {
+        let context = ProgramTopicContext(spaceID: space.id, configFolder: space.claudeConfigFolder, workingDirectory: nil)
+        guard let directory = context.configDirectory(home: NSHomeDirectory()) else { return nil }
+        return ["CLAUDE_CONFIG_DIR": directory]
+    }
+
     /// The launchers as they are used (Settings holds them as typed: `Launcher.clean`).
     var launchers: [Launcher] { Launcher.clean(settings.launchers) }
 
@@ -1323,6 +1366,7 @@ final class AppState {
         shownChild[tabID] = nil
         web.removeControllers(for: [tabID])
         terminals.removeSessions(for: [tabID])
+        terminalEnvironments[tabID] = nil
         notes.removeHosts(for: [tabID])
         inbox.tabClosed(tabID)
         // The neighbour picked for the front window must not be a tab another window shows.

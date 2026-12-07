@@ -17,6 +17,11 @@ public enum AgentToolName {
     /// Per-Space terminal tools, only on a plugin connection whose plugin has `terminals`.
     public static let terminalTools = ["read_terminal", "send_to_terminal", "answer_question"]
 
+    /// A topic's agent's own tools (plan 2), on a topic's connection only. No Space prefix: a
+    /// topic's connection has exactly one Space.
+    public static let topicTools = ["topic_info", "topic_terminals", "topic_read_terminal", "topic_send", "topic_key",
+                                    "topic_start_terminal", "topic_show", "topic_update"]
+
     public static func make(slug: String, tool: String) -> String {
         slug + separator + tool
     }

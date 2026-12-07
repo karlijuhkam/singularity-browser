@@ -1,0 +1,172 @@
+import Foundation
+
+/// The rules of a topic's agent's own tools (topic workspace spec, plan 2 Task 5): which keys it
+/// may press, what command line it may start a terminal with, how its writes to its topic's file
+/// are cleaned, merged and limited. Pure: the app applies them (`AgentToolbox+Topics`).
+public enum TopicToolRules {
+    /// `topic_start_terminal`'s command: one line, at most this many Unicode scalars.
+    public static let commandLimit = 2000
+    /// `next` and `waiting_on`, and each `sources` line.
+    public static let textLimit = 1000
+    public static let leftOffLimit = 4000
+    public static let maxSources = 50
+    /// At most this many `topic_start_terminal`s a minute per topic.
+    public static let startsPerMinute = 5
+    /// `topic_update`: at most one write in this many seconds per topic; later ones are merged.
+    public static let updateWindow: TimeInterval = 10
+
+    public static let holders = ["me", "agent", "other"]
+
+    /// A refusal's text, for the agent.
+    public struct Refusal: Error, Equatable, Sendable, ExpressibleByStringLiteral {
+        public let message: String
+        public init(_ message: String) { self.message = message }
+        public init(stringLiteral value: String) { message = value }
+    }
+
+    // MARK: - Keys
+
+    /// `topic_key`'s `key`: "escape" or "ctrl-c", exactly. Nothing else is a key.
+    public static func key(_ name: String) -> TerminalKey? {
+        switch name {
+        case "escape": .escape
+        case "ctrl-c": .ctrlC
+        default: nil
+        }
+    }
+
+    // MARK: - The start command
+
+    /// The command a new terminal's shell gets typed (followed by Return): `TerminalSendRules`'
+    /// text rules for a terminal without bracketed paste (so one line, no tab, no control or
+    /// invisible character: no Esc, no way to type a second command after a hidden Return), at
+    /// most 2000 scalars. Returns the trimmed command or the refusal's text.
+    public static func checkCommand(_ text: String) -> Result<String, Refusal> {
+        switch TerminalSendRules.check(text, bracketedPaste: false) {
+        case .success(let trimmed):
+            if trimmed.unicodeScalars.count > commandLimit { return .failure(Refusal("The command is longer than \(commandLimit) characters.")) }
+            return .success(trimmed)
+        case .failure(.needsOneLine): return .failure("The command must be one line.")
+        case .failure(.empty): return .failure("There is no command.")
+        case .failure(.tooLong): return .failure(Refusal("The command is longer than \(commandLimit) characters."))
+        case .failure(let refusal): return .failure(Refusal(TerminalSendRules.message(refusal)))
+        }
+    }
+
+    // MARK: - The topic's file
+
+    /// Each source cleaned to one line (`InboxText.clean`: a newline could otherwise start a
+    /// heading of its own in the file), at most 1000 characters; empty ones dropped; the first 50 kept.
+    public static func cleanSources(_ items: [String]) -> [String] {
+        Array(items.map { InboxText.clean($0, limit: textLimit) }.filter { !$0.isEmpty }.prefix(maxSources))
+    }
+
+    /// What one `topic_update` writes. nil = left as it is. An empty `next` or `waitingOn` removes
+    /// the key; an empty `leftOff` empties the section.
+    public struct Update: Equatable, Sendable {
+        public var next: String?
+        public var holder: String?
+        public var waitingOn: String?
+        public var leftOff: String?
+        public var stage: UUID?
+        public var sources: [String]?
+
+        /// `later`'s values over this one's.
+        public func merging(_ later: Update) -> Update {
+            Update(next: later.next ?? next, holder: later.holder ?? holder, waitingOn: later.waitingOn ?? waitingOn,
+                   leftOff: later.leftOff ?? leftOff, stage: later.stage ?? stage, sources: later.sources ?? sources)
+        }
+
+        /// Only these keys and sections: never the title, status, topic, pointer or any other line.
+        public var patch: ThreadPatch {
+            var patch = ThreadPatch()
+            func put(_ key: ThreadKey, _ value: String?) {
+                guard let value else { return }
+                if value.isEmpty { patch.remove.insert(key) } else { patch.set[key] = value }
+            }
+            put(.next, next)
+            put(.holder, holder)
+            put(.waitingOn, waitingOn)
+            if let stage { patch.set[.stage] = stage.uuidString }
+            patch.leftOff = leftOff
+            patch.sources = sources
+            return patch
+        }
+    }
+
+    /// The arguments of `topic_update`, cleaned: texts to one line (`InboxText.clean`; 1000
+    /// characters, `left_off` 4000), `holder` one of me / agent / other (any case), sources as
+    /// `cleanSources`. `stage` is checked by the app (a tab of the topic). Fails with the text
+    /// for the agent.
+    public static func update(next: String?, holder: String?, waitingOn: String?, leftOff: String?, stage: UUID?,
+                              sources: [String]?) -> Result<Update, Refusal> {
+        var update = Update()
+        update.next = next.map { InboxText.clean($0, limit: textLimit) }
+        update.waitingOn = waitingOn.map { InboxText.clean($0, limit: textLimit) }
+        update.leftOff = leftOff.map { InboxText.clean($0, limit: leftOffLimit) }
+        if let holder {
+            let value = holder.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard holders.contains(value) else { return .failure("holder must be me, agent or other.") }
+            update.holder = value
+        }
+        update.stage = stage
+        update.sources = sources.map(cleanSources)
+        guard update != Update() else { return .failure("Nothing to update.") }
+        return .success(update)
+    }
+
+    /// At most one write per `window` seconds for one topic. A write that comes sooner is merged
+    /// into one pending write, due when the window since the last write ends; that write then
+    /// counts as the last one.
+    public struct UpdateGate: Sendable {
+        public enum Offer: Equatable, Sendable {
+            case writeNow(Update)
+            case merged(due: Date)
+        }
+
+        public let window: TimeInterval
+        public private(set) var lastWrite: Date?
+        public private(set) var pending: Update?
+
+        public init(window: TimeInterval = TopicToolRules.updateWindow) {
+            self.window = window
+        }
+
+        public var due: Date? { pending == nil ? nil : lastWrite.map { $0.addingTimeInterval(window) } }
+
+        public mutating func offer(_ update: Update, now: Date) -> Offer {
+            if let lastWrite, now.timeIntervalSince(lastWrite) < window {
+                pending = pending.map { $0.merging(update) } ?? update
+                return .merged(due: lastWrite.addingTimeInterval(window))
+            }
+            if let earlier = pending {
+                // A pending write whose time has passed and wasn't taken: this one goes with it.
+                pending = nil
+                lastWrite = now
+                return .writeNow(earlier.merging(update))
+            }
+            lastWrite = now
+            return .writeNow(update)
+        }
+
+        /// The merged write, once due (it then counts as the last write).
+        public mutating func takeDue(now: Date) -> Update? {
+            guard let pending, let due, now >= due else { return nil }
+            self.pending = nil
+            lastWrite = now
+            return pending
+        }
+
+        /// The topic closed (or the write can't happen): the merged write is dropped.
+        public mutating func dropPending() {
+            pending = nil
+        }
+    }
+
+    // MARK: - Starting terminals
+
+    /// 5 a minute per topic, no minimum gap.
+    public static func startLimit() -> PluginRateLimit {
+        PluginRateLimit(limit: startsPerMinute, window: 60, minimumGap: 0)
+    }
+}

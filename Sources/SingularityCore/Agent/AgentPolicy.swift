@@ -31,6 +31,10 @@ public enum AgentActionKind: String, Sendable {
     /// page, like a click); choosing files for a page's file chooser (always asks); pointing at an
     /// element and waiting for text (reads: they change nothing the owner keeps).
     case pressKey, dialog, drag, fileUpload, hover, waitFor
+    /// A topic's agent acting in its own topic with its `topic_*` tools (send, key, start a
+    /// terminal, show, update its file): no card, but a read-only Space refuses. Only together
+    /// with `inOwnTopic`; without it, it asks like any other action (fail closed).
+    case topicTerminal
 
     public var isRead: Bool {
         switch self {
@@ -90,6 +94,12 @@ public enum AgentApprovalRules {
         // Typing into a terminal always asks the owner (never remembered per site), unless read-only.
         // Handing local files to a page always asks the owner too (never remembered per site).
         if context.kind == .terminalSend || context.kind == .fileUpload {
+            return policy == .readOnly ? .deny(readOnlyReason) : .ask(siteOrigin: nil)
+        }
+        if context.inOwnTopic, context.kind == .topicTerminal {
+            return policy == .readOnly ? .deny(readOnlyReason) : .allow
+        }
+        if context.kind == .topicTerminal {
             return policy == .readOnly ? .deny(readOnlyReason) : .ask(siteOrigin: nil)
         }
         if context.inOwnTopic, context.kind == .open || context.kind == .close {

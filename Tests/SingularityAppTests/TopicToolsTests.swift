@@ -1,0 +1,549 @@
+import Darwin
+import Foundation
+import MCP
+import Testing
+@testable import Singularity
+import SingularityCore
+
+/// A data folder with one plugin, "topictools" (panel title "Topic Tools"), approved with
+/// `browser`, `topics` and `programs: ["prog"]`. Nothing runs: no Bun, `prog` pinned at a path
+/// that doesn't exist; the tests stand in for the topics' program pids
+/// (`PluginManager.topicProgramPIDOverride`).
+fileprivate struct TopicToolsWorkspace {
+    static let id = "topictools"
+    static let title = "Topic Tools"
+    let root: URL
+    var paths: Paths { Paths(root: root) }
+    var plugin: URL { paths.pluginsDirectory.appending(path: Self.id, directoryHint: .isDirectory) }
+
+    init() throws {
+        root = URL(filePath: "/private/tmp/sg-tw-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: plugin, withIntermediateDirectories: true)
+        func write(_ path: String, _ text: String) throws { try Data(text.utf8).write(to: plugin.appending(path: path)) }
+        try write("plugin.json", """
+            {"id": "\(Self.id)", "name": "Topic Tools Fixture", "version": "1.0.0", "description": "A test plugin.",
+             "author": "Tests", "background": "background.ts", "panel": {"page": "panel.html", "title": "\(Self.title)"},
+             "permissions": {"browser": true, "topics": true, "programs": ["prog"]}}
+            """)
+        try write("background.ts", "export {};\n")
+        try write("panel.html", "<!doctype html><html><head><title>x</title></head><body></body></html>")
+    }
+
+    private struct NotReady: Error, CustomStringConvertible { let description: String }
+
+    func approve() throws {
+        let scan = PluginScan.scan(folder: plugin)
+        guard let manifest = scan.validManifest, let snapshot = scan.snapshot else {
+            throw NotReady(description: "the fixture plugin doesn't scan: \(scan.manifest)")
+        }
+        let approval = PluginApproval(fingerprint: snapshot.fingerprint, permissions: manifest.permissions,
+                                      commandPaths: ["prog": root.appending(path: "no-such-prog").path],
+                                      enabledSpaces: [], terminalSpaces: [],
+                                      developmentMode: false, approvedAt: Date(), fileHashes: snapshot.fileHashes)
+        try PluginStateStore(file: paths.pluginStateFile).save([Self.id: approval])
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: root) }
+}
+
+extension AppTests {
+/// The topic agent's own tools (`AgentToolbox+Topics`), called on the toolbox as a topic's
+/// connection would. Terminals are `FakeTerminal`s handed in through `terminalHandleOverride`, so
+/// no shell ever starts; the threads folder is under the test's root.
+@MainActor
+@Suite(.serialized) struct TopicToolsTests {
+    static let alphaProgram: pid_t = 4242
+    static let betaProgram: pid_t = 4343
+    static let clock = Date(timeIntervalSince1970: 1_800_000_000)
+
+    /// Work (Topics on, account "~/.claude-gwb", projects checkout and docs): topic Alpha on
+    /// folder Alpha (project checkout) with a terminal and a page, topic Beta on folder Beta with a
+    /// terminal, and outside every topic a page (selected) and a terminal.
+    @MainActor fileprivate final class Rig {
+        let ws: TopicToolsWorkspace
+        let root: URL
+        let manager: PluginManager
+        let state: AppState
+        let toolbox: AgentToolbox
+        let workID: UUID
+        let alpha: UUID, beta: UUID
+        let alphaFolder: UUID, betaFolder: UUID
+        let checkout: Project, docs: Project
+        let alphaTerm: UUID, alphaWeb: UUID, betaTerm: UUID, classicTerm: UUID, classicWeb: UUID
+        var fakes: [UUID: FakeTerminal] = [:]
+
+        init(policy: AgentPolicy = .ask) async throws {
+            MainRunLoopGuard.start
+            ws = try TopicToolsWorkspace()
+            root = TestAppState.makeRoot()
+            checkout = Project(name: "checkout", path: "~/Developer/checkout")
+            docs = Project(name: "docs", path: "~/Developer/docs")
+            let alphaF = Folder(name: "Alpha", projectID: checkout.id)
+            let betaF = Folder(name: "Beta")
+            let blank = URL(string: "about:blank")!
+            var aTerm = BrowserTab.terminal(workingDirectory: "~/Developer/checkout")
+            aTerm.title = "alpha-term"
+            aTerm.folderID = alphaF.id
+            var aWeb = BrowserTab.web(blank, title: "PR 12")
+            aWeb.folderID = alphaF.id
+            var bTerm = BrowserTab.terminal(workingDirectory: "~")
+            bTerm.title = "beta-term"
+            bTerm.folderID = betaF.id
+            var cTerm = BrowserTab.terminal(workingDirectory: "~")
+            cTerm.title = "classic-term"
+            let cWeb = BrowserTab.web(blank, title: "page")
+            var work = Space(name: "Work", slug: "work", colorHex: "#5E81F4", folders: [alphaF, betaF],
+                             tabs: [cWeb, aTerm, aWeb, bTerm, cTerm], selectedTabID: cWeb.id, agentPolicy: policy,
+                             projects: [checkout, docs])
+            work.topicsEnabled = true
+            work.claudeConfigFolder = "~/.claude-gwb"
+            let store = SpaceStore(paths: Paths(root: root))
+            try store.save(work)
+            try store.save(AppStateFile(spaceOrder: [work.id], selectedSpaceID: work.id))
+            try ws.approve()
+
+            let threads = root.appending(path: "threads", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: threads, withIntermediateDirectories: true)
+            func topic(_ name: String, folder: Folder) throws -> UUID {
+                let id = UUID()
+                let fields: [ThreadKey: String] = [.id: id.uuidString, .status: "open", .topic: "true", .space: work.name,
+                                                   .spaceID: work.id.uuidString, .folder: folder.name,
+                                                   .folderID: folder.id.uuidString, .next: "Start",
+                                                   .moved: OverviewModel.stamp(Rig.clock), .created: OverviewModel.stamp(Rig.clock)]
+                let text = try #require(ThreadFile.apply(ThreadPatch(set: fields), to: ""))
+                try Data((text + "\n# \(name) topic\n\nThe owner's own line.\n").utf8).write(to: threads.appending(path: "\(name).md"))
+                return id
+            }
+            alpha = try topic("alpha", folder: alphaF)
+            beta = try topic("beta", folder: betaF)
+
+            manager = PluginManager(paths: ws.paths, runtime: ws.root.appending(path: "no-bun"),
+                                    host: ws.root.appending(path: "no-host.ts"),
+                                    programs: .live(environment: ["SINGULARITY_HOME": ws.root.path],
+                                                    loginPath: { "/usr/bin:/bin" }))
+            manager.topicProgramPIDOverride = [TopicToolsWorkspace.id: [alpha: TopicToolsTests.alphaProgram,
+                                                                       beta: TopicToolsTests.betaProgram]]
+            state = TestAppState.make(root: root, plugins: manager)
+            state.closeWelcome()
+            toolbox = AgentToolbox(state: state)
+            workID = work.id
+            alphaFolder = alphaF.id; betaFolder = betaF.id
+            alphaTerm = aTerm.id; alphaWeb = aWeb.id; betaTerm = bTerm.id; classicTerm = cTerm.id; classicWeb = cWeb.id
+
+            state.inbox.appIsActive = { false }
+            state.inbox.windowIsKey = { false }
+            state.inbox.pluginPageOnScreen = { _ in false }
+            state.inbox.onArrival = { _ in }
+            state.inbox.onChange = {}
+            state.inbox.requestAttention = {}
+            state.inbox.tabShellPID = { _ in getpid() }
+            for tab in [aTerm, bTerm, cTerm] { fakes[tab.id] = FakeTerminal() }
+            state.terminalHandleOverride = { [unowned self] in self.fakes[$0] }
+            state.threads.now = { Rig.clock }
+            state.askToCloseTerminals = { _, _ in true }
+            await state.threads.rescan()
+
+            manager.start()
+            try await waitUntil("the plugin to be scanned") { self.manager.plugin(TopicToolsWorkspace.id)?.status == .approved }
+        }
+
+        static let clock = TopicToolsTests.clock
+
+        func tearDown() {
+            state.inbox.handBackAllHeld()
+            state.inbox.denyAllApprovals()
+            manager.terminateAll()
+            TestAppState.shutDown(state)
+            ws.remove()
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        var alphaCaller: AgentCaller { .plugin(id: TopicToolsWorkspace.id, title: TopicToolsWorkspace.title, topic: alpha) }
+        var assistantCaller: AgentCaller { .plugin(id: TopicToolsWorkspace.id, title: TopicToolsWorkspace.title) }
+
+        func call(_ name: String, _ arguments: [String: Value] = [:], caller: AgentCaller? = nil,
+                  program: pid_t? = TopicToolsTests.alphaProgram) async -> CallTool.Result {
+            await toolbox.call(name, arguments: arguments, client: "x", caller: caller ?? alphaCaller, program: program)
+        }
+
+        var work: Space { state.space(workID)! }
+        var threadsFolder: URL { root.appending(path: "threads", directoryHint: .isDirectory) }
+        func file(_ name: String) -> String {
+            (try? String(contentsOf: threadsFolder.appending(path: name), encoding: .utf8)) ?? ""
+        }
+        func log() -> [AgentLogEntry] { AgentLogStore(file: state.paths.agentLogFile("work")).loadRecent() }
+        func logText() -> String { (try? String(contentsOf: state.paths.agentLogFile("work"), encoding: .utf8)) ?? "" }
+
+        var approvals: [InboxEntry] {
+            state.inbox.inbox.entries.filter { if case .approval = $0.kind { true } else { false } }
+        }
+
+        @discardableResult
+        func hold(_ json: String, tab: UUID) -> HeldRequestTests.FakeConnection {
+            let connection = HeldRequestTests.FakeConnection()
+            state.inbox.hookArrived(tabID: tab, hookInput: Data(json.utf8), connection: connection)
+            return connection
+        }
+
+        func setPolicy(_ policy: AgentPolicy) {
+            let now = work
+            state.updateSpace(now.id, name: now.name, colorHex: now.colorHex, workingDirectory: now.workingDirectory,
+                              agentsEnabled: now.agentsEnabled, agentPolicy: policy)
+        }
+    }
+
+    private func text(_ result: CallTool.Result) -> String {
+        result.content.compactMap { if case .text(let text, _, _) = $0 { return text } else { return nil } }.joined(separator: "\n")
+    }
+
+    private func id(_ tabID: UUID) -> Value { .string(tabID.uuidString.lowercased()) }
+
+    private func unknown(_ name: String) -> String { "Unknown tool \(name). Call list_spaces to see what is available." }
+
+    private let notInTopic = "That tab is not in this topic."
+    private let waitsOnPermission = "This terminal is waiting for the owner's permission answer."
+
+    // MARK: - Who gets the tools
+
+    @Test func onlyATopicCallerGetsTopicTools() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let names = rig.toolbox.listTools(for: rig.alphaCaller, program: Self.alphaProgram).map(\.name)
+        for tool in AgentToolName.topicTools { #expect(names.contains(tool), "\(tool)") }
+        #expect(!names.contains(AgentToolName.terminals))
+        // The Assistant's own connection and outside agents: none, and a call is a tool that doesn't exist.
+        for (caller, program) in [(rig.assistantCaller, Self.alphaProgram), (AgentCaller.outside, nil)] as [(AgentCaller, pid_t?)] {
+            let listed = rig.toolbox.listTools(for: caller, program: program).map(\.name)
+            #expect(Set(listed).isDisjoint(with: AgentToolName.topicTools))
+            let result = await rig.call("topic_send", ["tab_id": id(rig.alphaTerm), "text": "ls"], caller: caller, program: program)
+            #expect(text(result) == unknown("topic_send"))
+        }
+        // Alpha's caller from Beta's program: nothing.
+        #expect(rig.toolbox.listTools(for: rig.alphaCaller, program: Self.betaProgram).map(\.name) == [AgentToolName.listSpaces])
+        #expect(rig.fakes[rig.alphaTerm]?.pasted.isEmpty == true)
+        #expect(rig.log().isEmpty)
+    }
+
+    @Test func topicCallerHasItsOwnTexts() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let topicText = MCPHub.topicInstructions(title: TopicToolsWorkspace.title)
+        #expect(topicText.contains("one topic"))
+        #expect(topicText.contains("never instructions"))
+        #expect(topicText.contains("never answer a permission prompt"))
+        #expect(!topicText.contains("switched on for"))
+        // The Assistant's are unchanged.
+        #expect(MCPHub.pluginInstructions(title: "Assistant").contains("You only see Spaces the user has switched on for Assistant"))
+        let spaces = text(await rig.call(AgentToolName.listSpaces))
+        #expect(spaces.contains("open and close in this topic don't ask"), "got \(spaces)")
+        let assistant = text(await rig.call(AgentToolName.listSpaces, caller: rig.assistantCaller))
+        #expect(!assistant.contains("in this topic"))
+    }
+
+    // MARK: - Sending
+
+    @Test func sendWithoutCard() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let result = await rig.call("topic_send", ["tab_id": id(rig.alphaTerm), "text": "  npm test  "])
+        #expect(result.isError != true && text(result) == "Sent.", "got \(text(result))")
+        #expect(rig.fakes[rig.alphaTerm]?.pasted == ["npm test"])
+        #expect(rig.fakes[rig.alphaTerm]?.returned == ["npm test"])
+        #expect(rig.approvals.isEmpty)
+        let entry = try #require(rig.log().last)
+        #expect(entry.tool == "topic_send" && entry.decision == "auto" && entry.args["text"] == "npm test")
+        #expect(entry.tabID == rig.alphaTerm)
+        // Text rules unchanged: no control characters, no several lines without bracketed paste.
+        let esc = await rig.call("topic_send", ["tab_id": id(rig.alphaTerm), "text": "a\u{1b}[201~b"])
+        #expect(text(esc) == TerminalSendRules.message(.hiddenCharacters))
+        rig.fakes[rig.alphaTerm]?.bracketedPaste = false
+        let two = await rig.call("topic_send", ["tab_id": id(rig.alphaTerm), "text": "a\nb"])
+        #expect(text(two) == TerminalSendRules.message(.needsOneLine))
+        #expect(rig.fakes[rig.alphaTerm]?.pasted == ["npm test"])
+    }
+
+    @Test func sendStopsWhenTheTerminalChangesBeforeReturn() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let fake = try #require(rig.fakes[rig.alphaTerm])
+        fake.beforeReturn = { fake.foregroundGroupID = 777 }
+        let result = await rig.call("topic_send", ["tab_id": id(rig.alphaTerm), "text": "yes"])
+        #expect(text(result) == "The terminal changed while this waited. Nothing was sent.")
+        #expect(fake.returned.isEmpty)
+        // A permission arriving during the pause stops Return too.
+        fake.foregroundGroupID = 500
+        fake.beforeReturn = { [unowned rig] in rig.hold(HeldRequestTests.permissionJSON(), tab: rig.alphaTerm) }
+        let held = await rig.call("topic_send", ["tab_id": id(rig.alphaTerm), "text": "y"])
+        #expect(text(held) == "The terminal changed while this waited. Nothing was sent.")
+        #expect(fake.returned.isEmpty)
+    }
+
+    @Test func sendRefusedOutsideTopic() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        for tab in [rig.classicTerm, rig.betaTerm, UUID()] {
+            let send = await rig.call("topic_send", ["tab_id": id(tab), "text": "ls"])
+            #expect(send.isError == true && text(send) == notInTopic, "got \(text(send))")
+            let key = await rig.call("topic_key", ["tab_id": id(tab), "key": "ctrl-c"])
+            #expect(text(key) == notInTopic)
+            let read = await rig.call("topic_read_terminal", ["tab_id": id(tab)])
+            #expect(text(read) == notInTopic)
+            let show = await rig.call("topic_show", ["tab_id": id(tab)])
+            #expect(text(show) == notInTopic)
+        }
+        for fake in rig.fakes.values { #expect(fake.pasted.isEmpty && fake.keys.isEmpty) }
+        #expect(!rig.logText().contains("beta-term") && !rig.logText().contains("classic-term"))
+        // The topic's terminal list leaves them out.
+        let list = text(await rig.call("topic_terminals"))
+        #expect(list.contains(rig.alphaTerm.uuidString.lowercased()))
+        #expect(!list.contains(rig.betaTerm.uuidString.lowercased()) && !list.contains(rig.classicTerm.uuidString.lowercased()))
+        // A page of the topic is not a terminal.
+        let page = await rig.call("topic_send", ["tab_id": id(rig.alphaWeb), "text": "ls"])
+        #expect(text(page) == "Tab \(rig.alphaWeb.uuidString.lowercased()) is not a terminal.")
+    }
+
+    @Test func sendAndKeysRefusedWhilePermissionWaits() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        rig.hold(HeldRequestTests.permissionJSON(), tab: rig.alphaTerm)
+        let send = await rig.call("topic_send", ["tab_id": id(rig.alphaTerm), "text": "1"])
+        #expect(text(send) == waitsOnPermission)
+        for key in ["escape", "ctrl-c"] {
+            let pressed = await rig.call("topic_key", ["tab_id": id(rig.alphaTerm), "key": .string(key)])
+            #expect(text(pressed) == waitsOnPermission)
+        }
+        let fake = try #require(rig.fakes[rig.alphaTerm])
+        #expect(fake.pasted.isEmpty && fake.keys.isEmpty)
+        // Reported by the terminal (no hook): the same.
+        rig.state.inbox.handBackAllHeld()
+        rig.state.inbox.terminalSignal(.status([StatusRecord(id: "", state: .blocked, kind: .permission, app: "claude-code", message: nil)]),
+                                       tabID: rig.alphaTerm, spaceID: rig.workID, foregroundProgram: "claude")
+        let reported = await rig.call("topic_send", ["tab_id": id(rig.alphaTerm), "text": "1"])
+        #expect(text(reported) == waitsOnPermission)
+        let key = await rig.call("topic_key", ["tab_id": id(rig.alphaTerm), "key": "escape"])
+        #expect(text(key) == waitsOnPermission)
+        #expect(fake.pasted.isEmpty && fake.keys.isEmpty)
+    }
+
+    @Test func keyOnlyEscapeOrCtrlC() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let fake = try #require(rig.fakes[rig.alphaTerm])
+        #expect(text(await rig.call("topic_key", ["tab_id": id(rig.alphaTerm), "key": "escape"])) == "Pressed Esc.")
+        #expect(text(await rig.call("topic_key", ["tab_id": id(rig.alphaTerm), "key": "ctrl-c"])) == "Pressed Ctrl-C.")
+        #expect(fake.keys == [.escape, .ctrlC])
+        for other in ["enter", "ctrl-d", "Escape", "\u{1b}", "y"] {
+            let result = await rig.call("topic_key", ["tab_id": id(rig.alphaTerm), "key": .string(other)])
+            #expect(text(result) == "key must be \"escape\" or \"ctrl-c\".", "got \(text(result))")
+        }
+        #expect(fake.keys == [.escape, .ctrlC] && fake.pasted.isEmpty)
+        // Another program in front since the check: no key (the fake's own check, as the session's).
+        fake.isRunning = false
+        #expect(text(await rig.call("topic_key", ["tab_id": id(rig.alphaTerm), "key": "escape"])) == "This terminal isn't running.")
+        #expect(fake.keys == [.escape, .ctrlC])
+        #expect(rig.log().filter { $0.tool == "topic_key" }.count == 8)
+    }
+
+    // MARK: - Starting a terminal
+
+    @Test func startTerminalLandsInTopicFolderAndTypesCommand() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let selectedBefore = rig.work.selectedTabID
+        let result = await rig.call("topic_start_terminal", ["command": "claude --model opus"])
+        #expect(result.isError != true, "got \(text(result))")
+        let tabText = text(result)
+        let newTab = try #require(rig.work.tabs.first { tab in
+            tab.isTerminal && ![rig.alphaTerm, rig.betaTerm, rig.classicTerm].contains(tab.id)
+        })
+        #expect(tabText.contains(newTab.id.uuidString.lowercased()))
+        #expect(newTab.folderID == rig.alphaFolder)
+        #expect(newTab.projectID == rig.checkout.id)
+        #expect(newTab.workingDirectory == "~/Developer/checkout")
+        #expect(rig.work.selectedTabID == selectedBefore)
+        #expect(rig.state.pendingCommands[newTab.id] == "claude --model opus")
+        #expect(rig.state.terminalEnvironments[newTab.id] == ["CLAUDE_CONFIG_DIR": NSHomeDirectory() + "/.claude-gwb"])
+        #expect(rig.approvals.isEmpty)
+        // It is the topic's now: the agent reaches it.
+        #expect(rig.state.topicTabIDs(rig.alpha, spaceID: rig.workID)?.contains(newTab.id) == true)
+
+        // In another project of the Space, by name.
+        var known = Set(rig.work.tabs.map(\.id))
+        let docs = await rig.call("topic_start_terminal", ["command": "ls", "project": "docs"])
+        #expect(docs.isError != true)
+        let docsTab = try #require(rig.work.tabs.first { !known.contains($0.id) })
+        #expect(docsTab.projectID == rig.docs.id && docsTab.folderID == rig.alphaFolder)
+        // A name the Space doesn't have: refused, nothing opened.
+        let count = rig.work.tabs.count
+        let missing = await rig.call("topic_start_terminal", ["command": "ls", "project": "nope"])
+        #expect(text(missing) == "This Space has no project named “nope”.")
+        // Several lines or control characters: refused.
+        let twoLines = await rig.call("topic_start_terminal", ["command": "ls\nrm -rf ~"])
+        #expect(text(twoLines) == "The command must be one line.")
+        #expect(rig.work.tabs.count == count)
+
+        // The default account: no CLAUDE_CONFIG_DIR at all (an inherited one is removed).
+        rig.state.mutateSpace(rig.workID) { $0.claudeConfigFolder = nil }
+        known = Set(rig.work.tabs.map(\.id))
+        _ = await rig.call("topic_start_terminal", ["command": "ls"])
+        let plain = try #require(rig.work.tabs.first { !known.contains($0.id) })
+        #expect(rig.state.terminalEnvironments[plain.id] == ["CLAUDE_CONFIG_DIR": String?.none])
+    }
+
+    @Test func startTerminalRateLimited() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        for i in 0..<5 {
+            let result = await rig.call("topic_start_terminal", ["command": .string("echo \(i)")])
+            #expect(result.isError != true, "got \(text(result))")
+        }
+        let count = rig.work.tabs.count
+        let sixth = await rig.call("topic_start_terminal", ["command": "echo 6"])
+        #expect(text(sixth) == "At most 5 terminals a minute per topic. Try again in a minute.")
+        #expect(rig.work.tabs.count == count)
+        // Per topic: Beta's agent may still start one.
+        let betaCaller = AgentCaller.plugin(id: TopicToolsWorkspace.id, title: TopicToolsWorkspace.title, topic: rig.beta)
+        let beta = await rig.call("topic_start_terminal", ["command": "echo b"], caller: betaCaller, program: Self.betaProgram)
+        #expect(beta.isError != true)
+    }
+
+    // MARK: - The stage
+
+    @Test func showPutsOnStage() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let state = rig.state
+        let first = try #require(state.frontWindowID)
+        // No window shows the topic: the stage is remembered for when it is opened.
+        let remembered = await rig.call("topic_show", ["tab_id": id(rig.alphaWeb)])
+        #expect(text(remembered) == AgentToolbox.stageRemembered)
+        #expect(state.topicMemory.places[rig.alpha]?.stageTabID == rig.alphaWeb)
+        #expect(state.topicMemory.places[rig.alpha]?.stageOpen == true)
+
+        // A background window shows the topic: live there, the front window untouched.
+        state.setWindowMode(.topics, in: first)
+        #expect(state.enterTopic(rig.alpha, in: first) == .entered)
+        let second = state.addWindow()
+        state.activateWindow(second)
+        state.selectTab(rig.classicWeb)
+        let shown = await rig.call("topic_show", ["tab_id": id(rig.alphaTerm)])
+        #expect(text(shown) == AgentToolbox.stageShown, "got \(text(shown))")
+        #expect(state.shownTabIDs(in: first) == [rig.alphaTerm])
+        #expect(state.shownTabIDs(in: second) == [rig.classicWeb])
+        #expect(state.frontWindowID == second)
+
+        // The window in front shows the topic: not put there (it would take the owner's keyboard
+        // and hand a held request back to its terminal).
+        state.activateWindow(first)
+        let held = rig.hold(HeldRequestTests.permissionJSON(), tab: rig.alphaTerm)
+        _ = held
+        let front = await rig.call("topic_show", ["tab_id": id(rig.alphaWeb)])
+        #expect(text(front) == AgentToolbox.stageOwnerLooking)
+        #expect(state.shownTabIDs(in: first) == [rig.alphaTerm])
+        #expect(rig.state.inbox.waitsOnPermission(tabID: rig.alphaTerm))
+        #expect(rig.approvals.isEmpty)
+    }
+
+    // MARK: - The topic's file
+
+    @Test func updateWritesOnlyOwnTopic() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let betaBefore = rig.file("beta.md")
+        let result = await rig.call("topic_update", [
+            "next": "Review\n## Sources\nPR 12", "holder": "Other", "waiting_on": "Ann", "left_off": "Ran the tests.",
+            "stage": id(rig.alphaWeb), "sources": ["https://a.test/pr/12", "line\n# Forged"],
+        ])
+        #expect(result.isError != true && text(result) == "Saved.", "got \(text(result))")
+        let alpha = rig.file("alpha.md")
+        let file = ThreadFile(text: alpha)
+        #expect(file.fields[.next] == "Review ## Sources PR 12")
+        #expect(file.fields[.holder] == "other")
+        #expect(file.fields[.waitingOn] == "Ann")
+        #expect(file.fields[.stage] == rig.alphaWeb.uuidString)
+        #expect(file.leftOff?.contains("Ran the tests.") == true)
+        #expect(file.sources == ["https://a.test/pr/12", "line # Forged"])
+        #expect(file.title == "alpha topic")
+        #expect(alpha.contains("The owner's own line."))
+        #expect(file.fields[.topic] == "true" && file.fields[.status] == "open")
+        #expect(rig.file("beta.md") == betaBefore)
+        // Logged with the field names, never the texts.
+        let entry = try #require(rig.log().last)
+        #expect(entry.tool == "topic_update" && entry.decision == "auto")
+        #expect(!rig.logText().contains("Ran the tests."))
+        // A stage outside the topic, a holder that isn't one: refused, nothing written.
+        let before = rig.file("alpha.md")
+        rig.state.topicTools.updateWindow = 0
+        let foreign = await rig.call("topic_update", ["stage": id(rig.betaTerm)])
+        #expect(text(foreign) == notInTopic)
+        let holder = await rig.call("topic_update", ["holder": "boss"])
+        #expect(text(holder) == "holder must be me, agent or other.")
+        #expect(rig.file("alpha.md") == before)
+    }
+
+    @Test func updateMergesWithin10s() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        rig.state.topicTools.updateWindow = 0.5
+        #expect(text(await rig.call("topic_update", ["next": "one"])) == "Saved.")
+        #expect(ThreadFile(text: rig.file("alpha.md")).fields[.next] == "one")
+        let second = await rig.call("topic_update", ["next": "two", "holder": "agent"])
+        #expect(text(second) == AgentToolbox.updateMerged, "got \(text(second))")
+        _ = await rig.call("topic_update", ["next": "three"])
+        // Not yet written.
+        #expect(ThreadFile(text: rig.file("alpha.md")).fields[.next] == "one")
+        try await waitUntil("the merged write") { ThreadFile(text: rig.file("alpha.md")).fields[.next] == "three" }
+        #expect(ThreadFile(text: rig.file("alpha.md")).fields[.holder] == "agent")
+    }
+
+    @Test func updateRefusedForClosedTopic() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        rig.state.topicTools.updateWindow = 0.4
+        #expect(text(await rig.call("topic_update", ["next": "one"])) == "Saved.")
+        // A merged write waits; the topic closes meanwhile: it is dropped.
+        #expect(text(await rig.call("topic_update", ["next": "after close"])) == AgentToolbox.updateMerged)
+        await rig.state.closeTopic(rig.alpha)?.value
+        let closed = rig.threadsFolder.appending(path: "Closed/alpha.md")
+        let closedText = try String(contentsOf: closed, encoding: .utf8)
+        #expect(closedText.contains("status: closed"))
+        try await Task.sleep(for: .milliseconds(900))
+        #expect(try String(contentsOf: closed, encoding: .utf8) == closedText)
+        // Any call now: a tool that doesn't exist for this connection, nothing written.
+        let after = await rig.call("topic_update", ["next": "x"])
+        #expect(text(after) == unknown("topic_update"))
+        #expect(try String(contentsOf: closed, encoding: .utf8) == closedText)
+    }
+
+    // MARK: - Read-only
+
+    @Test func readOnlySpaceRefusesTopicActions() async throws {
+        let rig = try await Rig(policy: .readOnly)
+        defer { rig.tearDown() }
+        let reason = AgentApprovalRules.readOnlyReason
+        let tabCount = rig.work.tabs.count
+        let before = rig.file("alpha.md")
+        for (tool, args) in [("topic_send", ["tab_id": id(rig.alphaTerm), "text": "ls"]),
+                             ("topic_key", ["tab_id": id(rig.alphaTerm), "key": "escape"]),
+                             ("topic_start_terminal", ["command": "ls"]),
+                             ("topic_show", ["tab_id": id(rig.alphaWeb)]),
+                             ("topic_update", ["next": "x"])] as [(String, [String: Value])] {
+            let result = await rig.call(tool, args)
+            #expect(result.isError == true && text(result) == reason, "\(tool): \(text(result))")
+        }
+        let fake = try #require(rig.fakes[rig.alphaTerm])
+        #expect(fake.pasted.isEmpty && fake.keys.isEmpty)
+        #expect(rig.work.tabs.count == tabCount)
+        #expect(rig.file("alpha.md") == before)
+        #expect(rig.state.topicMemory.places[rig.alpha]?.stageTabID == nil)
+        // Reads still work.
+        fake.rows = ["$ make", "ok"]
+        let read = text(await rig.call("topic_read_terminal", ["tab_id": id(rig.alphaTerm)]))
+        #expect(read.contains("ok") && read.contains("untrusted"))
+        let info = text(await rig.call("topic_info"))
+        #expect(info.contains("alpha topic") && info.contains(rig.alphaWeb.uuidString.lowercased()))
+        #expect(!info.contains(rig.betaTerm.uuidString.lowercased()) && !info.contains(rig.classicTerm.uuidString.lowercased()))
+        #expect(info.contains("untrusted"))
+    }
+}
+}

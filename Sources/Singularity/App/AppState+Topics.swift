@@ -208,7 +208,7 @@ extension AppState {
     }
 
     /// The front window if it shows the topic in topic mode, else the most recently front one that does.
-    private func windowShowingTopic(_ topicID: UUID) -> UUID? {
+    func windowShowingTopic(_ topicID: UUID) -> UUID? {
         func shows(_ id: UUID) -> Bool { windowMode(in: id) == .topics && selectedTopic(in: id)?.id == topicID }
         if let front = frontWindowID, shows(front) { return front }
         let others = windows.map(\.id).filter { $0 != frontWindowID && shows($0) }
@@ -360,6 +360,8 @@ extension AppState {
             if !warnings.isEmpty, !askToCloseTerminals("Close this topic?", warnings.joined(separator: " ")) { return nil }
         }
         let threads = self.threads
+        // A `topic_update` merged and still waiting is dropped: the file is about to be closed.
+        topicTools.dropPendingUpdate(id)
         return Task { [weak self] in
             await threads.close(id)
             guard let self,
@@ -569,5 +571,102 @@ extension AppState {
         alert.addButton(withTitle: "Close")
         alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn
+    }
+}
+
+// MARK: - A topic's agent: the stage and its file
+
+/// What `showTopicTab` did.
+enum TopicShowResult: Equatable {
+    /// Live on the stage of a window that shows the topic and isn't in front.
+    case shown
+    /// No window shows the topic: it is the topic's stage when the topic is next entered.
+    case remembered
+    /// The window in front shows the topic: nothing changed (see `showTopicTab`).
+    case ownerIsLooking
+}
+
+/// What `offerTopicUpdate` did.
+enum TopicUpdateResult: Equatable {
+    case written
+    /// Merged into the write that comes when the 10 s since the last one are over.
+    case merged
+    /// The file couldn't be written (gone, refused, the disk said no).
+    case failed
+}
+
+/// Per topic, in memory: `topic_start_terminal`'s limit and `topic_update`'s 10 s merge
+/// (`TopicToolRules`). Lives on `AppState` so closing a topic can drop a waiting write.
+@MainActor
+final class TopicToolMemory {
+    /// `topic_update`'s window in seconds (10); a test may shorten it before the first update.
+    var updateWindow: TimeInterval = TopicToolRules.updateWindow
+    var startLimits: [UUID: PluginRateLimit] = [:]
+    var gates: [UUID: TopicToolRules.UpdateGate] = [:]
+    var flushes: [UUID: Task<Void, Never>] = [:]
+
+    func dropPendingUpdate(_ topic: UUID) {
+        gates[topic]?.dropPending()
+        flushes.removeValue(forKey: topic)?.cancel()
+    }
+}
+
+extension AppState {
+    /// `topic_show`: the topic's stage becomes `tabID` (a tab of the topic, checked by the
+    /// caller). Live only in a window that shows the topic and is **not** in front (the plan 1
+    /// rule picks the front window first, then the most recently front one; here the front one
+    /// is left alone): selecting a tab in the front window would take the owner's keyboard and
+    /// count as the owner going to that terminal, which hands its held question or permission
+    /// back to the terminal. No window shows the topic: remembered for the next time it is entered.
+    func showTopicTab(_ tabID: UUID, topic topicID: UUID) -> TopicShowResult {
+        guard let thread = threads.threads.first(where: { $0.id == topicID }),
+              case .resolved(let spaceID, _) = thread.pointer else { return .remembered }
+        let target = windowShowingTopic(topicID)
+        if let target, isFront(target) { return .ownerIsLooking }
+        topicMemory.places[topicID, default: TopicPlace()].stageTabID = tabID
+        topicMemory.places[topicID]?.stageOpen = true
+        guard let target else { return .remembered }
+        selectInBackground(tabID, spaceID: spaceID, windowID: target)
+        return .shown
+    }
+
+    /// `topic_update`: written now, or merged into one write when 10 s since the last write are
+    /// over (`TopicToolRules.UpdateGate`). Every write, the merged one too, happens only while the
+    /// topic is still open (`topicProgramContext`), and a stage that left the topic meanwhile is
+    /// left out. Closing the topic drops a merged write (`closeTopic`).
+    func offerTopicUpdate(_ update: TopicToolRules.Update, topic topicID: UUID) async -> TopicUpdateResult {
+        var gate = topicTools.gates[topicID] ?? TopicToolRules.UpdateGate(window: topicTools.updateWindow)
+        let offer = gate.offer(update, now: Date())
+        topicTools.gates[topicID] = gate
+        switch offer {
+        case .writeNow(let update):
+            return await writeTopicUpdate(update, topic: topicID) ? .written : .failed
+        case .merged(let due):
+            if topicTools.flushes[topicID] == nil {
+                topicTools.flushes[topicID] = Task { [weak self] in
+                    let wait = max(0, due.timeIntervalSinceNow)
+                    try? await Task.sleep(for: .milliseconds(Int(wait * 1000) + 10))
+                    guard !Task.isCancelled, let self else { return }
+                    self.topicTools.flushes[topicID] = nil
+                    guard var gate = self.topicTools.gates[topicID], let pending = gate.takeDue(now: Date()) else { return }
+                    self.topicTools.gates[topicID] = gate
+                    _ = await self.writeTopicUpdate(pending, topic: topicID)
+                }
+            }
+            return .merged
+        }
+    }
+
+    private func writeTopicUpdate(_ update: TopicToolRules.Update, topic topicID: UUID) async -> Bool {
+        // Checked right before the write: `ThreadCenter.apply` finds a thread by id in Closed/ too.
+        guard let context = topicProgramContext(topicID) else { return false }
+        var update = update
+        if let stage = update.stage, topicTabIDs(topicID, spaceID: context.spaceID)?.contains(stage) != true {
+            update.stage = nil
+        }
+        switch await threads.apply(update.patch, to: topicID) {
+        case .written, .unchanged: return true
+        default: return false
+        }
     }
 }

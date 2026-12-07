@@ -320,7 +320,9 @@ struct TopicDoorTests {
         rig.manager.setEnabled(id, space: rig.workID, true)
         rig.manager.setEnabled(id, space: rig.otherID, false)
         let switched = try await session.toolNames()
-        #expect(switched.filter { $0 != AgentToolName.listSpaces }.allSatisfy { $0.hasPrefix("work.") }, "got \(switched)")
+        // Its own topic_* tools (Task 5) besides Work's: nothing of Other's.
+        #expect(switched.filter { $0 != AgentToolName.listSpaces && !AgentToolName.topicTools.contains($0) }
+                    .allSatisfy { $0.hasPrefix("work.") }, "got \(switched)")
         // Work's Terminals switch now counts for the Assistant: still no terminal tool for a topic.
         #expect(!switched.contains(AgentToolName.terminals) && !switched.contains("work.read_terminal"), "got \(switched)")
         let terminal = try await session.call("work.read_terminal")

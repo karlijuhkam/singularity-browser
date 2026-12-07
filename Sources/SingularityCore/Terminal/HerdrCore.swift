@@ -59,11 +59,15 @@ public enum HerdrCore {
     /// `singularity-hook` reads the other two). `--no-parent`: when Singularity itself was started
     /// from a herdr terminal, the tab must not become that terminal's child and end with it.
     public static func runArguments(name: String, directory: String, spaceSlug: String, tabID: UUID,
-                                    hookSocket: String, shell: String) -> [String] {
-        ["run", "--bg", "--json", "--no-parent", "--no-notify", "--name", name, "--cwd", directory,
-         "--label", "app=singularity", "--label", "space=" + spaceSlug,
-         "--", "/usr/bin/env", "SINGULARITY_SPACE=" + spaceSlug, "SINGULARITY_TAB=" + tabID.uuidString,
-         "SINGULARITY_HOOK_SOCKET=" + hookSocket, shell, "-l"]
+                                    hookSocket: String, shell: String, extraEnvironment: [String: String?] = [:]) -> [String] {
+        // A topic's terminal: variables removed (`-u NAME`, before any assignment) and set.
+        let keys = extraEnvironment.keys.sorted()
+        let unset = keys.filter { extraEnvironment[$0] == .some(nil) }.flatMap { ["-u", $0] }
+        let set = keys.compactMap { key in extraEnvironment[key]?.map { key + "=" + $0 } }
+        return ["run", "--bg", "--json", "--no-parent", "--no-notify", "--name", name, "--cwd", directory,
+                "--label", "app=singularity", "--label", "space=" + spaceSlug,
+                "--", "/usr/bin/env"] + unset + ["SINGULARITY_SPACE=" + spaceSlug, "SINGULARITY_TAB=" + tabID.uuidString,
+                "SINGULARITY_HOOK_SOCKET=" + hookSocket] + set + [shell, "-l"]
     }
 
     /// Arguments for `hc attach`, with some scrollback so a re-opened tab isn't a bare screen.

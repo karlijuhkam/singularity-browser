@@ -152,7 +152,8 @@ Sources/
     Topics/          TopicRules (what is a topic, the sidebar's three groups in the order waiting on you / waiting on
                      others / agent working, a topic's strip of tabs in sidebar order, the first stage item),
                      TopicMemory (per topic: which tab is on the stage and whether the stage is open; each
-                     window's back/forward history, 50 long)
+                     window's back/forward history, 50 long), TopicScope (what a topic's agent may reach), TopicToolRules
+                     (its `topic_*` tools: Esc/Ctrl-C only, the start command, its file's cleaning, the 10 s merge)
     Plugins/         PluginManifest, SitePattern, CommandPolicy, PluginPackages, PluginApproval (fingerprint, status,
                      development mode), SandboxProfile, PluginProcess (supervised Bun), CommandBroker, FillGuard,
                      PluginScan (scan → status, launch decision, status texts), PluginPage (page-message checks),
@@ -210,7 +211,8 @@ Sources/
     Updates/         AppUpdates (the one small file that talks to Sparkle: updater, "Check for Updates…", the Settings switch)
     MCP/             MCPSocketListener (Unix socket), MCPHub (one MCP SDK Server per connection),
                      AgentToolbox (tool definitions + implementations), AgentToolbox+Terminals (a plugin connection's four
-                     terminal tools: terminals, read_terminal, send_to_terminal, answer_question), PageAgentScript (read_page/find/click/type JS,
+                     terminal tools: terminals, read_terminal, send_to_terminal, answer_question), AgentToolbox+Topics (a topic's
+                     agent's `topic_*` tools: no card, never while a permission waits, only its topic's tabs), PageAgentScript (read_page/find/click/type JS,
                      in every frame), AgentFrames (frame refs `f<N>:`, the frame handshake, reading across frames; AgentRef,
                      AgentFrameRelay), AgentInput (real mouse and key events to a WKWebView; swallows keys the page hands back)
     Agent/           AgentApprovals (policy checks; "ask" waits for an inbox entry; "Allow on this site"),

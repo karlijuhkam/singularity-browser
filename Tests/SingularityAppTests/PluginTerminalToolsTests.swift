@@ -21,6 +21,8 @@ import SingularityCore
     var returned: [String] = []
     var beforePaste: (@MainActor () -> Void)?
     var beforeReturn: (@MainActor () -> Void)?
+    /// Keys that went in (`sendKey`), only while running, as the real session.
+    var keys: [TerminalKey] = []
 
     /// As the real one: blank rows under the last written one don't count.
     func lastRows(_ count: Int) -> [String] {
@@ -34,6 +36,11 @@ import SingularityCore
                                 paste: { self.pasted.append($0) },
                                 pause: { self.beforeReturn?() },
                                 pressReturn: { self.returned.append(text) })
+    }
+    func sendKey(_ key: TerminalKey) async -> Bool {
+        guard isRunning else { return false }
+        keys.append(key)
+        return true
     }
 }
 
