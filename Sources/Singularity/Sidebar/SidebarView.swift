@@ -29,7 +29,10 @@ struct SidebarView: View {
                         // buttons are never there together: one is for web pages, one for artifacts.
                         AppPanelButton()
                     }
-                    if let space = state.shownSpace(in: windowID) {
+                    if state.windowMode(in: windowID) == .topics {
+                        // Topic mode: the Space's topics in the tab list's place (the rail stays).
+                        TopicSidebar()
+                    } else if let space = state.shownSpace(in: windowID) {
                         TabList(space: space)
                     }
                     if !state.downloads.items.isEmpty {

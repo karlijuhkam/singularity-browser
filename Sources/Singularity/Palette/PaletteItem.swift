@@ -128,6 +128,8 @@ enum PaletteResults {
     static func perform(_ item: PaletteItem, mode: PaletteMode, state: AppState) {
         // Taken before anything else, so a home waits for at most one picker choice.
         let pickerHome = state.takeHomeAwaitingPicker()
+        // The topic strip's "+": what this choice makes lands in the topic's folder.
+        let topicFolder = state.takePaletteTargetFolder()
         state.palette = nil
         // A choice goes somewhere in the window (a tab, a page, a terminal): the overview steps
         // aside, except for the overview's own commands.
@@ -145,7 +147,7 @@ enum PaletteResults {
         case .splitWith: nil // a pane beside the home is not the home's replacement
         case .threadPlace: nil // writes a thread file, opens no tab
         }
-        state.replacingHome(homeID) {
+        state.intoTopicFolder(topicFolder) { state.replacingHome(homeID) {
             switch item.action {
             case .openURL(let url):
                 switch mode {
@@ -164,7 +166,7 @@ enum PaletteResults {
             case .run(let action):
                 action()
             }
-        }
+        } }
     }
 
     /// The picker's rows, in Core's order (last used first, the Space's folder last). Typing

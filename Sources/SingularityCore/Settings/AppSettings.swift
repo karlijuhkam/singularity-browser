@@ -97,6 +97,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var threadsFolder: String?
     /// The global capture hotkey, as `KeyChord` text ("Control+Option+Space"); empty = off.
     public var captureHotKey: String? = "Control+Option+Space"
+    /// The topic sidebar's folded groups (`TopicGroupKind` raw values), the same in every window.
+    /// Only "waiting on you" is open by default; an empty list stays empty (all open).
+    public var collapsedTopicGroups: [String] = [TopicGroupKind.waitingOnOthers.rawValue, TopicGroupKind.agentWorking.rawValue]
 
     public init() {}
 
@@ -122,6 +125,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         pluginPanelWidth = PluginPanelLayout.clamp((try? container.decodeIfPresent(Double.self, forKey: .pluginPanelWidth)) ?? defaults.pluginPanelWidth)
         threadsFolder = (try? container.decodeIfPresent(String.self, forKey: .threadsFolder)) ?? nil
         captureHotKey = (try? container.decodeIfPresent(String.self, forKey: .captureHotKey)) ?? defaults.captureHotKey
+        collapsedTopicGroups = (try? container.decodeIfPresent([String].self, forKey: .collapsedTopicGroups)) ?? defaults.collapsedTopicGroups
     }
 
     /// The search template in effect. A custom template that isn't an http(s) URL containing `%s`

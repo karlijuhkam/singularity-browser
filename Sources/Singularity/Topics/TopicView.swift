@@ -1,0 +1,191 @@
+import SingularityCore
+import SwiftUI
+
+/// The topic view (spec 2026-12-07-topic-workspace-design.md, "Topic view"): a per-window layout
+/// in the page's place, like the overview; not a tab type. From the top:
+/// - the header, `<Space> › <title>` and who it waits on;
+/// - the strip, one pill per item of the topic (`TopicStrip`);
+/// - the body: the stream column (`TopicStreamSlot`) and, while the stage is open, the stage
+///   beside it with the one live page or terminal.
+///
+/// **The stage and one place per tab.** The live view is the stage tab's existing pane
+/// (`TabContentView`, as `ContentArea` hosts a lone tab), and it is mounted only while it is this
+/// window's shown tab: the window's selected tab is the stage (`AppState+Topics`), so the one-place
+/// rule and `HostedView` keep a web or terminal view in one window. When another window shows it,
+/// this window draws a placeholder with a button that brings it here (`bringStageHere`).
+///
+/// No `.help()` anywhere here: the header sits in the window's title-bar strip (CLAUDE.md, Split
+/// view), and the rest stays the same for consistency.
+struct TopicView: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.browserWindowID) private var windowID
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Entering a topic and opening or closing the stage: one short movement, none under Reduce Motion.
+    static let motion = Animation.easeInOut(duration: 0.18)
+
+    var body: some View {
+        if let topic = state.selectedTopic(in: windowID), let space = state.shownSpace(in: windowID) {
+            let stageOpen = state.stageIsOpen(in: windowID)
+            VStack(spacing: 0) {
+                TopicHeader(topic: topic, space: space)
+                TopicStrip(space: space)
+                Divider()
+                GeometryReader { body in
+                    HStack(spacing: 0) {
+                        TopicStreamSlot(topicID: topic.id)
+                            .frame(width: TopicLayout.streamWidth(total: body.size.width, stageOpen: stageOpen))
+                        if stageOpen {
+                            Divider()
+                            TopicStage(space: space)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                    }
+                }
+            }
+            .background(.background)
+            // The column's width moves, the live view is not rebuilt: no `.transition` or `.id` on
+            // the stage (that would reload the page or flash blank).
+            .animation(reduceMotion ? nil : Self.motion, value: stageOpen)
+            .animation(reduceMotion ? nil : Self.motion, value: topic.id)
+        } else {
+            // Topics on and no topic picked (or none made yet): the one line that makes one.
+            VStack(spacing: 10) {
+                NewTopicField()
+                    .frame(maxWidth: 420)
+                Text(verbatim: "Write a ticket, a PR link or a few words.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.background)
+        }
+    }
+}
+
+/// The body's split, as numbers (tested): the stream fills the width while the stage is closed,
+/// else takes 40 % of it, at least 320 pt (never more than the whole width).
+enum TopicLayout {
+    static let streamShare: CGFloat = 0.4
+    static let streamMinimum: CGFloat = 320
+
+    static func streamWidth(total: CGFloat, stageOpen: Bool) -> CGFloat {
+        guard stageOpen else { return max(0, total) }
+        return min(max(0, total), max(streamMinimum, (total * streamShare).rounded()))
+    }
+}
+
+/// `<Space> › <title>` at the left, `waiting on: you / <name> / agent` at the right, from the
+/// thread file's holder and waiting-on. Text only (it is in the title-bar strip, where a click
+/// drags the window, which is fine for text).
+private struct TopicHeader: View {
+    let topic: ThreadSummary
+    let space: Space
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(verbatim: InboxText.clean(space.name, limit: 60))
+                .foregroundStyle(.secondary)
+            Text(verbatim: "›")
+                .foregroundStyle(.tertiary)
+            Text(verbatim: InboxText.clean(topic.title, limit: 200))
+                .fontWeight(.semibold)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer(minLength: 12)
+            Text(verbatim: "waiting on: " + Self.waitingOn(topic.fields))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .font(.system(size: 13))
+        .padding(.horizontal, 14)
+        .frame(height: 34)
+    }
+
+    /// `you` for the owner (no holder, or `me`), the waiting-on name for `other` (else `others`),
+    /// `agent` for an agent. Untrusted (the file can be written by anyone): cleaned, cut.
+    static func waitingOn(_ fields: ThreadFields) -> String {
+        switch (fields[.holder] ?? "me").trimmingCharacters(in: .whitespaces).lowercased() {
+        case "agent": return "agent"
+        case "other":
+            let name = InboxText.clean(fields[.waitingOn] ?? "", limit: 40)
+            return name.isEmpty ? "others" : name
+        default: return "you"
+        }
+    }
+}
+
+/// The stage: the live page or terminal, or the placeholder when another window shows it.
+private struct TopicStage: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.browserWindowID) private var windowID
+    let space: Space
+
+    var body: some View {
+        let stageID = state.stageTabID(in: windowID)
+        ZStack(alignment: .topTrailing) {
+            if let stageID, let tab = space.tab(stageID) {
+                if state.stageShownElsewhere(in: windowID) {
+                    ShownElsewhere(tab: tab)
+                } else if state.shownTab(in: windowID)?.id == stageID {
+                    // The same pane a lone tab gets in classic mode: no new hosting code.
+                    TabContentView(tab: tab)
+                } else {
+                    Color.clear
+                }
+            } else {
+                Color.clear
+            }
+            Button {
+                state.closeStage(in: windowID)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .bold))
+                    .frame(width: 22, height: 22)
+                    .background(.regularMaterial, in: Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(8)
+        }
+    }
+}
+
+/// R-8: the stage item is live in another window. Never another tab in its place.
+private struct ShownElsewhere: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.browserWindowID) private var windowID
+    let tab: BrowserTab
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Text(verbatim: InboxText.clean(tab.displayTitle, limit: 120))
+                .font(.headline)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+            Text(verbatim: "Shown in another window")
+                .foregroundStyle(.secondary)
+            Button("Show Here") { state.bringStageHere(in: windowID) }
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// The one line that makes a topic: Return calls `makeTopic(line:in:)` and empties the field once
+/// the topic was made (a line that made nothing stays, so nothing typed is lost).
+struct NewTopicField: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.browserWindowID) private var windowID
+    @State private var line = ""
+
+    var body: some View {
+        TextField("New topic", text: $line)
+            .textFieldStyle(.roundedBorder)
+            .onSubmit {
+                if state.makeTopic(line: line, in: windowID) != nil { line = "" }
+            }
+    }
+}

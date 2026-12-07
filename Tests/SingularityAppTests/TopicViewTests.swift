@@ -1,0 +1,297 @@
+import AppKit
+import Foundation
+import Testing
+@testable import Singularity
+import SingularityCore
+import SwiftUI
+
+extension AppTests {
+/// The topic view and the topic sidebar (spec 2026-12-07-topic-workspace-design.md, "Topic view",
+/// "Topic sidebar"). A real `AppState` on a temporary root with its threads folder at
+/// `<root>/threads`; terminals are fakes (no shell). Views are drawn in off-screen windows that are
+/// never made key. SwiftUI's buttons are no NSButtons, so a test calls the function a button calls
+/// and checks what the view draws through the AppKit views it hosts: the classic tab list is an
+/// `NSOutlineView`, the "New topic" line an `NSTextField`, the stage's live view a `PaneContainerView`.
+@MainActor
+@Suite(.serialized) struct TopicViewTests {
+    static let clock = Date(timeIntervalSince1970: 1_800_000_000)
+
+    struct Fixture {
+        let root: URL
+        let state: AppState
+        let workID: UUID
+        /// "PLAT-451": a one-off page first in the sidebar, then a page and a terminal.
+        let folderID: UUID
+        let oneOff: UUID
+        let page: UUID
+        let terminal: UUID
+        let loose: UUID
+        var threads: URL { root.appending(path: "threads", directoryHint: .isDirectory) }
+        @MainActor var work: Space { state.space(workID)! }
+    }
+
+    func make(topicsEnabled: Bool = true) throws -> Fixture {
+        MainRunLoopGuard.start
+        let root = TestAppState.makeRoot()
+        let store = SpaceStore(paths: Paths(root: root))
+        var work = Space(name: "GWB", slug: "gwb", colorHex: "#5E81F4", workingDirectory: "~")
+        work.topicsEnabled = topicsEnabled
+        let folder = Folder(name: "PLAT-451")
+        work.folders = [folder]
+        var oneOff = BrowserTab.web(URL(string: "about:blank")!, title: "Spec draft that somebody linked in Slack yesterday")
+        oneOff.isOneOff = true
+        let page = BrowserTab.web(URL(string: "about:blank")!, title: "PR 3004 · Backlog pilot")
+        let terminal = BrowserTab.terminal(workingDirectory: "~")
+        let loose = BrowserTab.web(URL(string: "about:blank")!, title: "Loose")
+        for tab in [oneOff, page, terminal, loose] { work.append(tab) }
+        for tab in [oneOff, page, terminal] { work.moveTab(tab.id, to: .folder(folder.id)) }
+        work.selectedTabID = loose.id
+        try store.save(work)
+        try FileManager.default.createDirectory(at: root.appending(path: "threads"), withIntermediateDirectories: true)
+
+        let state = TestAppState.make(root: root)
+        state.terminalHandleOverride = { _ in nil } // terminal tabs start no shell
+        state.inbox.appIsActive = { false }
+        state.inbox.windowIsKey = { false }
+        state.threads.now = { Self.clock }
+        state.askToCloseTerminals = { _, _ in Issue.record("asked unexpectedly"); return false }
+        state.selectSpace(work.id)
+        return Fixture(root: root, state: state, workID: work.id, folderID: folder.id, oneOff: oneOff.id,
+                       page: page.id, terminal: terminal.id, loose: loose.id)
+    }
+
+    func finish(_ f: Fixture) {
+        TestAppState.shutDown(f.state)
+        try? FileManager.default.removeItem(at: f.root)
+    }
+
+    /// The topic "Backlog pilot v2" on PLAT-451, entered in the front window in topic mode.
+    @discardableResult
+    func enterTopic(_ f: Fixture, stage: UUID? = nil) async throws -> UUID {
+        var set: [ThreadKey: String] = [.id: UUID().uuidString, .status: "open", .topic: "true",
+                                        .space: "GWB", .spaceID: f.workID.uuidString,
+                                        .folder: "PLAT-451", .folderID: f.folderID.uuidString,
+                                        .moved: OverviewModel.stamp(Self.clock), .created: OverviewModel.stamp(Self.clock)]
+        if let stage { set[.stage] = stage.uuidString }
+        let framed = try #require(ThreadFile.apply(ThreadPatch(set: set), to: ""))
+        let body = "\n# Backlog pilot v2\n\n## Where I left off\n*2026-12-06 18:00 · written by Singularity*\n- Allan left two comments on the PR\n"
+        try Data((framed + body).utf8).write(to: f.threads.appending(path: "plat-451.md"))
+        await f.state.threads.rescan()
+        let topic = try #require(f.state.threads.threads.first { $0.title == "Backlog pilot v2" })
+        f.state.setWindowMode(.topics, in: nil)
+        #expect(f.state.enterTopic(topic.id, in: nil) == .entered)
+        return topic.id
+    }
+
+    // MARK: - Rendering
+
+    /// `MainView` (or another view) in a window far off screen that is never made key.
+    func render(_ f: Fixture, _ view: AnyView = AnyView(MainView()), appearance: NSAppearance.Name = .aqua,
+                size: NSSize = NSSize(width: 1200, height: 760)) async throws -> (NSWindow, NSView) {
+        let window = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: size.width, height: size.height),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: appearance)
+        let host = NSHostingView(rootView: view.environment(f.state).frame(width: size.width, height: size.height))
+        window.contentView = host
+        window.orderFront(nil) // never made key or active
+        host.layoutSubtreeIfNeeded()
+        // Awaited, not `RunLoop.run`: a nested run loop in a synchronous test would pick up
+        // `MainRunLoopGuard`'s parked loop and never return.
+        try await Task.sleep(for: .milliseconds(300))
+        return (window, host)
+    }
+
+    func close(_ window: NSWindow) {
+        #expect(!window.isKeyWindow)
+        window.orderOut(nil)
+        window.close()
+    }
+
+    func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+    func hasTabList(_ view: NSView) -> Bool { all(view).contains { $0 is NSOutlineView } }
+    func newTopicFields(_ view: NSView) -> [NSTextField] {
+        all(view).compactMap { $0 as? NSTextField }.filter { $0.placeholderString == "New topic" }
+    }
+    func panes(_ view: NSView) -> [PaneContainerView] { all(view).compactMap { $0 as? PaneContainerView } }
+
+    // MARK: - Mode
+
+    /// R-19: a window record in topic mode whose Space has Topics off draws the classic layout.
+    @Test func modeFallsBackToClassicWhenSpaceIsOff() async throws {
+        let f = try make(topicsEnabled: false)
+        defer { finish(f) }
+        f.state.setWindowMode(.topics, in: nil)
+        #expect(f.state.browserLayout(in: nil) == .classic)
+        let (window, host) = try await render(f)
+        defer { close(window) }
+        #expect(hasTabList(host))
+        #expect(newTopicFields(host).isEmpty)
+    }
+
+    @Test func emptySpaceShowsNewTopicField() async throws {
+        let f = try make()
+        defer { finish(f) }
+        f.state.setWindowMode(.topics, in: nil)
+        #expect(f.state.browserLayout(in: nil) == .topics)
+        #expect(f.state.topicGroups(in: nil).isEmpty)
+        let (window, host) = try await render(f)
+        defer { close(window) }
+        #expect(!hasTabList(host))
+        // The sidebar's line and the centred one in the page's place.
+        #expect(newTopicFields(host).count == 2)
+        #expect(panes(host).isEmpty) // no tab drawn: no topic, no stage
+    }
+
+    // MARK: - The strip
+
+    @Test func stripListsItemsAndOneOffLast() async throws {
+        let f = try make()
+        defer { finish(f) }
+        try await enterTopic(f)
+        let items = f.state.topicStrip(in: nil)
+        #expect(items.map(\.tabID) == [f.page, f.terminal, f.oneOff])
+        #expect(items.map(\.isOneOff) == [false, false, true])
+        // Titles are cut to 40 characters.
+        #expect(TopicStrip.pillTitle("Spec draft that somebody linked in Slack yesterday") == "Spec draft that somebody linked in Slac…")
+        #expect(TopicStrip.pillTitle("Spec draft that somebody linked in Slack yesterday").count == 40)
+        #expect(TopicStrip.pillTitle("PR\u{202E} 3004") == "PR 3004")
+        // The terminal's dot (R-12).
+        #expect(TopicStrip.dotColor(.working) == .accentColor)
+        #expect(TopicStrip.dotColor(.waiting) == .orange)
+        #expect(TopicStrip.dotColor(.done) == .green)
+        #expect(TopicStrip.dotColor(.idle) == .gray)
+        #expect(TopicStrip.dotColor(nil) == .gray)
+        // Keep turns the one-off into a kept item, before the strip's end.
+        f.state.keepOneOff(f.oneOff)
+        #expect(f.state.topicStrip(in: nil).allSatisfy { !$0.isOneOff })
+    }
+
+    @Test func pillClickPutsOnStage() async throws {
+        let f = try make()
+        defer { finish(f) }
+        try await enterTopic(f)
+        f.state.closeStage(in: nil)
+        #expect(!f.state.stageIsOpen(in: nil))
+        // What a pill's button calls.
+        f.state.putOnStage(f.page, in: nil)
+        #expect(f.state.stageIsOpen(in: nil))
+        #expect(f.state.stageTabID(in: nil) == f.page)
+        #expect(f.state.selectedSpace?.selectedTabID == f.page)
+        let (window, host) = try await render(f)
+        defer { close(window) }
+        // The stage hosts the page's own pane, the same view a lone tab gets in classic mode.
+        #expect(panes(host).count == 1)
+        #expect(!hasTabList(host))
+    }
+
+    @Test func stageCloseShowsFullWidthStream() async throws {
+        let f = try make()
+        defer { finish(f) }
+        try await enterTopic(f, stage: f.page)
+        #expect(f.state.stageIsOpen(in: nil)) // entering opens the stage item
+        let (window, host) = try await render(f)
+        defer { close(window) }
+        #expect(panes(host).count == 1)
+        // What the stage's close button calls.
+        f.state.closeStage(in: nil)
+        #expect(!f.state.stageIsOpen(in: nil))
+        #expect(f.state.stageTabID(in: nil) == f.page) // the item stays the topic's stage
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(panes(host).isEmpty)
+        // The stream's width: all of it while closed, 40 % (at least 320 pt) while open.
+        #expect(TopicLayout.streamWidth(total: 1000, stageOpen: false) == 1000)
+        #expect(TopicLayout.streamWidth(total: 1000, stageOpen: true) == 400)
+        #expect(TopicLayout.streamWidth(total: 600, stageOpen: true) == 320)
+        #expect(TopicLayout.streamWidth(total: 300, stageOpen: true) == 300)
+    }
+
+    // MARK: - The sidebar
+
+    @Test func collapsedGroupsPersistInSettings() throws {
+        let f = try make()
+        // Only "waiting on you" is open by default (R-12).
+        #expect(f.state.topicGroupIsOpen(.waitingOnYou))
+        #expect(!f.state.topicGroupIsOpen(.waitingOnOthers))
+        #expect(!f.state.topicGroupIsOpen(.agentWorking))
+        // What a group header's button calls.
+        f.state.toggleTopicGroup(.waitingOnYou)
+        f.state.toggleTopicGroup(.agentWorking)
+        #expect(!f.state.topicGroupIsOpen(.waitingOnYou))
+        #expect(f.state.topicGroupIsOpen(.agentWorking))
+        #expect(Set(f.state.settings.collapsedTopicGroups) == ["waitingOnOthers", "waitingOnYou"])
+        // Saved in settings.json: a new app state on the same root reads it back.
+        TestAppState.shutDown(f.state)
+        let again = TestAppState.make(root: f.root)
+        defer {
+            TestAppState.shutDown(again)
+            try? FileManager.default.removeItem(at: f.root)
+        }
+        #expect(!again.topicGroupIsOpen(.waitingOnYou))
+        #expect(!again.topicGroupIsOpen(.waitingOnOthers))
+        #expect(again.topicGroupIsOpen(.agentWorking))
+        // A file without the key gets the default; an empty list stays empty (all open).
+        let missing = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        #expect(missing.collapsedTopicGroups == ["waitingOnOthers", "agentWorking"])
+        let empty = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"collapsedTopicGroups": []}"#.utf8))
+        #expect(empty.collapsedTopicGroups.isEmpty)
+    }
+
+    // MARK: - The strip's "+" (R-20)
+
+    @Test func plusLandsNewTabsInTheTopicFolder() async throws {
+        let f = try make()
+        defer { finish(f) }
+        try await enterTopic(f, stage: f.page)
+        let before = Set(f.work.tabs.map(\.id))
+        // What "+" calls: the palette, carrying the topic's folder.
+        f.state.showTopicPalette(in: nil)
+        #expect(f.state.palette == .newTab)
+        #expect(f.state.paletteTargetFolder == f.folderID)
+        let item = PaletteItem(id: "url", title: "Open", subtitle: "", hint: "", icon: .symbol("globe"),
+                               action: .openURL(URL(string: "about:blank")!))
+        PaletteResults.perform(item, mode: .newTab, state: f.state)
+        let made = try #require(f.work.tabs.first { !before.contains($0.id) })
+        #expect(f.work.tab(made.id)?.folderID == f.folderID)
+        #expect(f.work.tab(made.id)?.isOneOff == false) // every new tab is kept here
+        #expect(f.state.stageTabID(in: nil) == made.id)
+        #expect(f.state.stageIsOpen(in: nil))
+        #expect(f.state.paletteTargetFolder == nil)
+        // Any other palette carries no folder: its new tab lands where New Tab puts it.
+        f.state.showPalette(.newTab)
+        #expect(f.state.paletteTargetFolder == nil)
+        f.state.showTopicPalette(in: nil)
+        f.state.closePalette()
+        #expect(f.state.paletteTargetFolder == nil)
+    }
+
+    // MARK: - Pictures
+
+    /// Not a check: with SG_TOPIC_SNAPSHOT=<file.png> it writes the whole window in topic mode, a
+    /// topic with three pills and a page on the open stage, in light to that file and in dark to
+    /// `<file>-dark.png`.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SG_TOPIC_SNAPSHOT"] != nil))
+    func snapshot() async throws {
+        let target = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SG_TOPIC_SNAPSHOT"]!)
+        let f = try make()
+        defer { finish(f) }
+        f.state.inbox.terminalSignal(.notification(title: "x", body: "Which branch?"), tabID: f.terminal,
+                                     spaceID: f.workID, foregroundProgram: "claude")
+        try await enterTopic(f, stage: f.page)
+        func named(_ suffix: String) -> URL {
+            target.deletingLastPathComponent().appending(path: target.deletingPathExtension().lastPathComponent + suffix + ".png")
+        }
+        for (appearance, file) in [(NSAppearance.Name.aqua, target), (.darkAqua, named("-dark"))] {
+            let (window, host) = try await render(f, appearance: appearance)
+            try await Task.sleep(for: .milliseconds(500))
+            let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: rep)
+            close(window)
+            let png = try #require(rep.representation(using: .png, properties: [:]))
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try png.write(to: file)
+        }
+    }
+}
+}

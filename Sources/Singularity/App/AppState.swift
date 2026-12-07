@@ -209,6 +209,10 @@ final class AppState {
     /// A home whose action opened the "New terminal in" picker: the picker's choice takes its
     /// place (`PaletteResults.perform`); cancelling the picker forgets it. In memory only.
     @ObservationIgnored private var homeAwaitingPicker: UUID?
+    /// The topic folder the open palette's new tabs land in (the topic strip's "+"); nil for every
+    /// other palette. Set by `showPalette(_:intoFolder:)`, taken once by `PaletteItem.perform`
+    /// (`takePaletteTargetFolder`), cleared by any other `showPalette` and by `closePalette`.
+    @ObservationIgnored var paletteTargetFolder: UUID?
     /// Moves on whenever a Space's notes or artifact files may have changed, so a shown home reads
     /// its Recent list again. In memory only.
     private(set) var homeFilesRevision = 0
@@ -1422,10 +1426,13 @@ final class AppState {
 
     // MARK: - Palette
 
-    func showPalette(_ mode: PaletteMode) {
+    /// `intoFolder`: the topic strip's "+": what the palette makes (a page, a terminal, a note)
+    /// lands in that folder and goes on the topic's stage (`intoTopicFolder`).
+    func showPalette(_ mode: PaletteMode, intoFolder folderID: UUID? = nil) {
         closeWelcome()
         refreshPaletteNotes()
         homeAwaitingPicker = nil // a new palette is no home's picker (until `replacingHome` says so)
+        paletteTargetFolder = folderID
         palette = mode
     }
 
@@ -1434,6 +1441,7 @@ final class AppState {
     func closePalette() {
         palette = nil
         homeAwaitingPicker = nil
+        paletteTargetFolder = nil
     }
 
     /// The selected tab's full address, for web tabs only: what the address row's copy button and
@@ -1856,6 +1864,7 @@ final class AppState {
     }
 
     func showSplitPalette(_ edge: SplitEdge, beside tabID: UUID) {
+        paletteTargetFolder = nil
         palette = .splitWith(edge: edge, beside: tabID)
     }
 

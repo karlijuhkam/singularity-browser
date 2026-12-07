@@ -139,15 +139,19 @@ extension MainView {
         return PaletteLayout.frame(windowWidth: Double(windowWidth), pageLeading: leading, pageTrailing: trailing)
     }
 
-    /// The window's content: the overview (rail and overview) or the sidebar and the page, with the
-    /// ⌃⌘⌫ strip over the bottom of the front window while it is there.
+    /// The window's content: the overview (rail and overview); in topic mode the sidebar (its
+    /// topic list) and the topic view; else the sidebar and the page. The ⌃⌘⌫ strip goes over the
+    /// bottom of the front window while it is there.
     @ViewBuilder
     private func browser(windowWidth: CGFloat) -> some View {
         Group {
-            if state.showsOverview(in: windowID) {
+            let layout = state.browserLayout(in: windowID)
+            if layout == .overview {
                 overview(windowWidth: windowWidth)
             } else {
-                sidebarAndPage(windowWidth: windowWidth)
+                // One branch for topics and classic, so switching mode keeps the sidebar (and its
+                // slide-out state) as the same view; only the page's place and the tab list change.
+                sidebarAndPage(windowWidth: windowWidth, topics: layout == .topics)
             }
         }
         .overlay(alignment: .bottom) {
@@ -188,15 +192,19 @@ extension MainView {
         }
     }
 
+    /// `topics`: the topic view takes the page's place (the sidebar swaps its tab list for the
+    /// topic list by itself); hiding, sliding out, resizing and the plugin panel work as in classic.
     @ViewBuilder
-    private func sidebarAndPage(windowWidth: CGFloat) -> some View {
+    private func sidebarAndPage(windowWidth: CGFloat, topics: Bool) -> some View {
         let width = CGFloat(state.sidebarWidth)
         let hidden = state.sidebarHidden(in: windowID)
         // Only the front window's hidden sidebar slides out (one slide-out controller).
         let peeking = state.isFront(windowID) && state.sidebarPeek.isPeeking
         ZStack(alignment: .topLeading) {
             HStack(spacing: 0) {
-                ContentArea()
+                Group {
+                    if topics { TopicView() } else { ContentArea() }
+                }
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
                     .padding([.top, .bottom, .trailing], 8)

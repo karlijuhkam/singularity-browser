@@ -1,6 +1,11 @@
 import AppKit
 import SingularityCore
 
+/// What a browser window draws (`AppState.browserLayout(in:)`, `MainView.browser(windowWidth:)`).
+enum BrowserLayout: Equatable {
+    case overview, topics, classic
+}
+
 /// What `enterTopic` did.
 enum EnterTopicResult: Equatable {
     case entered
@@ -367,6 +372,80 @@ extension AppState {
             }
             self.scheduleSave()
         }
+    }
+
+    // MARK: - For the topic view
+
+    /// What a browser window draws: the overview, the topic view, or classic sidebar and page.
+    func browserLayout(in windowID: UUID?) -> BrowserLayout {
+        if showsOverview(in: windowID) { return .overview }
+        return windowMode(in: windowID) == .topics ? .topics : .classic
+    }
+
+    /// The window's topic's strip: its folder's tabs, kept ones first, one-off pages last.
+    func topicStrip(in windowID: UUID?) -> [TopicItem] {
+        selectedTopic(in: windowID).flatMap(topicItems)?.items ?? []
+    }
+
+    /// The window's topic's folder (where the strip's "+" puts new tabs).
+    func topicFolderID(in windowID: UUID?) -> UUID? {
+        guard case .resolved(_, let folderID) = selectedTopic(in: windowID)?.pointer else { return nil }
+        return folderID
+    }
+
+    /// The topic sidebar's group is open (not in `AppSettings.collapsedTopicGroups`).
+    func topicGroupIsOpen(_ kind: TopicGroupKind) -> Bool {
+        !settings.collapsedTopicGroups.contains(kind.rawValue)
+    }
+
+    /// A click on a group's header: folds or unfolds it, in every window (it is a setting).
+    func toggleTopicGroup(_ kind: TopicGroupKind) {
+        updateSettings { settings in
+            if settings.collapsedTopicGroups.contains(kind.rawValue) {
+                settings.collapsedTopicGroups.removeAll { $0 == kind.rawValue }
+            } else {
+                settings.collapsedTopicGroups.append(kind.rawValue)
+            }
+        }
+    }
+
+    /// The strip's "+": the palette, whose new tabs land in the window's topic folder.
+    func showTopicPalette(in windowID: UUID?) {
+        guard let folderID = topicFolderID(in: windowID) else { return }
+        showPalette(.newTab, intoFolder: folderID)
+    }
+
+    /// The palette's target folder, taken once (`PaletteItem.perform`).
+    func takePaletteTargetFolder() -> UUID? {
+        defer { paletteTargetFolder = nil }
+        return paletteTargetFolder
+    }
+
+    /// Runs a palette choice opened by the strip's "+" (`folderID`; nil: just run it). Tabs the
+    /// choice made in the folder's Space move into the folder, and the one selected (else the first)
+    /// goes on the topic's stage. Every new tab is kept: only pages opened from a link elsewhere
+    /// are one-off (plan 3). When the choice opened the palette again (the project picker), the
+    /// folder carries over to that palette's choice.
+    func intoTopicFolder(_ folderID: UUID?, _ action: () -> Void) {
+        guard let folderID, let spaceID = spaces.first(where: { $0.folder(folderID) != nil })?.id,
+              let before = space(spaceID).map({ Set($0.tabs.map(\.id)) }) else {
+            action()
+            return
+        }
+        action()
+        if palette != nil {
+            paletteTargetFolder = folderID
+            return
+        }
+        guard let after = space(spaceID) else { return }
+        let made = after.tabs.map(\.id).filter { !before.contains($0) }
+        guard !made.isEmpty else { return }
+        mutateSpace(spaceID) { space in
+            for id in made { space.moveTab(id, to: .folder(folderID), atRow: .max) }
+        }
+        let selected = space(spaceID)?.selectedTabID
+        let staged = made.first { $0 == selected } ?? made[0]
+        if spaceID == selectedSpaceID { putOnStage(staged, in: nil) }
     }
 
     // MARK: - One-off pages
