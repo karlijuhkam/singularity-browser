@@ -288,6 +288,7 @@ extension PluginManifest.Permissions {
         if openTerminals.contains(where: { !approved.openTerminals.contains($0) }) { return true }
         if notifications && !approved.notifications { return true }
         if ask && !approved.ask { return true }
+        if topics && !approved.topics { return true }
         return false
     }
 }

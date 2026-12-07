@@ -47,6 +47,10 @@ public struct PluginManifest: Codable, Equatable, Sendable {
         /// with the Space named only where it is switched on for the plugin. Needs a `panel`.
         /// Owner decision 2026-11-17.
         public var ask: Bool
+        /// The plugin may run one program per topic (`singularity.spawn(…, { topic })`), each under
+        /// its topic's Space account (`CLAUDE_CONFIG_DIR` set by the app). Needs `programs`, `browser`
+        /// and a `panel`. Plan 2 of the topic workspace.
+        public var topics: Bool
 
         /// Every program name whose path is pinned at approval.
         public var pinnedNames: Set<String> {
@@ -57,8 +61,10 @@ public struct PluginManifest: Codable, Equatable, Sendable {
                     commands: [String: [String]] = [:], network: [String] = [],
                     programs: [String] = [], programEnv: [String] = [],
                     frontTab: Bool = false, browser: Bool = false, terminals: Bool = false,
-                    openTerminals: [String] = [], notifications: Bool = false, ask: Bool = false) {
+                    openTerminals: [String] = [], notifications: Bool = false, ask: Bool = false,
+                    topics: Bool = false) {
             self.ask = ask
+            self.topics = topics
             self.openTerminals = openTerminals
             self.notifications = notifications
             self.pageAdditions = pageAdditions
@@ -83,7 +89,7 @@ public struct PluginManifest: Codable, Equatable, Sendable {
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Key.self)
             let known: Set<String> = ["pageAdditions", "fillForms", "commands", "network", "programs", "programEnv", "frontTab", "browser", "terminals",
-                                      "openTerminals", "notifications", "ask"]
+                                      "openTerminals", "notifications", "ask", "topics"]
             for key in c.allKeys where !known.contains(key.stringValue) {
                 throw PluginError.unknownPermission(key.stringValue)
             }
@@ -102,6 +108,7 @@ public struct PluginManifest: Codable, Equatable, Sendable {
             openTerminals = try field("openTerminals", [String]())
             notifications = try field("notifications", false)
             ask = try field("ask", false)
+            topics = try field("topics", false)
         }
     }
 
@@ -184,6 +191,7 @@ public struct PluginManifest: Codable, Equatable, Sendable {
         try validateOpenTerminals()
         try validatePanel()
         try validateAsk()
+        try validateTopics()
 
         for path in [background, page?.script, panel?.page].compactMap({ $0 }) {
             guard Self.isRegularFile(path, inside: folder) else { throw .missingFile(path) }
@@ -248,6 +256,15 @@ public struct PluginManifest: Codable, Equatable, Sendable {
     /// `ask` hands the text to the plugin's panel, so a plugin without one can't have it.
     private func validateAsk() throws(PluginError) {
         if permissions.ask, panel == nil { throw .askNeedsPanel }
+    }
+
+    /// `topics` runs a program per topic (`programs`), which reaches its topic through the door
+    /// (`browser`) and is shown in the plugin's page (`panel`).
+    private func validateTopics() throws(PluginError) {
+        guard permissions.topics else { return }
+        if permissions.programs.isEmpty { throw .topicsNeedProgram }
+        if !permissions.browser { throw .topicsNeedBrowser }
+        if panel == nil { throw .topicsNeedPanel }
     }
 
     /// No `.npmrc`; packages only as exact npm registry versions, pinned by a matching `bun.lock`

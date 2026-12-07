@@ -28,6 +28,10 @@ public enum PluginError: Error, Equatable, Sendable {
     case panelNeedsBackground
     /// `ask` without a `panel`: the asked text is shown and answered in the plugin's panel.
     case askNeedsPanel
+    /// `topics` without a program, without `browser`, or without a `panel`.
+    case topicsNeedProgram
+    case topicsNeedBrowser
+    case topicsNeedPanel
     case missingLockfile
     case pageSiteNotPermitted(String)
     /// A symlink inside a plugin folder (it could point outside the plugin); the path is relative.

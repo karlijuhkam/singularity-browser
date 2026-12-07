@@ -335,6 +335,7 @@ final class AppState {
         plugins.frontProvider = { [weak self] id in self?.pluginFront(id) ?? .hidden(.nothing) }
         plugins.browserServerProvider = { [weak self] in self?.browserServerDescription() ?? .null }
         plugins.terminalOpener = { [weak self] line in self?.openTerminal(typing: line) }
+        plugins.topicContextProvider = { [weak self] topic in self?.topicProgramContext(topic) }
         plugins.terminalIsOpen = { [weak self] tabID in self?.spaces.contains { $0.tab(tabID) != nil } ?? false }
         plugins.noticePoster = { [weak self] title, body in self?.inboxNotifier?.post(title: title, body: body) }
         // A plugin's Space switches change only what its own connection sees, never an outside agent's.

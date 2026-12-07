@@ -365,6 +365,8 @@ extension AppState {
                     self.closeTab(tabID, in: spaceID, confirmIfBusy: false)
                 }
             }
+            // Its agent goes with it (the plugin hears the exit as for any end).
+            self.plugins.stopTopicProgram(topic: id)
             self.topicMemory.forget(id)
             for index in self.windows.indices where self.windows[index].selectedTopicIDs.values.contains(id) {
                 self.windows[index].selectedTopicIDs = self.windows[index].selectedTopicIDs.filter { $0.value != id }
@@ -372,6 +374,23 @@ extension AppState {
             }
             self.scheduleSave()
         }
+    }
+
+    // MARK: - A topic's agent program
+
+    /// What a plugin with `topics` gets for a program it starts for `topicID`: the topic's Space,
+    /// that Space's Claude account folder (nil = the default account) and the topic folder's
+    /// project as its working folder (nil = the plugin's data folder). Nil, so the start is refused
+    /// as "not a topic", unless `topicID` is an open topic on a folder that exists, in a Space with
+    /// Topics on. The plugin chooses none of it.
+    func topicProgramContext(_ topicID: UUID) -> ProgramTopicContext? {
+        guard let thread = threads.threads.first(where: { $0.id == topicID }), TopicRules.isTopic(thread),
+              case .resolved(let spaceID, let folderID) = thread.pointer,
+              let space = space(spaceID), space.topicsEnabled,
+              TopicRules.topics(in: space, threads: [thread]).contains(where: { $0.id == topicID })
+        else { return nil }
+        return ProgramTopicContext(spaceID: spaceID, configFolder: space.claudeConfigFolder,
+                                   workingDirectory: space.effectiveProject(ofFolder: folderID)?.path)
     }
 
     // MARK: - A selection in topic mode

@@ -266,6 +266,13 @@ const storage = Object.freeze({
 // "a program is already running". A refused start emits "error" with the reason, then "exit" with
 // code 126.
 //
+// A plugin with permissions.topics may also pass { topic: "<topic id>" }: one program per topic,
+// at most 6 at once ("too many topic agents are running"), besides its own untagged one. The app
+// sets that program's CLAUDE_CONFIG_DIR from the topic's Space (removed for the default account)
+// and starts it in the topic folder's project, whatever env asked; an id that isn't an open topic
+// in a Space with Topics on is refused with "not a topic". The app may end a topic's program by
+// itself (the topic closed, its Space's account or Topics switch changed): "exit" comes as usual.
+//
 // Backpressure: the app sends at most about 1 MB of output that the plugin hasn't read yet. stdout
 // reports what its reader has taken (in _read), and the app reads the program further only then,
 // so a slow reader slows the program down instead of filling memory. The other way round there is
@@ -394,9 +401,11 @@ class SpawnedProgram {
 let nextProgramID = 1;
 const programs = new Map<number, SpawnedProgram>();
 
-function spawn(program: string, args: string[], options?: { env?: Record<string, string> }): SpawnedProgram {
-  if (typeof program !== "string" || !Array.isArray(args) || !args.every((a) => typeof a === "string")) {
-    throw new TypeError("spawn(program: string, args: string[], options?: { env?: Record<string, string> })");
+function spawn(program: string, args: string[], options?: { env?: Record<string, string>; topic?: string }): SpawnedProgram {
+  const topic = options?.topic;
+  if (typeof program !== "string" || !Array.isArray(args) || !args.every((a) => typeof a === "string")
+      || (topic !== undefined && typeof topic !== "string")) {
+    throw new TypeError("spawn(program: string, args: string[], options?: { env?: Record<string, string>, topic?: string })");
   }
   const environment: Record<string, string> = {};
   for (const [name, value] of Object.entries(options?.env ?? {})) {
@@ -405,7 +414,9 @@ function spawn(program: string, args: string[], options?: { env?: Record<string,
   const id = nextProgramID++;
   const spawned = new SpawnedProgram(id);
   programs.set(id, spawned);
-  send({ kind: "startProgram", programID: id, program, arguments: args, environment });
+  const message: Record<string, unknown> = { kind: "startProgram", programID: id, program, arguments: args, environment };
+  if (topic !== undefined) message.topic = topic;
+  send(message);
   return spawned;
 }
 

@@ -139,6 +139,10 @@ final class PluginManager {
     /// Opens a terminal tab with this line typed in and returns its id; nil when it couldn't (no
     /// Space, the welcome flow is open). Set by `AppState`. For a plugin with `openTerminals`.
     @ObservationIgnored var terminalOpener: ((String) -> UUID?)?
+    /// What the app knows of a topic a plugin with `topics` starts a program for (its Space, the
+    /// Space's Claude account folder, the topic folder's project); nil when it isn't an open topic
+    /// in a Space with Topics on. Set by `AppState`.
+    @ObservationIgnored var topicContextProvider: ((UUID) -> ProgramTopicContext?)?
     /// Is that tab still open? Set by `AppState`.
     @ObservationIgnored var terminalIsOpen: ((UUID) -> Bool)?
     /// The terminal tabs each plugin opened in this run, to cap how many are open at once.
@@ -361,6 +365,12 @@ final class PluginManager {
         let folder = paths.pluginsDirectory.appending(path: id, directoryHint: .isDirectory)
         let dataFolder = paths.pluginsDataDirectory(id)
         let runtime = runtime, host = host, approvals = launchApprovals, programs = programs
+        // Asked by the plugin's process on its reader thread when a topic program starts; the
+        // answer comes from the app's state, on the main thread (the process holds no lock then).
+        let topicContext: @Sendable (UUID) -> ProgramTopicContext? = { [weak self] topic in
+            let ask = { MainActor.assumeIsolated { self?.topicContextProvider?(topic) } }
+            return Thread.isMainThread ? ask() : DispatchQueue.main.sync(execute: ask)
+        }
         // Asking the login shell for its PATH takes seconds: start now, so the plugin's first
         // program start doesn't wait for it (once a shell answered, it is kept for the app run).
         if programs.allowed, scans[id]?.validManifest?.permissions.programs.isEmpty == false {
@@ -385,7 +395,8 @@ final class PluginManager {
             let process = PluginProcess(manifest: manifest, folder: folder, dataFolder: dataFolder, runtime: runtime,
                                         host: host, commandPaths: approval.commandPaths,
                                         programsAllowed: programs.allowed,
-                                        programEnvironment: programs.environment(allowed: manifest.permissions.programEnv))
+                                        programEnvironment: programs.environment(allowed: manifest.permissions.programEnv),
+                                        topicContext: manifest.permissions.topics ? topicContext : nil)
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.processLaunching(id, ref) } }
             return process
         }
@@ -680,15 +691,40 @@ final class PluginManager {
 
     // MARK: - The agent door (a plugin with `browser`)
 
-    /// The pid of the plugin's running program (`singularity.spawn`); nil when none runs.
-    func programPID(of id: String) -> pid_t? {
+    /// The pid of the plugin's running program (`singularity.spawn`) for `topic`, or its own
+    /// untagged one for nil; nil when none runs.
+    func programPID(of id: String, topic: UUID? = nil) -> pid_t? {
+        if let topic {
+            if let topicProgramPIDOverride { return topicProgramPIDOverride[id]?[topic] }
+            return supervisors[id]?.programPID(topic: topic)
+        }
         if let programPIDOverride { return programPIDOverride(id) }
         return supervisors[id]?.programPID
+    }
+
+    /// The plugin's running topic programs (a plugin with `topics`), by topic.
+    func topicPrograms(of id: String) -> [UUID: pid_t] {
+        if let topicProgramPIDOverride { return topicProgramPIDOverride[id] ?? [:] }
+        return supervisors[id]?.topicProgramPIDs ?? [:]
+    }
+
+    /// Ends the program of `topic` in every plugin that runs one (the topic was closed).
+    func stopTopicProgram(topic: UUID) {
+        for supervisor in supervisors.values { supervisor.stopTopicProgram(topic: topic) }
+    }
+
+    /// Ends every plugin's topic programs started under `spaceID` (its Claude account folder
+    /// changed, or Topics went off there). The next one starts under the Space's new settings.
+    func stopTopicPrograms(spaceID: UUID) {
+        for supervisor in supervisors.values { supervisor.stopTopicPrograms(spaceID: spaceID) }
     }
 
     /// Tests only (nil otherwise): stands in for the running program's pid, so a test can call the
     /// agent door's tools as a plugin's connection without Bun or a real program.
     @ObservationIgnored var programPIDOverride: ((String) -> pid_t?)?
+    /// Tests only (nil otherwise): plugin id → topic → its program's pid, standing in for
+    /// `programPID(of:topic:)` with a topic and for `topicPrograms(of:)`.
+    @ObservationIgnored var topicProgramPIDOverride: [String: [UUID: pid_t]]?
 
     /// The plugin whose own connection this is: `pid` (the agent socket's peer) is the running
     /// program of an approved plugin with the `browser` permission, or descends from it. Nil for

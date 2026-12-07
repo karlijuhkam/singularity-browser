@@ -70,8 +70,11 @@ public enum PluginWire: Codable, Equatable, Sendable {
     /// A line for the plugin's log (console output is turned into these by host.ts).
     case log(level: String, message: String)
     /// Asks the app to start a program from `permissions.programs` and keep it running. The plugin
-    /// picks `programID`; every later message about this program carries it.
-    case startProgram(programID: Int, program: String, arguments: [String], environment: [String: String])
+    /// picks `programID`; every later message about this program carries it. `topic`: the topic id
+    /// (a UUID string) the program is for, for a plugin with `permissions.topics`; nil for the
+    /// plugin's own program. Left out of the line when nil.
+    case startProgram(programID: Int, program: String, arguments: [String], environment: [String: String],
+                      topic: String? = nil)
     /// Bytes for the program's stdin, base64.
     case programInput(programID: Int, data: String)
     /// Closes the program's stdin (after the input sent before it).
@@ -94,7 +97,7 @@ public enum PluginWire: Codable, Equatable, Sendable {
 
     private enum Key: String, CodingKey {
         case kind, requestID, tabID, frameHost, payload, callID, result, command, arguments, level, message, name
-        case programID, program, environment, data, signal, status, reason, bytes
+        case programID, program, environment, data, signal, status, reason, bytes, topic
         case text, space
     }
 
@@ -139,7 +142,8 @@ public enum PluginWire: Codable, Equatable, Sendable {
             self = .startProgram(programID: try c.decode(Int.self, forKey: .programID),
                                  program: try c.decode(String.self, forKey: .program),
                                  arguments: try c.decode([String].self, forKey: .arguments),
-                                 environment: try c.decodeIfPresent([String: String].self, forKey: .environment) ?? [:])
+                                 environment: try c.decodeIfPresent([String: String].self, forKey: .environment) ?? [:],
+                                 topic: try c.decodeIfPresent(String.self, forKey: .topic))
         case "programInput":
             self = .programInput(programID: try c.decode(Int.self, forKey: .programID),
                                  data: try c.decode(String.self, forKey: .data))
@@ -218,12 +222,13 @@ public enum PluginWire: Codable, Equatable, Sendable {
             try c.encode(programID, forKey: .programID)
             try c.encode(status, forKey: .status)
             try c.encode(signal, forKey: .signal)
-        case let .startProgram(programID, program, arguments, environment):
+        case let .startProgram(programID, program, arguments, environment, topic):
             try c.encode("startProgram", forKey: .kind)
             try c.encode(programID, forKey: .programID)
             try c.encode(program, forKey: .program)
             try c.encode(arguments, forKey: .arguments)
             try c.encode(environment, forKey: .environment)
+            try c.encodeIfPresent(topic, forKey: .topic)
         case let .programInput(programID, data):
             try c.encode("programInput", forKey: .kind)
             try c.encode(programID, forKey: .programID)

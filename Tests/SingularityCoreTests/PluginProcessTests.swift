@@ -782,3 +782,297 @@ struct PluginProcessTests {
         #expect(supervisor.state == .stopped)
     }
 }
+
+// MARK: - Program slots and topic programs (no Bun needed)
+
+/// What a `PluginProcess` sends its plugin, recorded through the `onSend` seam. The tests call
+/// `handle(_:)` with what host.ts would send, so the process itself is never started.
+private final class SentRecorder: @unchecked Sendable {   // all state behind `lock`
+    private let lock = NSLock()
+    private var sent: [PluginWire] = []
+    func record(_ message: PluginWire) { lock.withLock { sent.append(message) } }
+    var all: [PluginWire] { lock.withLock { sent } }
+
+    /// `.programStarted` → "started", `.programFailed` → its reason; nil while neither came.
+    func answer(_ id: Int) -> String? {
+        for message in all {
+            if case .programStarted(id) = message { return "started" }
+            if case .programFailed(id, let reason) = message { return reason }
+        }
+        return nil
+    }
+
+    func exited(_ id: Int) -> Bool {
+        all.contains { if case .programExit(id, _, _) = $0 { true } else { false } }
+    }
+
+    /// Everything the program wrote to stdout, once it has exited.
+    func output(_ id: Int) -> String? {
+        guard exited(id) else { return nil }
+        var data = Data()
+        for case let .programOutput(pid, chunk) in all where pid == id { data.append(Data(base64Encoded: chunk) ?? Data()) }
+        return String(decoding: data, as: UTF8.self)
+    }
+}
+
+/// A temp folder with a plugin "slots" (`topics` or not; never started), its data folder and the
+/// fixture program, plus a spare folder for a topic's working folder.
+private struct SlotWorkspace {
+    let root: URL, plugin: URL, data: URL, program: URL, project: URL
+    func remove() { try? FileManager.default.removeItem(at: root) }
+
+    init(topics: Bool) throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appending(path: "sing-slot-\(UUID().uuidString)")
+        try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+        root = URL(filePath: try PluginProcess.realPath(temp), directoryHint: .isDirectory)
+        plugin = root.appending(path: "slots", directoryHint: .isDirectory)
+        data = root.appending(path: "data", directoryHint: .isDirectory)
+        project = root.appending(path: "project", directoryHint: .isDirectory)
+        program = root.appending(path: "fixture-program")
+        for folder in [plugin, data, project] { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        try Data("// never run".utf8).write(to: plugin.appending(path: "background.ts"))
+        try Data("<!doctype html>".utf8).write(to: plugin.appending(path: "panel.html"))
+        let permissions = topics
+            ? #""programs":["fixture"],"programEnv":["CLAUDE_CONFIG_DIR"],"browser":true,"topics":true"#
+            : #""programs":["fixture"],"programEnv":["CLAUDE_CONFIG_DIR"]"#
+        let json = #"{"id":"slots","name":"Slots","version":"1","description":"d","author":"a","background":"background.ts","panel":{"page":"panel.html","title":"Slots"},"permissions":{\#(permissions)}}"#
+        try Data(json.utf8).write(to: plugin.appending(path: "plugin.json"))
+        try fm.copyItem(at: fixtures.deletingLastPathComponent().appending(path: "echo-program.sh"), to: program)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+    }
+
+    func process(topicContext: (@Sendable (UUID) -> ProgramTopicContext?)?) throws -> (PluginProcess, SentRecorder) {
+        let process = PluginProcess(
+            manifest: try PluginManifest.load(from: plugin), folder: plugin, dataFolder: data, runtime: bunPath,
+            host: hostScript, commandPaths: ["fixture": program.path], programsAllowed: true,
+            programEnvironment: { requested in
+                ProgramEnvironment.make(home: "/private/tmp/sg-fixture-home", user: "fixture", loginPath: "/usr/bin:/bin",
+                                        tmpdir: "/private/tmp", appVersion: "test", requested: requested,
+                                        allowed: ["CLAUDE_CONFIG_DIR"])
+            },
+            topicContext: topicContext)
+        let recorder = SentRecorder()
+        process.onSend = { recorder.record($0) }
+        return (process, recorder)
+    }
+}
+
+private func start(_ process: PluginProcess, _ id: Int, mode: String = "echo", topic: UUID? = nil,
+                   rawTopic: String? = nil, environment: [String: String] = [:]) {
+    process.handle(.startProgram(programID: id, program: "fixture", arguments: [mode], environment: environment,
+                                 topic: rawTopic ?? topic?.uuidString))
+}
+
+private func environment(of text: String) -> (pwd: String, env: [String: String]) {
+    var lines = text.split(separator: "\n").map(String.init)
+    let pwd = lines.isEmpty ? "" : lines.removeFirst()
+    var env: [String: String] = [:]
+    for line in lines {
+        guard let eq = line.firstIndex(of: "=") else { continue }
+        env[String(line[..<eq])] = String(line[line.index(after: eq)...])
+    }
+    return (pwd, env)
+}
+
+@Suite struct TopicProgramSlotTests {
+    private let workSpace = UUID()
+
+    /// Every topic is a topic of `workSpace` on the default account, in the plugin's data folder.
+    private var anyTopic: @Sendable (UUID) -> ProgramTopicContext? {
+        let space = workSpace
+        return { _ in ProgramTopicContext(spaceID: space, configFolder: nil, workingDirectory: nil) }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func oldPluginsKeepOneSlot() async throws {
+        let ws = try SlotWorkspace(topics: false)
+        defer { ws.remove() }
+        let (process, sent) = try ws.process(topicContext: anyTopic)
+        defer { process.terminateNow() }
+        start(process, 1)
+        #expect(sent.answer(1) == "started")
+        #expect(process.programPID != nil)
+        start(process, 2)
+        #expect(sent.answer(2) == "a program is already running")
+        // A topic from a plugin without the permission is not a way to a second program.
+        start(process, 3, topic: UUID())
+        #expect(sent.answer(3) == "not allowed by the manifest")
+        #expect(process.topicProgramPIDs.isEmpty)
+        process.stop()
+        _ = try await waitFor("the program to exit") { sent.exited(1) ? true : nil }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func onePerTopic() async throws {
+        let ws = try SlotWorkspace(topics: true)
+        defer { ws.remove() }
+        let (process, sent) = try ws.process(topicContext: anyTopic)
+        defer { process.terminateNow() }
+        let a = UUID(), b = UUID()
+        start(process, 1, topic: a)
+        #expect(sent.answer(1) == "started")
+        start(process, 2, topic: a)
+        #expect(sent.answer(2) == "a program is already running for this topic")
+        start(process, 3, topic: b)
+        #expect(sent.answer(3) == "started")
+        // One untagged program besides the topics' (the plugin's own, like the Assistant's).
+        start(process, 4)
+        #expect(sent.answer(4) == "started")
+        start(process, 5)
+        #expect(sent.answer(5) == "a program is already running")
+        // The same programID twice is refused too.
+        start(process, 4, topic: UUID())
+        #expect(sent.all.filter { if case .programFailed(4, _) = $0 { true } else { false } }.count == 1)
+
+        let pids = process.topicProgramPIDs
+        #expect(Set(pids.keys) == [a, b])
+        #expect(process.programPID(topic: a) == pids[a])
+        #expect(process.programPID != nil)
+        #expect(process.programPID == process.programPID(topic: nil))
+        #expect(!pids.values.contains(process.programPID!))
+
+        // Stopping one topic's program leaves the others running and frees its slot.
+        process.stopTopicProgram(topic: a)
+        _ = try await waitFor("topic a's program to exit") { sent.exited(1) ? true : nil }
+        #expect(process.programPID(topic: a) == nil)
+        #expect(process.programPID(topic: b) != nil)
+        start(process, 6, topic: a)
+        #expect(sent.answer(6) == "started")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func seventhTopicProgramRefused() async throws {
+        let ws = try SlotWorkspace(topics: true)
+        defer { ws.remove() }
+        let (process, sent) = try ws.process(topicContext: anyTopic)
+        defer { process.terminateNow() }
+        #expect(PluginProcess.maxTopicPrograms == 6)
+        let topics = (0..<7).map { _ in UUID() }
+        for (i, topic) in topics.prefix(6).enumerated() {
+            start(process, i + 1, topic: topic)
+            #expect(sent.answer(i + 1) == "started")
+        }
+        start(process, 7, topic: topics[6])
+        #expect(sent.answer(7) == "too many topic agents are running")
+        // The untagged program is not counted.
+        start(process, 8)
+        #expect(sent.answer(8) == "started")
+        // Once one ends (the plugin stops its least recently used agent), the next may start.
+        process.handle(.killProgram(programID: 1, signal: "SIGTERM"))
+        _ = try await waitFor("the first program to exit") { sent.exited(1) ? true : nil }
+        start(process, 9, topic: topics[6])
+        #expect(sent.answer(9) == "started")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func topicEnvUsesSpaceAccountFolder() async throws {
+        let ws = try SlotWorkspace(topics: true)
+        defer { ws.remove() }
+        let space = workSpace
+        let withFolder = UUID(), defaultAccount = UUID(), missingProject = UUID()
+        let project = ws.project.path
+        let (process, sent) = try ws.process(topicContext: { topic in
+            switch topic {
+            case withFolder: ProgramTopicContext(spaceID: space, configFolder: "~/claude-work", workingDirectory: project)
+            case defaultAccount: ProgramTopicContext(spaceID: space, configFolder: nil, workingDirectory: nil)
+            case missingProject: ProgramTopicContext(spaceID: space, configFolder: "/Users/x/.claude-y",
+                                                     workingDirectory: project + "/gone")
+            default: nil
+            }
+        })
+        defer { process.terminateNow() }
+        let asked = ["CLAUDE_CONFIG_DIR": "/plugin/chose/this"]
+
+        // The Space's folder, ~ expanded with the program's HOME, whatever the plugin asked; in the project.
+        start(process, 1, mode: "env", topic: withFolder, environment: asked)
+        let first = environment(of: try await waitFor("env 1") { sent.output(1) })
+        #expect(first.env["CLAUDE_CONFIG_DIR"] == "/private/tmp/sg-fixture-home/claude-work")
+        #expect(first.pwd == project)
+
+        // The default account: no CLAUDE_CONFIG_DIR at all, even though the plugin asked; in the data folder.
+        start(process, 2, mode: "env", topic: defaultAccount, environment: asked)
+        let second = environment(of: try await waitFor("env 2") { sent.output(2) })
+        #expect(second.env["CLAUDE_CONFIG_DIR"] == nil)
+        #expect(second.pwd == ws.data.path)
+
+        // A project folder that is gone: the data folder instead.
+        start(process, 3, mode: "env", topic: missingProject)
+        let third = environment(of: try await waitFor("env 3") { sent.output(3) })
+        #expect(third.env["CLAUDE_CONFIG_DIR"] == "/Users/x/.claude-y")
+        #expect(third.pwd == ws.data.path)
+
+        // The untagged program keeps what the plugin asked for (the Assistant is unchanged).
+        start(process, 4, mode: "env", environment: asked)
+        let fourth = environment(of: try await waitFor("env 4") { sent.output(4) })
+        #expect(fourth.env["CLAUDE_CONFIG_DIR"] == "/plugin/chose/this")
+        #expect(fourth.pwd == ws.data.path)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func unusableAccountFolderRefused() throws {
+        let ws = try SlotWorkspace(topics: true)
+        defer { ws.remove() }
+        let space = workSpace
+        let relative = UUID(), withNUL = UUID()
+        let (process, sent) = try ws.process(topicContext: { topic in
+            switch topic {
+            case relative: ProgramTopicContext(spaceID: space, configFolder: "claude-work", workingDirectory: nil)
+            case withNUL: ProgramTopicContext(spaceID: space, configFolder: "/a\u{0}b", workingDirectory: nil)
+            default: nil
+            }
+        })
+        defer { process.terminateNow() }
+        start(process, 1, topic: relative)
+        #expect(sent.answer(1) == "the Space's Claude account folder can't be used")
+        start(process, 2, topic: withNUL)
+        #expect(sent.answer(2) == "the Space's Claude account folder can't be used")
+        #expect(process.topicProgramPIDs.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func notATopicRefused() throws {
+        let ws = try SlotWorkspace(topics: true)
+        defer { ws.remove() }
+        let known = UUID()
+        let space = workSpace
+        let (process, sent) = try ws.process(topicContext: { topic in
+            topic == known ? ProgramTopicContext(spaceID: space, configFolder: nil, workingDirectory: nil) : nil
+        })
+        defer { process.terminateNow() }
+        start(process, 1, topic: UUID())
+        #expect(sent.answer(1) == "not a topic")
+        start(process, 2, rawTopic: "not-a-uuid")
+        #expect(sent.answer(2) == "not a topic")
+        start(process, 3, rawTopic: "")
+        #expect(sent.answer(3) == "not a topic")
+        #expect(process.topicProgramPIDs.isEmpty)
+        #expect(process.programPID == nil)
+        start(process, 4, topic: known)
+        #expect(sent.answer(4) == "started")
+
+        // No way to ask the app at all: every topic is refused.
+        let (bare, bareSent) = try ws.process(topicContext: nil)
+        defer { bare.terminateNow() }
+        start(bare, 1, topic: known)
+        #expect(bareSent.answer(1) == "not a topic")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func stopTopicProgramsStopsOnlyThatSpace() async throws {
+        let ws = try SlotWorkspace(topics: true)
+        defer { ws.remove() }
+        let work = UUID(), home = UUID()
+        let w1 = UUID(), w2 = UUID(), h1 = UUID()
+        let (process, sent) = try ws.process(topicContext: { topic in
+            ProgramTopicContext(spaceID: topic == h1 ? home : work, configFolder: nil, workingDirectory: nil)
+        })
+        defer { process.terminateNow() }
+        start(process, 1, topic: w1)
+        start(process, 2, topic: w2)
+        start(process, 3, topic: h1)
+        start(process, 4)
+        #expect((1...4).allSatisfy { sent.answer($0) == "started" })
+        process.stopTopicPrograms(spaceID: work)
+        _ = try await waitFor("work's programs to exit") { sent.exited(1) && sent.exited(2) ? true : nil }
+        #expect(Set(process.topicProgramPIDs.keys) == [h1])
+        #expect(process.programPID != nil)
+        #expect(!sent.exited(3) && !sent.exited(4))
+        // stop() ends every program, tagged or not.
+        process.stop()
+        _ = try await waitFor("the rest to exit") { sent.exited(3) && sent.exited(4) ? true : nil }
+    }
+}

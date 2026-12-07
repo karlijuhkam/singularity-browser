@@ -44,6 +44,44 @@ public enum ProgramEnvironment {
     }
 }
 
+/// What the app knows about a topic when a plugin with `topics` starts a program for it (the app
+/// answers through `PluginProcess`'s `topicContext`; nil there means "not a topic"). The app decides
+/// all three; the plugin can't pass any of them.
+public struct ProgramTopicContext: Equatable, Sendable {
+    /// The Space the topic lives in (so a change of its account or Topics switch stops the program).
+    public var spaceID: UUID
+    /// The Space's Claude account folder (`Space.claudeConfigFolder`, `~` allowed); nil = the
+    /// default account, and then the program gets no `CLAUDE_CONFIG_DIR` at all.
+    public var configFolder: String?
+    /// The topic folder's project path (`~` allowed); nil = the plugin's data folder.
+    public var workingDirectory: String?
+
+    public init(spaceID: UUID, configFolder: String?, workingDirectory: String?) {
+        self.spaceID = spaceID
+        self.configFolder = configFolder
+        self.workingDirectory = workingDirectory
+    }
+
+    /// `~` and `~/…` expanded against `home`; anything else as it is.
+    public static func expand(_ path: String, home: String) -> String {
+        if path == "~" { return home }
+        if path.hasPrefix("~/") { return home + path.dropFirst(1) }
+        return path
+    }
+
+    /// `CLAUDE_CONFIG_DIR` for this topic: `.some(nil)` for the default account (removed), the
+    /// expanded folder otherwise; nil when the folder can't be used (not absolute after expanding,
+    /// or with a NUL), and then the program is not started rather than run on the default account.
+    public func configDirectory(home: String) -> String?? {
+        guard let folder = configFolder?.trimmingCharacters(in: .whitespacesAndNewlines), !folder.isEmpty else {
+            return .some(nil)
+        }
+        let expanded = Self.expand(folder, home: home)
+        guard expanded.hasPrefix("/"), !expanded.contains("\u{0}") else { return nil }
+        return .some(expanded)
+    }
+}
+
 /// Signal names on the wire.
 public enum ProgramSignal {
     /// The signal `killProgram` asks for: SIGTERM, SIGKILL or SIGINT; anything else is SIGTERM.

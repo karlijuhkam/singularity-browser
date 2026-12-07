@@ -17,6 +17,9 @@ import Foundation
 /// `singularity.spawn`): one program from `permissions.programs` at a time, at its pinned path,
 /// outside the sandbox, with the environment `programEnvironment` builds, in the data folder (see
 /// `RunningProgram`). It ends with the plugin: on `stop()`, `terminateNow()` and the plugin's exit.
+/// A plugin with `permissions.topics` may also run one program per topic (at most
+/// `maxTopicPrograms`) besides its own: the app answers which topic it is (`topicContext`) and sets
+/// that program's `CLAUDE_CONFIG_DIR` and working folder, whatever the plugin asked.
 ///
 /// Callbacks run on background threads, one at a time per stream but not on the main thread.
 /// A `PluginProcess` runs once; to restart, make a new one (`PluginSupervisor` does that).
@@ -46,6 +49,9 @@ public final class PluginProcess: @unchecked Sendable {
     static let maxProgramOutputChunk = 48 * 1024
     /// A program's stderr lines go to the plugin's log, cut to this many characters.
     static let maxProgramLogLine = 2000
+    /// Most topic programs one plugin with `topics` may run at once (its own untagged one is extra).
+    /// The plugin stops its least recently used idle agent before asking for more; this is the backstop.
+    public static let maxTopicPrograms = 6
 
     public let manifest: PluginManifest
     private let folder: URL
@@ -55,6 +61,7 @@ public final class PluginProcess: @unchecked Sendable {
     private let commandPaths: [String: String]
     private let programsAllowed: Bool
     private let programEnvironment: @Sendable (_ requested: [String: String]) -> [String: String]
+    private let topicContext: (@Sendable (UUID) -> ProgramTopicContext?)?
 
     private let lock = NSLock()
     private var _onReply: (@Sendable (Int, JSONValue) -> Void)?
@@ -65,9 +72,23 @@ public final class PluginProcess: @unchecked Sendable {
     private var _onBrowserServerRequest: (@Sendable (Int) -> Void)?
     private var _onAppRequest: (@Sendable (Int, String, JSONValue) -> Void)?
     private var _onProgramExit: (@Sendable () -> Void)?
-    /// The plugin's one program: reserved (`running` nil) while it starts, cleared when its exit
-    /// has been sent.
-    private var program: (id: Int, name: String, running: RunningProgram?)?
+    private var _onSend: (@Sendable (PluginWire) -> Void)?
+    /// One running program: reserved (`running` nil) while it starts, cleared when its exit has
+    /// been sent. `topic` and `space` are set for a topic's program.
+    private struct ProgramSlot {
+        let name: String
+        let topic: UUID?
+        let space: UUID?
+        var running: RunningProgram?
+        /// The app asked it to stop while it was still starting: it is ended once started.
+        var stopRequested = false
+    }
+    /// The plugin's programs by programID: without `topics` at most one; with it at most one
+    /// untagged plus one per topic.
+    private var programs: [Int: ProgramSlot] = [:]
+    /// Counts the app's stops of topic programs (`stopTopicProgram(s)`), so a start can tell that
+    /// one came between the app's answer about its topic and its reservation.
+    private var topicStops = 0
     private var _programUnreadPeak = 0
     private var process: Process?
     private var started = false
@@ -133,21 +154,44 @@ public final class PluginProcess: @unchecked Sendable {
     /// The most program output that was ever sent and not yet reported read (for tests).
     var programUnreadPeak: Int { lock.withLock { _programUnreadPeak } }
 
-    /// The pid of the plugin's running program (`singularity.spawn`); nil when none runs (not
-    /// started, still starting, or ended). The agent door uses it to recognise the plugin's own
-    /// connection: a peer that descends from this process.
-    public var programPID: pid_t? {
-        lock.withLock { program?.running }?.livePID
+    /// The pid of the plugin's own (untagged) running program (`singularity.spawn`); nil when none
+    /// runs (not started, still starting, or ended). The agent door uses it to recognise the
+    /// plugin's own connection: a peer that descends from this process. Never a topic's program.
+    public var programPID: pid_t? { programPID(topic: nil) }
+
+    /// The pid of the program for `topic` (nil: the plugin's own untagged one), while it runs.
+    public func programPID(topic: UUID?) -> pid_t? {
+        lock.withLock { programs.values.first { $0.topic == topic }?.running }?.livePID
+    }
+
+    /// Every running topic program's pid, by topic.
+    public var topicProgramPIDs: [UUID: pid_t] {
+        let running: [(UUID, RunningProgram)] = lock.withLock {
+            programs.values.compactMap { slot in slot.topic.flatMap { topic in slot.running.map { (topic, $0) } } }
+        }
+        var out: [UUID: pid_t] = [:]
+        for (topic, program) in running { if let pid = program.livePID { out[topic] = pid } }
+        return out
+    }
+
+    /// Tests only: sees every message `send` is given (also before `start()`, when it is dropped).
+    var onSend: (@Sendable (PluginWire) -> Void)? {
+        get { lock.withLock { _onSend } }
+        set { lock.withLock { _onSend = newValue } }
     }
 
     /// - Parameters:
     ///   - programsAllowed: false refuses every program start (`ProgramPolicy.spawnAllowed`).
     ///   - programEnvironment: builds a program's whole environment from the settings the plugin
     ///     asks for (already narrowed to the manifest's `programEnv`); see `ProgramEnvironment.make`.
+    ///   - topicContext: for a plugin with `topics`, what the app knows of a topic a program is
+    ///     asked for; nil (or a nil answer) refuses it as "not a topic". Called on a background
+    ///     thread, never while this object's lock is held; it may wait for the main thread.
     public init(manifest: PluginManifest, folder: URL, dataFolder: URL, runtime: URL, host: URL,
                 commandPaths: [String: String], programsAllowed: Bool = false,
                 programEnvironment: @escaping @Sendable (_ requested: [String: String]) -> [String: String]
-                    = PluginProcess.minimalProgramEnvironment) {
+                    = PluginProcess.minimalProgramEnvironment,
+                topicContext: (@Sendable (UUID) -> ProgramTopicContext?)? = nil) {
         self.manifest = manifest
         self.folder = folder
         self.dataFolder = dataFolder
@@ -156,6 +200,7 @@ public final class PluginProcess: @unchecked Sendable {
         self.commandPaths = commandPaths
         self.programsAllowed = programsAllowed
         self.programEnvironment = programEnvironment
+        self.topicContext = topicContext
     }
 
     /// The fixed part of `ProgramEnvironment` with the system's PATH and nothing the plugin asks
@@ -266,7 +311,7 @@ public final class PluginProcess: @unchecked Sendable {
             return self.process
         }
         if let process { end(process) }
-        runningProgram()?.end(drain: true)
+        for program in allRunningPrograms() { program.end(drain: true) }
     }
 
     /// Kills the process at once (SIGKILL) and closes its stdin; for app termination, where
@@ -282,7 +327,7 @@ public final class PluginProcess: @unchecked Sendable {
         input.close()
         if let process, process.isRunning { kill(process.processIdentifier, SIGKILL) }
         commandChildren.killAll()
-        runningProgram()?.killNow()
+        for program in allRunningPrograms() { program.killNow() }
     }
 
     /// Closes stdin, SIGTERM, and SIGKILL 2 s later if needed.
@@ -304,6 +349,7 @@ public final class PluginProcess: @unchecked Sendable {
     /// process is gone. If more than 16 MB is already waiting (the plugin has stopped reading),
     /// the message is dropped and the plugin is stopped.
     public func send(_ message: PluginWire) {
+        lock.withLock { _onSend }?(message)
         guard var line = try? JSONEncoder().encode(message) else { return }
         line.append(0x0A)   // JSONEncoder never emits a raw newline, so one message = one line
         guard !input.enqueue(line, limit: Self.maxPendingInput) else { return }
@@ -347,6 +393,11 @@ public final class PluginProcess: @unchecked Sendable {
             log("info", String(decoding: data, as: UTF8.self))
             return
         }
+        handle(message)
+    }
+
+    /// One message from the plugin (internal so tests can play host.ts's part without Bun).
+    func handle(_ message: PluginWire) {
         switch message {
         case let .reply(requestID, payload):
             lock.withLock { _onReply }?(requestID, payload)
@@ -354,8 +405,8 @@ public final class PluginProcess: @unchecked Sendable {
             log(level, text)   // log() maps unknown levels to "info"
         case let .runCommand(callID, command, arguments):
             runCommand(callID: callID, command: command, arguments: arguments)
-        case let .startProgram(programID, name, arguments, environment):
-            startProgram(programID: programID, name: name, arguments: arguments, requested: environment)
+        case let .startProgram(programID, name, arguments, environment, topic):
+            startProgram(programID: programID, name: name, arguments: arguments, requested: environment, topic: topic)
         case let .programInput(programID, data):
             writeProgramInput(programID: programID, base64: data)
         case let .closeProgramInput(programID):
@@ -378,7 +429,8 @@ public final class PluginProcess: @unchecked Sendable {
             }
         case .pageMessage, .commandResult, .panelMessage, .programStarted, .programFailed, .programOutput, .programExit,
              .frontChanged:
-            log("error", "ignored a message the app sends, not the plugin: \(String(decoding: data.prefix(200), as: UTF8.self))")
+            let line = (try? JSONEncoder().encode(message)).map { String(decoding: $0.prefix(200), as: UTF8.self) } ?? ""
+            log("error", "ignored a message the app sends, not the plugin: \(line)")
         case .ask:
             // Also only the app's to send; its text is never written to the log.
             log("error", "ignored an ask message: only the app sends those")
@@ -439,7 +491,9 @@ public final class PluginProcess: @unchecked Sendable {
     // MARK: - The running program
 
     /// Starts the program the plugin asks for, or answers `.programFailed` with the reason.
-    private func startProgram(programID: Int, name: String, arguments: [String], requested: [String: String]) {
+    /// `topic`: the topic it is for (a plugin with `topics`), else nil.
+    private func startProgram(programID: Int, name: String, arguments: [String], requested: [String: String],
+                              topic rawTopic: String?) {
         func refuse(_ reason: String) { send(.programFailed(programID: programID, reason: reason)) }
         guard programsAllowed else { return refuse("programs are off in a test copy") }
         guard manifest.permissions.programs.contains(name), let path = commandPaths[name] else {
@@ -447,43 +501,97 @@ public final class PluginProcess: @unchecked Sendable {
         }
         // Checked again at every start: the file at the pinned path may have been replaced.
         guard PluginLaunch.isAllowedProgram(path) else { return refuse("the program is missing or changed") }
-        enum Reservation { case reserved, busy, stopping }
-        let reservation: Reservation = lock.withLock {
-            if stopping { return .stopping }
-            if program != nil { return .busy }
-            program = (programID, name, nil)
-            return .reserved
+        // A topic: the app says which one it is (never under our lock: the answer may wait for the
+        // main thread, which reads `programPID`). A plugin without `topics` gets no second program
+        // by naming one, and a topic the app doesn't know never falls back to the untagged slot.
+        var context: ProgramTopicContext?
+        var topic: UUID?
+        if let rawTopic {
+            guard manifest.permissions.topics else { return refuse("not allowed by the manifest") }
+            guard let id = UUID(uuidString: rawTopic) else { return refuse("not a topic") }
+            topic = id
+        }
+        enum Reservation { case reserved, stopping, busy(String), stale }
+        var reservation = Reservation.stale
+        // A stop of topic programs between the app's answer and the reservation could leave this
+        // one running on settings that just changed (another account): then ask again.
+        for _ in 0..<3 {
+            let stopsBefore = lock.withLock { topicStops }
+            if let topic {
+                guard let found = topicContext?(topic) else { return refuse("not a topic") }
+                context = found
+            }
+            reservation = lock.withLock {
+                if stopping { return .stopping }
+                if topic != nil, topicStops != stopsBefore { return .stale }
+                if programs[programID] != nil { return .busy("a program is already running") }
+                if !manifest.permissions.topics {
+                    if !programs.isEmpty { return .busy("a program is already running") }
+                } else if let topic {
+                    if programs.values.contains(where: { $0.topic == topic }) {
+                        return .busy("a program is already running for this topic")
+                    }
+                    // Starting and stopping ones count too: their slot is taken until their exit.
+                    if programs.values.filter({ $0.topic != nil }).count >= Self.maxTopicPrograms {
+                        return .busy("too many topic agents are running")
+                    }
+                } else if programs.values.contains(where: { $0.topic == nil }) {
+                    return .busy("a program is already running")
+                }
+                programs[programID] = ProgramSlot(name: name, topic: topic, space: context?.spaceID)
+                return .reserved
+            }
+            if case .stale = reservation { continue }
+            break
         }
         switch reservation {
         case .stopping: return   // the plugin is going away; nobody would hear the answer
-        case .busy: return refuse("a program is already running")
+        case .busy(let reason): return refuse(reason)
+        case .stale: return refuse("the topic's settings are changing; try again")
         case .reserved: break
         }
         // Only the settings the manifest lists reach `programEnvironment`.
         let allowed = requested.filter { manifest.permissions.programEnv.contains($0.key) }
+        var environment = programEnvironment(allowed)
+        var directory = (try? Self.realPath(dataFolder)) ?? dataFolder.path
+        if let context {
+            let home = environment["HOME"] ?? NSHomeDirectory()
+            // The topic's Space decides the account, whatever the plugin asked for.
+            guard let configDirectory = context.configDirectory(home: home) else {
+                lock.withLock { programs[programID] = nil }
+                return refuse("the Space's Claude account folder can't be used")
+            }
+            environment["CLAUDE_CONFIG_DIR"] = configDirectory
+            // The topic folder's project, while it is a folder; else the data folder.
+            if let project = context.workingDirectory.map({ ProgramTopicContext.expand($0, home: home) }) {
+                var isDirectory: ObjCBool = false
+                if FileManager.default.fileExists(atPath: project, isDirectory: &isDirectory), isDirectory.boolValue {
+                    directory = project
+                }
+            }
+        }
         let running: RunningProgram
         do {
             running = try RunningProgram.start(
-                path: path, arguments: arguments, environment: programEnvironment(allowed),
-                directory: (try? Self.realPath(dataFolder)) ?? dataFolder.path,
+                path: path, arguments: arguments, environment: environment, directory: directory,
                 maxUnread: Self.maxProgramUnread, chunk: Self.maxProgramOutputChunk
             ) { [weak self] event in
                 self?.programEvent(event, programID: programID, name: name)
             }
         } catch {
-            lock.withLock { program = nil }
+            lock.withLock { programs[programID] = nil }
             return refuse(error.reason)
         }
-        let (stoppedMeanwhile, terminatedMeanwhile): (Bool, Bool) = lock.withLock {
-            program = (programID, name, running)
-            return (stopping, terminating)
+        let (stoppedMeanwhile, terminatedMeanwhile, stopRequested): (Bool, Bool, Bool) = lock.withLock {
+            programs[programID]?.running = running
+            return (stopping, terminating, programs[programID]?.stopRequested ?? false)
         }
         // stop() or terminateNow() came while it was starting and couldn't see it yet.
         if terminatedMeanwhile { running.killNow() }
         // Announced before any output can be read (`begin`), so the plugin hears of it first.
         send(.programStarted(programID: programID))
         running.begin()
-        if stoppedMeanwhile && !terminatedMeanwhile { running.end(drain: true) }
+        if (stoppedMeanwhile || stopRequested) && !terminatedMeanwhile { running.end(drain: true) }
     }
 
     private func programEvent(_ event: RunningProgram.Event, programID: Int, name: String) {
@@ -495,7 +603,7 @@ public final class PluginProcess: @unchecked Sendable {
             log("info", "\(name): " + String(line.prefix(Self.maxProgramLogLine)))
         case let .exit(status, signal):
             // Cleared before the plugin hears of the exit, so it may start the next one at once.
-            lock.withLock { if program?.id == programID { program = nil } }
+            lock.withLock { programs[programID] = nil }
             lock.withLock { _onProgramExit }?()
             send(.programExit(programID: programID, status: status, signal: signal.map(ProgramSignal.name)))
         }
@@ -511,12 +619,42 @@ public final class PluginProcess: @unchecked Sendable {
         running.end(drain: false)
     }
 
-    /// The running program, if there is one (and, given an id, only if it has that id).
-    private func runningProgram(_ id: Int? = nil) -> RunningProgram? {
-        lock.withLock {
-            guard let program, id == nil || program.id == id else { return nil }
-            return program.running
+    /// The running program with this id, if there is one.
+    private func runningProgram(_ id: Int) -> RunningProgram? {
+        lock.withLock { programs[id]?.running }
+    }
+
+    /// Every program that has started and not yet ended.
+    private func allRunningPrograms() -> [RunningProgram] {
+        lock.withLock { programs.values.compactMap(\.running) }
+    }
+
+    // MARK: - Stopping topic programs (the app's decision)
+
+    /// Ends the program of `topic`, if one runs or is starting (its topic was closed). The plugin
+    /// hears `.programExit` as for any end, and may start it again later.
+    public func stopTopicProgram(topic: UUID) {
+        stopPrograms { $0.topic == topic }
+    }
+
+    /// Ends every topic program started under `spaceID` (its Claude account folder changed, or
+    /// Topics went off there). The plugin's own untagged program is not touched.
+    public func stopTopicPrograms(spaceID: UUID) {
+        stopPrograms { $0.topic != nil && $0.space == spaceID }
+    }
+
+    private func stopPrograms(where matches: (ProgramSlot) -> Bool) {
+        let ending: [RunningProgram] = lock.withLock {
+            topicStops += 1
+            var ending: [RunningProgram] = []
+            for (id, slot) in programs where matches(slot) {
+                programs[id]?.stopRequested = true   // a slot still starting is ended once started
+                if let running = slot.running { ending.append(running) }
+            }
+            return ending
         }
+        // Its output is dropped: the app ended it, and an unread pipe must not hold up the exit.
+        for program in ending { program.end(drain: true) }
     }
 
     private func reportExit(_ status: Int32) {
@@ -526,8 +664,8 @@ public final class PluginProcess: @unchecked Sendable {
             return _onExit
         }
         input.close()
-        // The plugin is gone; its program goes too.
-        runningProgram()?.end(drain: true)
+        // The plugin is gone; its programs go too.
+        for program in allRunningPrograms() { program.end(drain: true) }
         callback?(status)
     }
 
@@ -771,6 +909,26 @@ public final class PluginSupervisor: @unchecked Sendable {
     /// The pid of the running process's program (`PluginProcess.programPID`); nil when none runs.
     public var programPID: pid_t? {
         lock.withLock { current }?.programPID
+    }
+
+    /// `PluginProcess.programPID(topic:)` of the running process.
+    public func programPID(topic: UUID?) -> pid_t? {
+        lock.withLock { current }?.programPID(topic: topic)
+    }
+
+    /// `PluginProcess.topicProgramPIDs` of the running process; empty when none runs.
+    public var topicProgramPIDs: [UUID: pid_t] {
+        lock.withLock { current }?.topicProgramPIDs ?? [:]
+    }
+
+    /// Passed on to the running process (`PluginProcess.stopTopicProgram`).
+    public func stopTopicProgram(topic: UUID) {
+        lock.withLock { current }?.stopTopicProgram(topic: topic)
+    }
+
+    /// Passed on to the running process (`PluginProcess.stopTopicPrograms`).
+    public func stopTopicPrograms(spaceID: UUID) {
+        lock.withLock { current }?.stopTopicPrograms(spaceID: spaceID)
     }
 
     /// Passes a message to the running process; dropped when none is running.

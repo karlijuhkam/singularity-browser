@@ -106,11 +106,16 @@ extension AppState {
         guard let current = space(spaceID),
               current.topicsEnabled != enabled || current.claudeConfigFolder != (folder.isEmpty ? nil : folder)
                 || current.topicConnectors != patterns else { return }
+        // Topics going off, or another account, ends the Space's topic agents: each runs under the
+        // account it was started with, so the next one starts under the new settings. A change of
+        // the connectors alone stops nothing.
+        let stopsAgents = (current.topicsEnabled && !enabled) || current.claudeConfigFolder != (folder.isEmpty ? nil : folder)
         mutateSpace(spaceID) {
             $0.topicsEnabled = enabled
             $0.claudeConfigFolder = folder.isEmpty ? nil : folder
             $0.topicConnectors = patterns
         }
+        if stopsAgents { plugins.stopTopicPrograms(spaceID: spaceID) }
     }
 
     static func connectorPatterns(_ text: String) -> [String] {

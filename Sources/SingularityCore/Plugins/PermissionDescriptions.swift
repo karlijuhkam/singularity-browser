@@ -52,6 +52,10 @@ public enum PermissionDescriptions {
         }
         if permissions.notifications { out.append("Shows notifications under its name") }
         if permissions.ask { out.append("Receives what you type into a new tab's Ask row") }
+        if permissions.topics {
+            out.append("Runs an agent for each topic in Spaces with Topics on, under that Space's Claude account; "
+                       + "it acts in the topic's terminals without asking")
+        }
         if let packages, !packages.packages.isEmpty {
             let n = packages.packages.count
             var line = "Installs \(n) \(n == 1 ? "package" : "packages") from the npm registry"
