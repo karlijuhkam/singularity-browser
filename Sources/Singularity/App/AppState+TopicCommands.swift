@@ -80,7 +80,13 @@ extension AppState {
     func startNewTopic(in windowID: UUID?) {
         guard topicsAvailable(in: windowID) else { return }
         if windowMode(in: windowID) != .topics { setWindowMode(.topics, in: windowID) }
-        newTopicFocusRequests += 1
+        newTopicFocusPending = true
+    }
+
+    /// True once for each "New Topic…": the caller then focuses its line.
+    func takeNewTopicFocus() -> Bool {
+        defer { newTopicFocusPending = false }
+        return newTopicFocusPending
     }
 
     /// The folder "Make Topic from Folder" would use from the palette: the selected tab's.
@@ -96,6 +102,10 @@ extension AppState {
     func setTopicSettings(spaceID: UUID, enabled: Bool, claudeFolder: String, connectors: String) {
         let folder = claudeFolder.trimmingCharacters(in: .whitespacesAndNewlines)
         let patterns = Self.connectorPatterns(connectors)
+        // No write for a Space whose Topics fields did not change (a classic Space saved as before).
+        guard let current = space(spaceID),
+              current.topicsEnabled != enabled || current.claudeConfigFolder != (folder.isEmpty ? nil : folder)
+                || current.topicConnectors != patterns else { return }
         mutateSpace(spaceID) {
             $0.topicsEnabled = enabled
             $0.claudeConfigFolder = folder.isEmpty ? nil : folder

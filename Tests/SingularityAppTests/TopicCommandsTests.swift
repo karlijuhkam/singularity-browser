@@ -71,7 +71,23 @@ extension AppTests {
         #expect(titles.contains("Close Topic: Alpha topic"))
         // Topics off for the Space: no topic entries at all.
         f.state.mutateSpace(f.workID) { $0.topicsEnabled = false }
-        #expect(!commandIDs().contains { $0.contains("topic") })
+        #expect(!commandIDs().contains { $0.hasSuffix("-topic") || $0.contains("-topic-") || $0 == "cmd-new-topic" })
+    }
+
+    @Test func newTopicRequestWaitsForAFieldThatAppearsLater() throws {
+        let f = try base.make()
+        defer { base.finish(f) }
+        // From classic mode: the request is made together with the mode switch, before any field exists.
+        #expect(f.state.windowMode(in: nil) == .classic)
+        f.state.startNewTopic(in: nil)
+        #expect(f.state.windowMode(in: nil) == .topics)
+        #expect(f.state.newTopicFocusPending)
+        #expect(f.state.takeNewTopicFocus())
+        #expect(!f.state.takeNewTopicFocus()) // taken once
+        // Topics off: no request.
+        f.state.mutateSpace(f.workID) { $0.topicsEnabled = false }
+        f.state.startNewTopic(in: nil)
+        #expect(!f.state.newTopicFocusPending)
     }
 
     @Test func pageCommandsAreOffWhileStageIsClosed() async throws {

@@ -72,7 +72,7 @@ struct OverviewDetail: View {
             detailButton("Open as Note", "E") { model.press(.openNote) }
             // A thread that has a Space and is not a topic yet (the folder is made if it has none).
             if hasSpace, thread.fields[.topic] != "true" {
-                detailButton("Make Topic", "") { state.makeTopic(fromThread: thread.id) }
+                detailButton("Make Topic", "Make this thread a topic") { state.makeTopic(fromThread: thread.id) }
                     .disabled(tooLarge)
             }
         }

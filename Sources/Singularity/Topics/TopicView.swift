@@ -210,10 +210,18 @@ struct NewTopicField: View {
         TextField("New topic", text: $line)
             .textFieldStyle(.roundedBorder)
             .focused($focused)
-            // The palette's "New Topic…".
-            .onChange(of: state.newTopicFocusRequests) { focused = true }
+            // The palette's "New Topic…": at once when the line is there, else when it appears
+            // (the request may be what switched the window into topic mode).
+            .onChange(of: state.newTopicFocusPending) { takeFocusIfAsked() }
+            .onAppear { takeFocusIfAsked() }
             .onSubmit {
                 if state.makeTopic(line: line, in: windowID) != nil { line = "" }
             }
+    }
+
+    private func takeFocusIfAsked() {
+        guard state.newTopicFocusPending else { return }
+        // Next turn: the field must be in the window before it can take focus.
+        DispatchQueue.main.async { if state.takeNewTopicFocus() { focused = true } }
     }
 }
