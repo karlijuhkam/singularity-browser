@@ -32,6 +32,9 @@ struct TopicView: View {
             VStack(spacing: 0) {
                 TopicHeader(topic: topic, space: space)
                 TopicStrip(space: space)
+                if state.topicTerminalsEndOnQuit(topic) {
+                    TopicTerminalNote(spaceID: space.id)
+                }
                 Divider()
                 GeometryReader { body in
                     HStack(spacing: 0) {

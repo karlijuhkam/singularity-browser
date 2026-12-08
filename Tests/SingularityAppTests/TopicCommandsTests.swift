@@ -153,6 +153,34 @@ extension AppTests {
         #expect(f.work.topicAgentBetweenMessages)
     }
 
+    /// Edit Space's herdr-core row under Topics: herdr-core off and `hc` found offers Keep Them;
+    /// `hc` not found says to install it; herdr-core on shows no row. `herdrLocator` is a fake:
+    /// the real `hc` is never looked for.
+    @Test func herdrOfferShowsOnlyWhenOffAndFound() throws {
+        let f = try base.make()
+        defer { base.finish(f) }
+        f.state.herdrLocator = { "/private/tmp/sg-no-hc/hc" }
+        #expect(f.state.topicTerminalOffer == .keep)
+        f.state.herdrLocator = { nil }
+        #expect(f.state.topicTerminalOffer == .install)
+        f.state.herdrLocator = { "/private/tmp/sg-no-hc/hc" }
+        f.state.updateSettings { $0.terminalUsesHerdrCore = true }
+        #expect(f.state.topicTerminalOffer == nil)
+        f.state.herdrLocator = { nil }
+        #expect(f.state.topicTerminalOffer == nil)
+    }
+
+    /// "Keep Them with herdr-core" switches the Settings switch on, as Settings → Terminal does.
+    @Test func keepThemSwitchesHerdrOn() throws {
+        let f = try base.make()
+        defer { base.finish(f) }
+        f.state.herdrLocator = { "/private/tmp/sg-no-hc/hc" }
+        #expect(!f.state.settings.terminalUsesHerdrCore)
+        f.state.keepTopicTerminalsWithHerdrCore()
+        #expect(f.state.settings.terminalUsesHerdrCore)
+        #expect(f.state.topicTerminalOffer == nil)
+    }
+
     /// R-38: Edit Space's connector list is built from what a topic plugin reported for the Space's
     /// account (name + URL), checked where the Space already stores that URL; every other stored
     /// pattern stays in the free text. Nothing reported: no rows, and the hint shows.

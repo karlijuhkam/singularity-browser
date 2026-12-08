@@ -113,7 +113,7 @@ final class HerdrWatcher {
     }
 
     private func start() {
-        guard let hc = HerdrCore.locate() else { return }
+        guard let hc = state?.herdrLocator() else { return }
         generation += 1
         let generation = generation
         let process = Process()

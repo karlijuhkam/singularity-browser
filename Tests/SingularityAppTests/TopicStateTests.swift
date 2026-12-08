@@ -1209,6 +1209,70 @@ extension AppTests {
         #expect(plainPopup.folderID == nil && !plainPopup.isOneOff)
     }
 
+    // MARK: - Terminals that stay (herdr-core)
+
+    /// The topic view's note: herdr-core off and a terminal tab in the topic. A topic with no
+    /// terminal, or herdr-core on, says nothing.
+    @Test func topicSaysTerminalsEndOnQuit() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f)
+        let alpha = try #require(f.state.threads.threads.first { $0.id == topics.alpha })
+        let beta = try #require(f.state.threads.threads.first { $0.id == topics.beta })
+        #expect(f.state.topicTerminalsEndOnQuit(alpha))
+        #expect(!f.state.topicTerminalsEndOnQuit(beta))
+        f.state.herdrLocator = { "/private/tmp/sg-no-hc/hc" }
+        f.state.updateSettings { $0.terminalUsesHerdrCore = true }
+        #expect(!f.state.topicTerminalsEndOnQuit(alpha))
+    }
+
+    /// Entering a topic with herdr-core on puts every terminal tab of the topic (also one in a
+    /// subfolder) through the path a terminal coming on screen takes, and none outside it. The
+    /// fakes (`terminalHandleOverride`) keep that path from starting anything; `herdrLocator` is a
+    /// fake, so no `hc` is ever run. With herdr-core off nothing is warmed (it would start shells).
+    @Test func enteringTopicWarmsItsTerminals() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let sub = Folder(name: "Sub")
+        let subTerminal = BrowserTab.terminal(workingDirectory: "~")
+        let betaTerminal = BrowserTab.terminal(workingDirectory: "~")
+        let looseTerminal = BrowserTab.terminal(workingDirectory: "~")
+        f.state.mutateSpace(f.workID) {
+            $0.folders.append(sub)
+            $0.moveFolder(sub.id, into: f.alphaID)
+            for tab in [subTerminal, betaTerminal, looseTerminal] { $0.append(tab) }
+            $0.moveTab(subTerminal.id, to: .folder(sub.id))
+            $0.moveTab(betaTerminal.id, to: .folder(f.betaID))
+        }
+        // A page on the stage: only warming may load a terminal here.
+        let topics = try await writeTopics(f, alphaStage: f.a1)
+        var loaded: Set<UUID> = []
+        f.state.terminalLoadedForTest = { loaded.insert($0) }
+
+        // herdr-core off: nothing.
+        f.state.herdrLocator = { "/private/tmp/sg-no-hc/hc" }
+        #expect(f.state.enterTopic(topics.alpha, in: nil) == .entered)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(loaded.isEmpty)
+
+        // herdr-core on: the topic's terminals, after entering.
+        f.state.updateSettings { $0.terminalUsesHerdrCore = true }
+        #expect(f.state.enterTopic(topics.beta, in: nil) == .entered)
+        try await waitUntil("beta's terminal warmed") { loaded.contains(betaTerminal.id) }
+        loaded = []
+        #expect(f.state.enterTopic(topics.alpha, in: nil) == .entered)
+        try await waitUntil("alpha's terminals warmed") { loaded.count >= 2 }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(loaded == [f.aTerminal, subTerminal.id])
+        #expect(!loaded.contains(looseTerminal.id))
+
+        // herdr-core on but no `hc`: nothing (the built-in terminal would start login shells).
+        f.state.herdrLocator = { nil }
+        loaded = []
+        f.state.warmTopicTerminals(topics.alpha)
+        #expect(loaded.isEmpty)
+    }
+
     /// A note's link inside a topic opens a one-off page; from a note in no topic, a kept one.
     @Test func noteLinkInTopicOpensOneOff() async throws {
         let f = try make()

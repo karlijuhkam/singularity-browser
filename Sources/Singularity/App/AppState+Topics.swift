@@ -248,7 +248,33 @@ extension AppState {
         }
         // Being in the topic counts from here, also for a topic with no tab (no selection to load).
         if front { feedThreadLeaves() }
+        // Its herdr-core terminals attach after the view is drawn: entering never waits on them.
+        Task { @MainActor [weak self] in self?.warmTopicTerminals(id) }
         return .entered
+    }
+
+    // MARK: - Terminals that stay (herdr-core)
+
+    /// Every terminal tab of the topic goes through the path a terminal coming on screen takes
+    /// (`loadTab`), so its live view is ready when the owner puts it on the stage. Only with
+    /// herdr-core terminals on and `hc` installed: the session then only runs `hc attach` for the
+    /// tab's own `sg-<tab id>` (or what that path already does for a shell that is gone). With the
+    /// built-in terminal it would start login shells the owner didn't open: nothing then. With
+    /// fakes in place (`terminalHandleOverride`) it starts nothing, as `loadTab` does.
+    func warmTopicTerminals(_ id: ThreadSummary.ID) {
+        guard settings.terminalUsesHerdrCore, herdrLocator() != nil,
+              let topic = threads.threads.first(where: { $0.id == id }), let (space, items) = topicItems(topic) else { return }
+        for item in items {
+            guard let tab = space.tab(item.tabID), tab.isTerminal else { continue }
+            loadTab(tab, in: space)
+        }
+    }
+
+    /// The topic view's note (`TopicTerminalNote`): herdr-core terminals are off and the topic has
+    /// a terminal tab, whose shell ends when Singularity quits.
+    func topicTerminalsEndOnQuit(_ topic: ThreadSummary) -> Bool {
+        guard !settings.terminalUsesHerdrCore, let (space, items) = topicItems(topic) else { return false }
+        return items.contains { space.tab($0.tabID)?.isTerminal == true }
     }
 
     /// Back through the topics this window visited (⌘[ in topic mode).

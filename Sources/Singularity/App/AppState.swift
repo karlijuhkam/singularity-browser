@@ -2366,6 +2366,10 @@ final class AppState {
 
     /// Tests only: replaces `terminalHandle` with fakes, so no test starts a shell.
     @ObservationIgnored var terminalHandleOverride: ((UUID) -> (any TerminalHandle)?)?
+    /// Where the owner's installed `hc` is, or nil (`HerdrCore.locate`). Tests replace it, so no
+    /// test looks for or runs the real `hc`: terminals, the child-terminal listener and the
+    /// topic offer (`topicTerminalOffer`) all ask here.
+    @ObservationIgnored var herdrLocator: () -> String? = { HerdrCore.locate() }
     /// Tests only: called where a terminal tab put on screen would make its session (and take its
     /// launcher command), while `terminalHandleOverride` keeps that session from being made.
     @ObservationIgnored var terminalLoadedForTest: ((UUID) -> Void)?

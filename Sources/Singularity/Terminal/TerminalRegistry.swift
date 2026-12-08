@@ -28,7 +28,7 @@ final class TerminalRegistry {
             font: state?.terminalFont ?? .monospacedSystemFont(ofSize: 13, weight: .regular),
             state: state,
             // Settings → Terminal: through the owner's herdr-core, when it is switched on and installed.
-            herdr: state?.settings.terminalUsesHerdrCore == true ? HerdrCore.locate() : nil,
+            herdr: state?.settings.terminalUsesHerdrCore == true ? state?.herdrLocator() : nil,
             // A launcher's command, for the tab's first shell only: taking it forgets it, so a
             // restarted shell (`restart`) gets nothing typed.
             initialCommand: state?.takePendingCommand(tab.id),
@@ -53,7 +53,7 @@ final class TerminalRegistry {
         let session = HerdrChildSession(
             address: address,
             // Nil in tests and wherever `hc` isn't installed: an empty view, nothing started.
-            hc: state?.settings.terminalUsesHerdrCore == true ? HerdrCore.locate() : nil,
+            hc: state?.settings.terminalUsesHerdrCore == true ? state?.herdrLocator() : nil,
             font: state?.terminalFont ?? .monospacedSystemFont(ofSize: 13, weight: .regular),
             onGone: { [weak self] in self?.state?.herdrChildGone(address) },
             onReattach: { [weak self] in self?.reattachChild(address) }
@@ -91,7 +91,7 @@ final class TerminalRegistry {
     func removeSessions(for tabIDs: [UUID]) {
         // A herdr-core tab that was not shown since launch has no session, but its shell (and
         // what runs under it) is still in herdr-core from before: closing the tab ends it too.
-        let hc = state?.settings.terminalUsesHerdrCore == true ? HerdrCore.locate() : nil
+        let hc = state?.settings.terminalUsesHerdrCore == true ? state?.herdrLocator() : nil
         for id in tabIDs {
             if let session = sessions.removeValue(forKey: id) {
                 session.tearDown()

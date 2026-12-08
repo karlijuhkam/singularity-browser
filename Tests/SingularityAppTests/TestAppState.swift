@@ -31,6 +31,8 @@ enum TestAppState {
         // The leave machine's 30 s timer: tests call `threadLeaveTick` themselves.
         state.leaveTimer?.invalidate()
         state.leaveTimer = nil
+        // Never look for (or run) the owner's `hc`: a test that needs one hands in a fake path.
+        state.herdrLocator = { nil }
         return state
     }
 
@@ -51,6 +53,8 @@ enum TestAppState {
         state.mcp?.stop()
         state.hookSocket?.stop()
         state.plugins.terminateAll()
+        // A test that switched herdr-core on (with a fake `hc`) leaves no listener retrying.
+        state.herdr.stop()
         state.artifacts.stopAll()
         state.threads.stop()
         state.captureHotKey.stop()
