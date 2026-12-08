@@ -253,7 +253,7 @@ public struct Inbox: Equatable, Sendable {
 
     /// A favorite's page raised a web notification.
     /// - Favorite looked at: nothing (no entry, no number), `.none`.
-    /// - Its entry has the same non-empty tag: title and body replaced, no count, `.changed`.
+    /// - Its entry has the same non-empty tag: title, body and page id replaced, no count, `.changed`.
     /// - Its entry otherwise: text replaced, count + 1, `arrived` = now, moved to the top of the
     ///   site entries, `.added` (same id).
     /// - No entry yet: a new one with count 1, `.added`.
@@ -270,6 +270,7 @@ public struct Inbox: Equatable, Sendable {
         if let tag = notice.tag, tag == shown.tag {
             shown.title = notice.title
             shown.body = notice.body
+            shown.pageID = notice.pageID   // onclick fires for the notice the entry shows
             entries[i].kind = .site(shown)
             return .changed
         }

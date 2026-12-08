@@ -60,7 +60,7 @@ import Testing
         var inbox = Inbox()
         guard case .added(let first) = inbox.noteSite(notice("Hi", "there", tag: "t"), siteName: "slack.com",
                                                       tab: facts(favorite), now: t0) else { Issue.record(); return }
-        let change = inbox.noteSite(notice("Hi again", "still there", tag: "t"), siteName: "slack.com",
+        let change = inbox.noteSite(notice("Hi again", "still there", tag: "t", id: 9), siteName: "slack.com",
                                     tab: facts(favorite), now: t0.addingTimeInterval(10))
         #expect(change == .changed)
         let entry = inbox.siteEntries.first
@@ -69,6 +69,7 @@ import Testing
         #expect(siteNotice(entry)?.count == 1)
         #expect(siteNotice(entry)?.title == "Hi again")
         #expect(siteNotice(entry)?.body == "still there")
+        #expect(siteNotice(entry)?.pageID == 9)   // onclick fires for the notice the entry shows
         #expect(entry?.arrived == t0)
     }
 
