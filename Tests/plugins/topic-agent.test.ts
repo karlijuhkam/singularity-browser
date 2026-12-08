@@ -633,6 +633,9 @@ test("systemPromptSaysUntrusted", () => {
   // An untitled New Chat topic is named from the owner's first message, through topic_update's title.
   expect(TOPIC_SYSTEM_PROMPT).toContain("New chat");
   expect(TOPIC_SYSTEM_PROMPT).toContain("topic_update's title");
+  // Only an untitled topic is named, at most 60 characters (the app refuses the rest).
+  expect(TOPIC_SYSTEM_PROMPT).toContain("at most 60 characters");
+  expect(TOPIC_SYSTEM_PROMPT).toContain("a named one keeps its name");
   expect(TOPIC_SYSTEM_PROMPT).toContain("topic_start_terminal");
   const options = sdkOptions({ connectors: [], cwd: "/work", browser: BROWSER });
   expect(options.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: TOPIC_SYSTEM_PROMPT });

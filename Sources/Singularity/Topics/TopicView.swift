@@ -53,12 +53,7 @@ struct TopicView: View {
             // fade (that would reload the page or flash blank).
             .animation(reduceMotion ? nil : Self.motion, value: stageOpen)
             .animation(reduceMotion ? nil : Self.motion, value: topic.id)
-            // Esc leaves focus, but only when no page, terminal or text field has the keyboard
-            // (`AppState.escapeInFocus` checks the window's first responder). No key monitor: a
-            // page or terminal that uses Esc keeps it.
-            .focusable()
-            .focusEffectDisabled()
-            .onExitCommand { state.escapeInFocus(in: windowID) }
+            // No Esc out of focus (owner's ruling): the ways out are Back to Classic and ⌃⌘T.
         } else {
             // Topics on and no topic picked (or none made yet): the one line that makes one.
             VStack(spacing: 10) {
@@ -81,9 +76,6 @@ struct TopicView: View {
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(.background)
-            .focusable()
-            .focusEffectDisabled()
-            .onExitCommand { state.escapeInFocus(in: windowID) }
         }
     }
 }
@@ -125,7 +117,7 @@ private struct TopicHeader: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-            // Out of focus: classic, the sidebar as it was, this topic's folder open (also Esc, ⌃⌘T).
+            // Out of focus: classic, the sidebar as it was, this topic's folder open (also ⌃⌘T).
             Button("Back to Classic") { state.leaveFocus(in: windowID) }
                 .controlSize(.small)
         }

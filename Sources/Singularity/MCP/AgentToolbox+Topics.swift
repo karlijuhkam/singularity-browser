@@ -27,6 +27,8 @@ extension AgentToolbox {
     static let accountUnusable = "The Space's Claude account folder can't be used, so no terminal was started."
     static let stageShown = "On the stage of the window that shows this topic."
     static let stageRemembered = "No window shows this topic now; it will be on the stage when the topic is opened."
+    static let titleRefused = "This topic already has a name. Only an untitled chat (\"New chat\" and a time) can be named; "
+        + "nothing was saved."
     static let updateMerged = "Saved: it is written together with your next changes within 10 seconds."
 
     // MARK: - Who gets them
@@ -92,8 +94,8 @@ extension AgentToolbox {
                  annotations: .init(readOnlyHint: false)),
             Tool(name: "topic_update",
                  description: "Update your topic's file: title (the topic's name: renames its heading and its folder; "
-                    + "one line, at most 80 characters; give an untitled \"New chat …\" topic a name from the owner's first "
-                    + "message), next (the next step), holder (me = the owner, agent = you, "
+                    + "one line, at most 60 characters; only for an untitled chat, whose name is \"New chat\" and a time: "
+                    + "name it from the owner's first message; a named topic refuses it), next (the next step), holder (me = the owner, agent = you, "
                     + "other = someone else), waiting_on (who, when other), left_off (where you left off), stage (a tab_id "
                     + "of your topic), sources (links or references, one line each, at most 50). Give only what changes; an "
                     + "empty next or waiting_on removes it. Texts are one line. At most one write per 10 seconds: changes "
@@ -397,6 +399,8 @@ extension AgentToolbox {
         case .success(let value): update = value
         case .failure(let refusal): throw ToolError(refusal.message)
         }
+        // Only an untitled chat may be named: otherwise the whole call is refused, nothing written.
+        if update.title != nil, !state.topicIsUntitledChat(topic) { throw ToolError(Self.titleRefused) }
         try await authorizeTopicAction(space, record)
         guard topicStillHolds(space, nil, record) else { throw Self.unknownTool(record.tool) }
         switch await state.offerTopicUpdate(update, topic: topic) {

@@ -73,7 +73,7 @@ import Testing
         #expect(TopicToolRules.cleanTitle("  Fix\nthe\u{0007} \u{202E}login\tbug  ") == "Fix the login bug")
         #expect(TopicToolRules.cleanTitle(" \n\t\u{0007} ") == nil)
         let long = try #require(TopicToolRules.cleanTitle(String(repeating: "t", count: 200)))
-        #expect(long.count == TopicToolRules.titleLimit)
+        #expect(long.count == TopicToolRules.titleLimit && TopicToolRules.titleLimit == 60)
         let update = try TopicToolRules.update(next: nil, holder: nil, waitingOn: nil, leftOff: nil, stage: nil,
                                                sources: nil, title: "Login\nbug").get()
         #expect(update.title == "Login bug")
@@ -89,6 +89,19 @@ import Testing
         let first = try TopicToolRules.update(next: nil, holder: nil, waitingOn: nil, leftOff: nil, stage: nil, sources: nil, title: "A").get()
         #expect(first.merging(withNext).title == "A")
         #expect(withNext.merging(first).title == "A")
+    }
+
+    /// Only New Chat's own heading counts as untitled ("New chat " and HH:mm, as it writes it).
+    @Test func untitledChatIsOnlyNewChatsHeading() {
+        let made = TopicToolRules.newChatTitle(at: Date(timeIntervalSince1970: 1_800_000_000),
+                                               timeZone: TimeZone(identifier: "UTC")!)
+        #expect(made == "New chat 08:00")
+        #expect(TopicToolRules.isUntitledChat(made))
+        #expect(TopicToolRules.isUntitledChat("New chat 23:59"))
+        for named in ["Login bug", "New chat", "New chat 1:05", "New chat 14:05 about X", "new chat 14:05",
+                      "New chat ab:cd", "New chat 14-05", "New chat １４:０５", " New chat 14:05"] {
+            #expect(!TopicToolRules.isUntitledChat(named), "\(named)")
+        }
     }
 
     @Test func updatesMergeLaterWins() throws {

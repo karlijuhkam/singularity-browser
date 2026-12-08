@@ -323,6 +323,35 @@ struct TopicPageTests {
         #expect(rig.state.chatFocusTopic == nil)
     }
 
+    /// A late chat box never takes the keyboard from what the owner clicked into meanwhile (a text
+    /// field, a terminal, another page): the request is dropped and the first responder stays.
+    @Test(.timeLimit(.minutes(2))) func chatFocusNeverTakesTheKeyboardFromTheOwner() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let a = rig.topics[0]
+        let pageA = try enter(rig, a)
+        try await waitForHello(pageA, a)
+        let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
+        let terminal = SingularityTerminalView(frame: NSRect(x: 0, y: 0, width: 200, height: 100))
+        let page = WKWebView(frame: NSRect(x: 0, y: 0, width: 100, height: 100))
+        for owner in [field, terminal, page] as [NSView] {
+            rig.window.contentView!.addSubview(owner)
+            #expect(rig.window.makeFirstResponder(owner))
+            let before = rig.window.firstResponder
+            rig.state.chatFocusTopic = a
+            #expect(rig.state.takeChatFocus(a, host: pageA))
+            #expect(rig.window.firstResponder === before)
+            #expect(rig.window.firstResponder !== pageA.webView)
+            #expect(rig.state.chatFocusTopic == nil)
+            owner.removeFromSuperview()
+        }
+        // Nobody has it (the window): taken.
+        rig.window.makeFirstResponder(nil)
+        rig.state.chatFocusTopic = a
+        #expect(rig.state.takeChatFocus(a, host: pageA))
+        #expect(rig.window.firstResponder === pageA.webView)
+    }
+
     @Test(.timeLimit(.minutes(2))) func switchingKeptTopicsDoesNotReload() async throws {
         let rig = try await makeRig()
         defer { finish(rig) }

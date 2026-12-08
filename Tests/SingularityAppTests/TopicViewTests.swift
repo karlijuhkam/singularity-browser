@@ -145,25 +145,38 @@ extension AppTests {
         #expect(!all(host).contains { $0 is NSSegmentedControl })
     }
 
-    /// Esc leaves focus only when no page, terminal or text field holds the keyboard.
-    @Test func escapeLeavesFocusOnlyWithoutAKeyboardOwner() async throws {
-        #expect(AppState.escapeLeavesFocus(firstResponder: nil))
-        #expect(AppState.escapeLeavesFocus(firstResponder: NSView()))
-        #expect(AppState.escapeLeavesFocus(firstResponder: NSWindow()))
-        #expect(!AppState.escapeLeavesFocus(firstResponder: NSTextView()))
+    /// The keyboard counts as free (New Chat's late chat box may take it) only while no page,
+    /// terminal or text field holds it.
+    @Test func keyboardIsFreeOnlyWithoutAKeyboardOwner() async throws {
+        #expect(AppState.keyboardIsFree(firstResponder: nil))
+        #expect(AppState.keyboardIsFree(firstResponder: NSView()))
+        #expect(AppState.keyboardIsFree(firstResponder: NSWindow()))
+        #expect(!AppState.keyboardIsFree(firstResponder: NSTextView()))
         let web = WKWebView(frame: .zero)
         let inside = NSView()
         web.addSubview(inside)
-        #expect(!AppState.escapeLeavesFocus(firstResponder: web))
-        #expect(!AppState.escapeLeavesFocus(firstResponder: inside))
-        #expect(!AppState.escapeLeavesFocus(firstResponder: SingularityTerminalView(frame: .zero)))
-        // In a test window (never key, no NSWindow of the app's): the check finds no responder of
-        // ours and leaves focus.
+        #expect(!AppState.keyboardIsFree(firstResponder: web))
+        #expect(!AppState.keyboardIsFree(firstResponder: inside))
+        #expect(!AppState.keyboardIsFree(firstResponder: SingularityTerminalView(frame: .zero)))
+    }
+
+    /// Owner's ruling: no Esc out of focus. The ways out are Back to Classic and ⌃⌘T; the topic
+    /// view has no exit command (nor the focusable wrapper it needed), in either branch. Esc sent to
+    /// the drawn view leaves the window in focus.
+    @Test func escapeDoesNotLeaveFocus() async throws {
+        let source = try String(contentsOf: URL(filePath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Sources/Singularity/Topics/TopicView.swift"), encoding: .utf8)
+        #expect(!source.contains(".onExitCommand"))
+        #expect(!source.contains(".focusable()"))
         let f = try make()
         defer { finish(f) }
         _ = try await enterTopic(f)
-        f.state.escapeInFocus(in: nil)
-        #expect(f.state.windowMode(in: nil) == .classic)
+        let (window, host) = try await render(f)
+        defer { close(window) }
+        let esc = #selector(NSResponder.cancelOperation(_:))
+        for view in all(host) where view.responds(to: esc) { view.cancelOperation(nil) }
+        #expect(f.state.windowMode(in: nil) == .topics)
     }
 
     @Test func emptySpaceShowsNewTopicField() async throws {

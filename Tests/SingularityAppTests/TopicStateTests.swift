@@ -128,10 +128,13 @@ extension AppTests {
         let f = try make(topicsEnabled: false)
         defer { finish(f) }
         f.state.setWindowMode(.topics, in: nil)
-        // The record says topics, but the Space has Topics off: the window stays classic.
+        // The Space has Topics off: focus doesn't hold (the record goes back to classic at once,
+        // the sidebar as it was), so switching Topics on later doesn't bring the window into topics.
         #expect(f.state.windowMode(in: nil) == .classic)
+        #expect(f.state.windowsForSaving().first { $0.id == f.state.frontWindowID }?.mode == .classic)
+        #expect(!f.state.sidebarHidden(in: nil))
         f.state.mutateSpace(f.workID) { $0.topicsEnabled = true }
-        #expect(f.state.windowMode(in: nil) == .topics)
+        #expect(f.state.windowMode(in: nil) == .classic)
     }
 
     // MARK: - Focus (owner correction: topics are a focus mode entered from classic)
@@ -314,6 +317,93 @@ extension AppTests {
         #expect(!ids.contains("cmd-new-chat"))
         f.state.mutateSpace(f.workID) { $0.topicsEnabled = true }
         #expect(PaletteResults.items(for: "", mode: .newTab, state: f.state).map(\.id).contains("cmd-new-chat"))
+    }
+
+    /// New Chat enters focus in the window it was given when it was asked, not in whichever window
+    /// is in front once the scan is done.
+    @Test func newChatResolvesItsWindowAtOnce() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let first = try #require(f.state.frontWindowID)
+        let id = try #require(f.state.newChat(in: nil))
+        let second = f.state.addWindow()
+        f.state.activateWindow(second)
+        await f.state.topicEntry?.value
+        #expect(f.state.windows.first { $0.id == first }?.mode == .topics)
+        #expect(f.state.windows.first { $0.id == second }?.mode == .classic)
+        #expect(f.state.selectedTopic(in: first)?.id == id)
+    }
+
+    /// A second New Chat before the first one's scan finished: the first entry is cancelled, the
+    /// second topic is the one entered and the one whose chat box gets the keyboard.
+    @Test func secondNewChatCancelsTheFirstEntry() async throws {
+        let f = try make()
+        defer { finish(f) }
+        _ = try #require(f.state.newChat(in: nil))
+        let firstEntry = try #require(f.state.topicEntry)
+        f.state.threads.now = { Self.clock.addingTimeInterval(60) }
+        let second = try #require(f.state.newChat(in: nil))
+        #expect(firstEntry.isCancelled)
+        #expect(f.state.chatFocusTopic == second)
+        await f.state.topicEntry?.value
+        #expect(f.state.selectedTopic(in: nil)?.id == second)
+        #expect(f.state.chatFocusTopic == second)
+    }
+
+    /// New Chat whose focus can't be entered (Topics went off before the scan was done): nobody
+    /// keeps a request for the keyboard.
+    @Test func newChatThatIsNotEnteredDropsTheKeyboardRequest() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let id = try #require(f.state.newChat(in: nil))
+        #expect(f.state.chatFocusTopic == id)
+        f.state.mutateSpace(f.workID) { $0.topicsEnabled = false }
+        await f.state.topicEntry?.value
+        #expect(f.state.windowMode(in: nil) == .classic)
+        #expect(f.state.chatFocusTopic == nil)
+    }
+
+    /// Topics switched off for the Space a window is focused in: focus ends properly there, in the
+    /// front window and in a background one (record classic, sidebar as it was, nothing
+    /// remembered), and stays ended when Topics come back on.
+    @Test func focusEndsWhenTopicsGoOff() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f)
+        let first = try #require(f.state.frontWindowID)
+        let second = f.state.addWindow()
+        f.state.activateWindow(second)
+        f.state.setFrontSidebarHidden(true)
+        #expect(f.state.enterFocus(topics.beta, in: second) == .entered)
+        f.state.activateWindow(first)
+        #expect(f.state.enterFocus(topics.alpha, in: first) == .entered)
+        #expect(f.state.sidebarHidden(in: first) && f.state.sidebarHidden(in: second))
+        f.state.mutateSpace(f.workID) { $0.topicsEnabled = false }
+        for (id, hidden) in [(first, false), (second, true)] {
+            let record = try #require(f.state.windows.first { $0.id == id })
+            #expect(record.mode == .classic)
+            #expect(f.state.sidebarHidden(in: id) == hidden)
+        }
+        #expect(f.state.windowsForSaving().allSatisfy { $0.sidebarHiddenBeforeFocus == nil })
+        f.state.mutateSpace(f.workID) { $0.topicsEnabled = true }
+        #expect(f.state.windowMode(in: first) == .classic && f.state.windowMode(in: second) == .classic)
+    }
+
+    /// A Space switch to a Space with Topics off ends focus: record classic, the sidebar back as it
+    /// was (here: hidden), nothing remembered; going back to the topic's Space stays classic.
+    @Test func focusEndsOnASwitchToASpaceWithTopicsOff() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f)
+        f.state.setFrontSidebarHidden(true)
+        #expect(f.state.enterFocus(topics.alpha, in: nil) == .entered)
+        f.state.userSelectSpace(f.otherID)
+        let front = try #require(f.state.frontWindowID)
+        #expect(f.state.windows.first { $0.id == front }?.mode == .classic)
+        #expect(f.state.sidebarHidden(in: nil))
+        #expect(f.state.windowsForSaving().first?.sidebarHiddenBeforeFocus == nil)
+        f.state.userSelectSpace(f.workID)
+        #expect(f.state.windowMode(in: nil) == .classic)
     }
 
     // MARK: - Entering
@@ -527,6 +617,8 @@ extension AppTests {
     @Test func spaceSwitchInTopicModeRepinsTheStage() async throws {
         let f = try make()
         defer { finish(f) }
+        // Other has Topics on too: a switch to a Space with Topics off ends focus.
+        f.state.mutateSpace(f.otherID) { $0.topicsEnabled = true }
         let (alpha, _) = try await writeTopics(f, alphaStage: f.a2)
         f.state.setWindowMode(.topics, in: nil)
         #expect(f.state.enterTopic(alpha, in: nil) == .entered)
@@ -543,6 +635,8 @@ extension AppTests {
     @Test func spaceSwitchPrefersTheFreeStageOverNothing() async throws {
         let f = try make()
         defer { finish(f) }
+        // Other has Topics on too: a switch to a Space with Topics off ends focus.
+        f.state.mutateSpace(f.otherID) { $0.topicsEnabled = true }
         let (alpha, _) = try await writeTopics(f, alphaStage: f.a2)
         let first = try #require(f.state.frontWindowID)
         f.state.setWindowMode(.topics, in: first)
@@ -560,7 +654,9 @@ extension AppTests {
         #expect(f.state.shownTabIDs(in: second) == [f.loose])
     }
 
-    @Test func topicsSwitchedOnRepinsTheStage() async throws {
+    /// Topics switched on for the Space doesn't put a classic window into focus or move its
+    /// selection: focus is entered by the owner only.
+    @Test func topicsSwitchedOnLeavesTheWindowClassic() async throws {
         let f = try make(topicsEnabled: false)
         defer { finish(f) }
         let (alpha, _) = try await writeTopics(f, alphaStage: f.a2)
@@ -570,8 +666,8 @@ extension AppTests {
         f.state.selectTab(f.loose) // classic: any tab
         #expect(f.work.selectedTabID == f.loose)
         f.state.mutateSpace(f.workID) { $0.topicsEnabled = true }
-        #expect(f.state.windowMode(in: nil) == .topics)
-        #expect(f.work.selectedTabID == f.a2)
+        #expect(f.state.windowMode(in: nil) == .classic)
+        #expect(f.work.selectedTabID == f.loose)
     }
 
     // MARK: - Two windows

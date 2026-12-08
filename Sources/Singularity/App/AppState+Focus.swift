@@ -7,7 +7,7 @@ import WebKit
 /// correction: topics are a focus mode entered from classic"). Classic is home: a topic's folder
 /// there has a Focus button, ⌃⌘T focuses the topic of the selected tab's folder (else the window's
 /// last topic), and New Chat makes an untitled topic and focuses it. Every way in goes through
-/// `enterFocus`, every way out (Back to Classic, Esc, ⌃⌘T) through `leaveFocus`. The window's
+/// `enterFocus`, every way out (Back to Classic, ⌃⌘T, Topics off) through `leaveFocus`. The window's
 /// mode is still `WindowMode.topics`; `setWindowMode` hides and restores the sidebar.
 extension AppState {
     // MARK: - Classic: which folders are topics
@@ -83,7 +83,7 @@ extension AppState {
 
     // MARK: - Going out
 
-    /// Back to Classic (the header's button, the stage note's, Esc, ⌃⌘T): the window is classic
+    /// Back to Classic (the header's button, the stage note's, ⌃⌘T): the window is classic
     /// again with its sidebar as it was before focus, the topic's folder (and the folders around
     /// it) expanded, and the stage item selected. A tab in no topic the window was naming
     /// ("Not in this topic") stays selected instead: that is the tab the owner wants to look at.
@@ -116,19 +116,20 @@ extension AppState {
         }
     }
 
-    /// Esc in the topic view (`.onExitCommand`): leaves focus only when no page, terminal or text
-    /// field has the keyboard (`escapeLeavesFocus`). WebKit hands keys a page didn't use back up
-    /// the responder chain, so the check is on the window's first responder, not on who sent it.
-    func escapeInFocus(in windowID: UUID?) {
-        guard windowMode(in: windowID) == .topics else { return }
-        let responder = (windowID ?? frontWindowID).flatMap { nsWindow(for: $0) }?.firstResponder
-        guard Self.escapeLeavesFocus(firstResponder: responder) else { return }
-        leaveFocus(in: windowID)
+    /// Focus ends in every window whose record is in topics but whose Space has Topics off (a Space
+    /// switch, Topics switched off in Edit Space, a deleted Space): the record goes back to classic
+    /// and the sidebar comes back as it was, as with Back to Classic. Without this the window would
+    /// look classic but keep a hidden sidebar and come back in focus later. From `reconcileWindows`,
+    /// which ends every change of Spaces and windows.
+    func leaveFocusWhereTopicsOff() {
+        let stuck = windows.filter { $0.mode == .topics && shownSpace(in: $0.id)?.topicsEnabled != true }.map(\.id)
+        for id in stuck { leaveFocus(in: id) }
     }
 
     /// False while the keyboard is in a web view (a stage page, the stream page with its chat box),
-    /// a terminal or a text field or view (its field editor), or anything inside one of those.
-    static func escapeLeavesFocus(firstResponder: NSResponder?) -> Bool {
+    /// a terminal or a text field or view (its field editor), or anything inside one of those: the
+    /// owner is typing there, and New Chat's late chat box must not take it (`takeChatFocus`).
+    static func keyboardIsFree(firstResponder: NSResponder?) -> Bool {
         guard let responder = firstResponder else { return true }
         if responder is NSText { return false }
         var view = responder as? NSView
@@ -176,10 +177,7 @@ extension AppState {
     /// The untitled topic's name: "New chat" and the time, e.g. "New chat 14:05". The agent
     /// renames it from the owner's first message (`topic_update`'s `title`).
     func newChatTitle(at date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "HH:mm"
-        return "New chat " + formatter.string(from: date)
+        TopicToolRules.newChatTitle(at: date)
     }
 
     /// New Chat (sidebar, palette, ⇧⌥⌘N): an untitled topic in the window's Space at once (a
@@ -203,6 +201,11 @@ extension AppState {
         guard chatFocusTopic == topicID else { return true }
         guard let window = host.webView.window else { return false }
         chatFocusTopic = nil
+        // Only while nobody has the keyboard yet (nothing, the window, the topic view): never from a
+        // terminal, a page or a text field the owner clicked into while the page was on its way.
+        let responder = window.firstResponder
+        let inChatPage = (responder as? NSView).map { $0 === host.webView || $0.isDescendant(of: host.webView) } ?? false
+        guard inChatPage || responder === window || Self.keyboardIsFree(firstResponder: responder) else { return true }
         window.makeFirstResponder(host.webView)
         host.post(.object(["type": .string("focus")]))
         return true

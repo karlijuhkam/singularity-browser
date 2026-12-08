@@ -254,6 +254,8 @@ extension AppState {
     /// Applies the one-place rule to every window but the front one. Called at the end of every
     /// change of Spaces or selection, in the same turn, so SwiftUI never draws one tab twice.
     func reconcileWindows() {
+        // Also with one window: a Space switch or Topics going off ends focus there.
+        leaveFocusWhereTopicsOff()
         guard !reconcilingWindows, windows.count > 1 else { return }
         reconcilingWindows = true
         defer { reconcilingWindows = false }
@@ -265,6 +267,8 @@ extension AppState {
         stateFileDirty = true
         scheduleSave()
         loadBackgroundWindows()
+        // A window moved off a deleted Space may now show one with Topics off.
+        leaveFocusWhereTopicsOff()
     }
 
     /// Makes the tabs on screen in windows other than the front one live (web views, shells,

@@ -9,8 +9,10 @@ public enum TopicToolRules {
     /// `next` and `waiting_on`, and each `sources` line.
     public static let textLimit = 1000
     public static let leftOffLimit = 4000
-    /// `title`: the thread's `# heading` and the topic folder's name.
-    public static let titleLimit = 80
+    /// `title`: the thread's `# heading` and the topic folder's name (as `makeTopic`'s 60).
+    public static let titleLimit = 60
+    /// An untitled topic's heading is this and the time New Chat made it ("New chat 14:05").
+    public static let newChatPrefix = "New chat "
     public static let maxSources = 50
     /// At most this many `topic_start_terminal`s a minute per topic.
     public static let startsPerMinute = 5
@@ -95,7 +97,9 @@ public enum TopicToolRules {
         }
 
         /// Only these keys and sections: never the status, topic, the Space or folder id, or any
-        /// other line. A `title` renames the `# heading` and the `folder` key (the folder's name).
+        /// other line. A `title` renames the `# heading` and the `folder` key (the folder's name); the
+        /// app adds the folder's id in the same write (`folder-id`), so the new name can never point
+        /// the topic at another folder of that name.
         public var patch: ThreadPatch {
             var patch = ThreadPatch()
             func put(_ key: ThreadKey, _ value: String?) {
@@ -139,10 +143,28 @@ public enum TopicToolRules {
     }
 
     /// A topic's new name: newlines, tabs and other control or invisible characters gone
-    /// (`InboxText.clean`), spaces collapsed and trimmed, at most 80 characters; nil when nothing is left.
+    /// (`InboxText.clean`), spaces collapsed and trimmed, at most 60 characters; nil when nothing is left.
     public static func cleanTitle(_ text: String) -> String? {
         let clean = InboxText.clean(text, limit: titleLimit).trimmingCharacters(in: .whitespacesAndNewlines)
         return clean.isEmpty ? nil : clean
+    }
+
+    /// New Chat's heading for a topic made at `date`: "New chat HH:mm" (24 h, the Mac's time zone).
+    public static func newChatTitle(at date: Date, timeZone: TimeZone = .current) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "HH:mm"
+        return newChatPrefix + formatter.string(from: date)
+    }
+
+    /// Is `title` still New Chat's untitled heading ("New chat " and HH:mm)? Only such a topic
+    /// may be named by its agent (`topic_update`'s `title`); a named one keeps its name.
+    public static func isUntitledChat(_ title: String) -> Bool {
+        guard title.hasPrefix(newChatPrefix) else { return false }
+        let time = Array(title.dropFirst(newChatPrefix.count))
+        guard time.count == 5, time[2] == ":" else { return false }
+        return [0, 1, 3, 4].allSatisfy { time[$0].isASCII && time[$0].isNumber }
     }
 
     /// At most one write per `window` seconds for one topic. A write that comes sooner is merged

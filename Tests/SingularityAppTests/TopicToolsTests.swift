@@ -171,6 +171,18 @@ extension AppTests {
         func file(_ name: String) -> String {
             (try? String(contentsOf: threadsFolder.appending(path: name), encoding: .utf8)) ?? ""
         }
+        /// Makes alpha an untitled New Chat topic ("New chat 10:00"); `nameOnly` also drops its
+        /// `folder-id`, so its folder is found by name only (as `makeTopic(fromThread:)` writes it).
+        func untitleAlpha(nameOnly: Bool = false) async throws {
+            var text = file("alpha.md").replacingOccurrences(of: "# alpha topic", with: "# New chat 10:00")
+            if nameOnly {
+                text = text.split(separator: "\n", omittingEmptySubsequences: false)
+                    .filter { !$0.hasPrefix("folder-id:") }.joined(separator: "\n")
+            }
+            try Data(text.utf8).write(to: threadsFolder.appending(path: "alpha.md"))
+            await state.threads.rescan()
+            #expect(state.threads.threads.first { $0.id == alpha }?.title == "New chat 10:00")
+        }
         func log() -> [AgentLogEntry] { AgentLogStore(file: state.paths.agentLogFile("work")).loadRecent() }
         func logText() -> String { (try? String(contentsOf: state.paths.agentLogFile("work"), encoding: .utf8)) ?? "" }
 
@@ -589,11 +601,13 @@ extension AppTests {
     }
 
     /// `title` (owner correction, New Chat): renames the thread's `# heading`, its `folder` key and
-    /// the topic's folder; cleaned to one line of at most 80 characters; logged by field name only;
-    /// empty after cleaning is no change. The other topic's folder and file are untouched.
+    /// the topic's folder, with the folder's id written alongside; cleaned to one line of at most 60
+    /// characters; logged by field name only; empty after cleaning is no change. The other topic's
+    /// folder and file are untouched.
     @Test func updateTitleRenamesHeadingAndFolder() async throws {
         let rig = try await Rig()
         defer { rig.tearDown() }
+        try await rig.untitleAlpha()
         let betaBefore = rig.file("beta.md")
         let betaName = rig.work.folder(rig.betaFolder)?.name
         let long = String(repeating: "x", count: 120)
@@ -602,7 +616,7 @@ extension AppTests {
         let file = ThreadFile(text: rig.file("alpha.md"))
         let title = try #require(file.title)
         #expect(title.hasPrefix("Fix the login bug x"))
-        #expect(title.count == TopicToolRules.titleLimit)
+        #expect(title.count == 60)
         #expect(!title.contains("\n") && !title.contains("\u{0007}"))
         #expect(file.fields[.folder] == title)
         #expect(file.fields[.folderID] == rig.alphaFolder.uuidString)
@@ -623,12 +637,57 @@ extension AppTests {
         #expect(text(empty) == "Nothing to update.")
         #expect(rig.file("alpha.md") == before)
         #expect(rig.work.folder(rig.alphaFolder)?.name == title)
+        // Named now: a second title is refused, and so is the whole call (its next too).
+        let again = await rig.call("topic_update", ["title": "Another name", "next": "n2"])
+        #expect(again.isError == true && text(again) == AgentToolbox.titleRefused, "got \(text(again))")
+        #expect(rig.file("alpha.md") == before)
+        #expect(rig.work.folder(rig.alphaFolder)?.name == title)
+    }
+
+    /// Ruling: the agent may rename only an untitled chat. A topic with a name of its own (the rig's
+    /// "alpha topic") refuses `title` and the rest of that call; nothing is written or renamed.
+    @Test func updateTitleRefusedForANamedTopic() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let before = rig.file("alpha.md")
+        let folderName = rig.work.folder(rig.alphaFolder)?.name
+        let result = await rig.call("topic_update", ["title": "Hijack", "next": "n"])
+        #expect(result.isError == true && text(result) == AgentToolbox.titleRefused, "got \(text(result))")
+        #expect(rig.file("alpha.md") == before)
+        #expect(rig.work.folder(rig.alphaFolder)?.name == folderName)
+        // Without a title the same call goes through.
+        #expect(text(await rig.call("topic_update", ["next": "n"])) == "Saved.")
+    }
+
+    /// CRITICAL (review): a title must never move the topic, or its agent's scope, to another folder.
+    /// A name-only topic (no `folder-id`) titled with the name of another folder stays on its own
+    /// folder (its id is written with the name), and the other folder is left alone.
+    @Test func updateTitleNeverMovesTheTopicToAnotherFolder() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        try await rig.untitleAlpha(nameOnly: true)
+        #expect(rig.state.topicScopeFolder(rig.alpha, spaceID: rig.workID) == rig.alphaFolder)
+        let other = Folder(name: "Other place")
+        rig.state.mutateSpace(rig.workID) { $0.folders.append(other) }
+        let result = await rig.call("topic_update", ["title": "Other place"])
+        #expect(result.isError != true && text(result) == "Saved.", "got \(text(result))")
+        let file = ThreadFile(text: rig.file("alpha.md"))
+        #expect(file.fields[.folderID] == rig.alphaFolder.uuidString)
+        #expect(file.fields[.folder] == "Other place")
+        await rig.state.threads.rescan()
+        let thread = try #require(rig.state.threads.threads.first { $0.id == rig.alpha })
+        #expect(thread.pointer == .resolved(spaceID: rig.workID, folderID: rig.alphaFolder))
+        #expect(rig.state.topicScopeFolder(rig.alpha, spaceID: rig.workID) == rig.alphaFolder)
+        #expect(rig.work.folder(rig.alphaFolder)?.name == "Other place")
+        let otherNow = try #require(rig.work.folder(other.id))
+        #expect(otherNow.name == "Other place" && otherNow.parentID == other.parentID)
     }
 
     /// A title merged within the 10 s window renames the folder when the merged write lands.
     @Test func updateTitleMergedRenamesFolderOnFlush() async throws {
         let rig = try await Rig()
         defer { rig.tearDown() }
+        try await rig.untitleAlpha()
         rig.state.topicTools.updateWindow = 0.5
         #expect(text(await rig.call("topic_update", ["next": "one"])) == "Saved.")
         #expect(text(await rig.call("topic_update", ["title": "Renamed later"])) == AgentToolbox.updateMerged)

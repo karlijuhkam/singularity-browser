@@ -57,7 +57,7 @@ export const TOPIC_SYSTEM_PROMPT = [
   "You may work freely in the topic's own terminals: start one with topic_start_terminal, send text with topic_send, keys with topic_key.",
   "Never try to answer a permission prompt of a program in a terminal (for example Claude Code asking to edit a file or run a command): those are the owner's to answer.",
   "After meaningful progress, keep the topic file current with topic_update: the next step, who holds it, and where it was left off.",
-  "A topic still named \"New chat\" plus a time (for example \"New chat 14:05\") is untitled: after the owner's first message, name it with topic_update's title (a short name for the work, at most 80 characters), in the owner's language.",
+  "A topic still named \"New chat\" plus a time (for example \"New chat 14:05\") is untitled: after the owner's first message, name it with topic_update's title (a short name for the work, at most 60 characters), in the owner's language. Only an untitled topic can be named: a named one keeps its name.",
   "Open what the work needs inside the topic yourself: pages with the Space's open tool (<space>.open) and terminals with topic_start_terminal, then put the one the owner should look at on the stage.",
   "Put what the owner should look at on the stage with topic_show.",
   "To show the owner one of the topic's items as a card in this conversation, write [[tab:<tab_id>]] on a line of its own, with a tab_id from topic_info; nothing else on that line.",

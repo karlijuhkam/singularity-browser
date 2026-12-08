@@ -259,7 +259,7 @@ final class MCPHub {
             + "you see its Space and only the tabs in the topic's folder. topic_info tells you about the topic and its "
             + "tabs; topic_update keeps its file current (its title, next step, holder, waiting on, where you left off, "
             + "the stage, sources). A topic named \"New chat\" and a time is untitled: after the owner's first message, "
-            + "give it a short name with topic_update's title, and open the pages (<space>.open) and terminals "
+            + "give it a short name with topic_update's title (only an untitled topic can be named; a named one keeps its name), and open the pages (<space>.open) and terminals "
             + "(topic_start_terminal) the work needs. In the topic's terminals you may start a terminal with a command line (topic_start_terminal), "
             + "send text and Return (topic_send) and press Esc or Ctrl-C (topic_key) without asking. You never answer a "
             + "permission prompt of a program in a terminal and never a question it holds: those are the user's; your "

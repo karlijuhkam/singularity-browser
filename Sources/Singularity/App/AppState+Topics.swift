@@ -286,13 +286,20 @@ extension AppState {
             return nil
         }
         let threads = self.threads
-        if entersFocus { chatFocusTopic = id }
+        // The window now, not when the scan is done: the owner may have clicked into another one.
+        let window = windowID ?? frontWindowID
+        // A second New Chat (or new topic) before the first one's scan finished wins: the first
+        // one's entry is dropped, and so is its request for the keyboard.
+        topicEntry?.cancel()
+        chatFocusTopic = entersFocus ? id : nil
         topicEntry = Task { [weak self] in
             await threads.rescan()
+            guard !Task.isCancelled, let self else { return }
             if entersFocus {
-                self?.enterFocus(id, in: windowID)
+                // Not entered (the Space's Topics went off, the topic is gone): nobody takes the keyboard.
+                if self.enterFocus(id, in: window) != .entered, self.chatFocusTopic == id { self.chatFocusTopic = nil }
             } else {
-                self?.enterTopic(id, in: windowID)
+                self.enterTopic(id, in: window)
             }
         }
         return id
@@ -481,6 +488,12 @@ extension AppState {
         else { return nil }
         return ProgramTopicContext(spaceID: spaceID, configFolder: space.claudeConfigFolder,
                                    workingDirectory: space.effectiveProject(ofFolder: folderID)?.path)
+    }
+
+    /// Is the topic's heading still New Chat's "New chat HH:mm"? Only then may its agent name it.
+    func topicIsUntitledChat(_ topicID: UUID) -> Bool {
+        guard let thread = threads.threads.first(where: { $0.id == topicID }) else { return false }
+        return TopicToolRules.isUntitledChat(thread.title)
     }
 
     /// The folder a topic's agent is scoped to (`TopicScope`): the topic's folder while
@@ -782,10 +795,18 @@ extension AppState {
         if let stage = update.stage, topicTabIDs(topicID, spaceID: context.spaceID)?.contains(stage) != true {
             update.stage = nil
         }
-        switch await threads.apply(update.patch, to: topicID) {
+        // The folder the topic is on now, taken before the write: after it, a name-only pointer
+        // could resolve to another folder that already has the new name.
+        let folderID = topicScopeFolder(topicID, spaceID: context.spaceID)
+        // Only an untitled chat is named, checked again here (a merged write comes 10 s later).
+        if update.title != nil, folderID == nil || !topicIsUntitledChat(topicID) { update.title = nil }
+        var patch = update.patch
+        if update.title != nil, let folderID { patch.set[.folderID] = folderID.uuidString }
+        guard patch != ThreadPatch() else { return true }
+        switch await threads.apply(patch, to: topicID) {
         case .written, .unchanged:
-            // A new name renames the topic's folder too (after the file: a failed write renames nothing).
-            if let title = update.title, let folderID = topicScopeFolder(topicID, spaceID: context.spaceID) {
+            // A new name renames that folder too, and only it (after the file: a failed write renames nothing).
+            if let title = update.title, let folderID {
                 mutateSpace(context.spaceID) { space in
                     if let index = space.folders.firstIndex(where: { $0.id == folderID }) { space.folders[index].name = title }
                 }
