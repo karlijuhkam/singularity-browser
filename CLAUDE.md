@@ -80,6 +80,8 @@ notifications for threads or suggestions.
   - **Untrusted.** Everything from connectors, pages, terminals and files stays untrusted text; the system prompt and the door's instructions say so, and the stream page draws it as text.
   - Don't loosen these without the owner.
 
+**Scope change (owner decision, 2026-12-08):** favorites and their notifications are in (spec `docs/superpowers/specs/2026-12-08-favorites-design.md`, its "As built" section overrides the design). A favorite is a web tab in a grid above the classic sidebar's Topics section, per Space, at most 12, always loaded; it can't be closed (only Remove from Favorites). Its page's `Notification` is a stand-in only on the site it was made on, and its notifications are a banner, a `site` inbox entry and a number on its tile. This widens the agent inbox's scope (2026-11-12) to hold favorites' notifications, a new kind of entry that counts in the tray only (never in "needs you", the Dock, the home or the overview). Not a tab type; still out: Web Push, service-worker notifications, notification actions and sounds, favorites shared between Spaces.
+
 ## Hard constraints
 - Swift + SwiftUI (AppKit where SwiftUI falls short). No Electron, no web-based app chrome.
 - WKWebView only. macOS 15.4+ (since 2026-11-17, for `WKWebExtension`), Apple Silicon first.
@@ -144,13 +146,14 @@ Sources/
                      AgentCaller (outside agent or a plugin's connection: which Spaces, the texts a plugin is told),
                      AgentConnect (Connect rows: add/remove commands, reading the "singularity" entry from the
                      agents' config files, translocation rule)
-    Inbox/           InboxEntry (InboxKind, InboxQuestion, InboxApproval), Inbox (the list and every rule: signals,
+    Inbox/           InboxEntry (InboxKind incl. `site` entries (favorites), InboxQuestion, InboxApproval), Inbox (the list and every rule: signals,
                      held requests, looked-at, leaving, order, counts), RunningAgents (which terminals have an agent in front, the rail's counts), InboxSignals (StatusRecord, TerminalSignal,
                      TabFacts, InboxRules, OSC 9/777 payloads, notification text), InboxText (clean-up of untrusted
                      text), ClaudeHook (hook input → question/permission/stop, replies, the helper's wire line),
                      ClaudeHookSettings (our three hooks in ~/.claude/settings.json and each Space account's settings.json:
                      text in, text out; which file; `accountFolders`),
                      InboxHookRow (what Settings → Agents' "Show questions in the inbox" row says)
+    Favorites/       Favorites (a favorite's site, the title count, the notice's cleaning, the banner limit, the crash delay, launch loading)
     Onboarding/      Onboarding.swift: OnboardingFlow (step sequence, the jump after an Arc import) and FirstRun
                      (brand-new launch? may re-slug?)
     Threads/         ThreadFile (ThreadKey, ThreadFields, ThreadPatch: parse and patch a thread file as text in, text
@@ -187,12 +190,14 @@ Sources/
                      (the overview mode, Go, close/undo, P's place picker, leave notes, the launch rule, the threads
                      folder setting and its move, the capture shortcut setting)
     Sidebar/         HerdrChildRows (a terminal tab's child terminals under its row, the marks, the strip under a shown child),
-                     Space rail, tab list (pinned / folders / open), editors; SpaceFields (name, colour, folder:
+                     FavoritesGrid (the tiles above Topics), Space rail, tab list (pinned / folders / open), editors; SpaceFields (name, colour, folder:
                      shared by Edit Space and the welcome flow), ProjectsEditor (Edit Space's project list; ProjectTag),
                      EmojiField, LauncherViews (bottom-row buttons, the two logos as SVG text, the Settings editor),
                      SidebarChrome (SidebarPeekController, the edge strip, the width strip), SidebarDragHandle (click + drag
                      for rows that select by their own tap: split chips, a terminal with child terminals; never
                      `.onTapGesture` on a List row, it takes the mouse-down and the row can't be dragged)
+    Favorites/       FavoriteKeepAlive (sets `inactiveSchedulingPolicy = .none`: a windowless web view keeps running; no parking window),
+                     FavoriteNotificationScript (the stand-in, relay and FavoriteBridge), AppState+Favorites
     Onboarding/      OnboardingView (the frame: orb, header, footer, layout), OnboardingSteps (the four steps)
     Orb/             OrbShader (the site's orb shader in Metal, compiled at run time), OrbView (MTKView; PNG fallback;
                      OrbAnimation: when it moves)
@@ -238,7 +243,7 @@ Sources/
     Inbox/           InboxCenter (owns the Core Inbox; terminal signals, held hook requests, waiting approvals, timers),
                      InboxPanel (non-activating NSPanel beside the rail's tray button), InboxViews (rail button, badges,
                      cards), InboxNotifier (banners + Dock badge), HookSocket (<root>/.run/hook.sock), HookInstaller +
-                     InboxHookRowView (Settings → Agents: "Show questions in the inbox")
+                     InboxHookRowView (Settings → Agents: "Show questions in the inbox"); `site` entries (favorites): cards, banners, tile numbers
     Plugins/         PluginManager (scan, approve, run; panel plugins, their programs and page hosts), PluginPrelude
                      (page API + click guards), PluginScripts, PluginPageBridge, PluginApprovalSheet; Settings → Plugins;
                      PluginPageServer (the `singularity-plugin://<id>/` scheme handler: a plugin's own page, compiled,
@@ -543,12 +548,32 @@ Key decisions:
 - **Web tab basics** (`WebTabController`): `developerExtrasEnabled` (set by key) gives right-click → Inspect Element; a failed load shows `LoadErrorPage` (Core) via `loadSimulatedRequest`, so the address stays the failed one and Reload retries it; HTTP Basic/Digest sites get a login dialog (`.forSession` credentials, never the keychain); find in page is our own `FindBar` over `webView.find` (WKWebView has no find bar on macOS); zoom uses `pageZoom` and the `PageZoom` ladder. Camera and microphone need the two usage strings in Info.plist *and* the two entitlements in `Singularity.entitlements`; WebKit then asks per site.
 - **Launch safety.** `InstanceLock` (Core): an `flock` on `<root>/.run/lock` taken in `SingularityApp.init` before `AppState` exists; a second copy on the same data folder activates the first and exits. `SpaceStore.load` skips a Space folder whose id is already loaded (a copied folder) and reports it; load errors are shown in an alert at launch (`AppDelegate.reportLoadErrors`), and unreadable files are never overwritten. Dialogs from pages (alert/confirm/prompt, HTTP login) are only shown for tabs that are on screen.
 - WKWebViews are created lazily (only when a tab is first shown) and kept alive across Space switches.
+- **Favorites** (spec `docs/superpowers/specs/2026-12-08-favorites-design.md`, its "As built" section overrides the design; plan `docs/superpowers/plans/2026-12-08-favorites.md`). A favorite is a web tab with `BrowserTab.favoriteSite`, section `.favorites`, shown in `FavoritesGrid` above Topics. Things to keep:
+  - **Site.** `Favorites.site(of:)`: http/https only; an IP literal or one-label host is the host; a host under a short built-in list of multi-label suffixes takes three labels, else the last two (no suffix-list dependency). Notifications need https, or http on a loopback site. The site name is the host only (`www.` dropped), never the page title (a page could pose as an agent).
+  - **Closing.** `AppState.closeTab` refuses a favorite for every caller (⌘W, palette, `window.close()`, extension, agent). The way out is Remove from Favorites, then close. An extension's `tabs.remove` gets the error "Favorites can't be closed."; the agent tool `<slug>.close` refuses with "Favorites can't be closed by an agent." before any approval card.
+  - **Moves.** A tile is dragged only within the grid (`favorite:<id>`); Pin, Move to Folder and every split refuse a favorite (`Space.hasRoomInSplit` is false beside one, so split menus are off). Making one takes the tab out of its split, folder and one-off state. A dragged tile takes the slot of the tile it is dropped on. Grid actions act on the Space the grid shows.
+  - **Focus mode.** A favorite reached there is named on the stage like any tab in no topic, with only "Back to Classic". Go and a banner click clear its entry and number.
+  - **Order.** `site` entries come after every agent entry, newest first. A notice with the same non-empty `tag` replaces the entry's text (and takes the newer page id) with no new count or banner.
+  - **Remove from Favorites** drops the entry and number. A `space.json` with more than 12 favorites keeps the first 12; the rest become pinned. ✕ on a site card removes the entry but keeps the number (cleared only by selecting the favorite).
+  - **Crash reload.** At most once a minute (`Favorites.crashReloadDelay`), never stops at the error page; a crash before the first commit loads the stored address.
+  - **Test seam.** Nothing loads favorites in `AppState.init`; the first browser window's `onAppear` calls `loadFavoritesAtLaunch(environment:)`, which loads unless `SINGULARITY_HOME` is set and `SINGULARITY_LOAD_FAVORITES` isn't `1`. App tests call `loadFavorites()`.
+  - **onclick.** A banner click and the card's Go both fire the page's `onclick` for the notice the entry shows, if the page is still on its site.
+  - **Add and Remove reload the page** (`WebViewRegistry.rebuild`): the scheduling policy and the tab's scripts are fixed when a web view is made, so back/forward and unsaved form input are lost.
+  - **Banners never ask macOS.** A site banner is posted only when macOS already allows Singularity's notifications. Agent entries still ask on their first banner.
+  - **Answer lock.** The inbox's 0.5 s answer lock follows agent cards only; site cards sit below every answer card.
+  - **Untrusted input.** Size limits are in UTF-8 bytes (the notice JSON and the bridge, 16 000; title 120, body 500). The page script and `Favorites.isOnSite` normalise hosts alike (lowercase, strip `[ ]`, drop a trailing dot), so a mismatch only blocks. The bridge checks the sender's site at every message. Never log text, only kinds, ids and counts.
+  - **Banner rate.** 1 per 5 s and 30 an hour per favorite; past it the entry and number still update. A notice from the favorite on screen in the key window of the active app makes nothing.
+  - **Counts.** `InboxNotifier.sync` withdraws banners by `panelEntries` and badges the Dock by `visible.count` (agent entries only); the tray counts `panelEntries`.
+  - **Keep-alive.** `FavoriteKeepAlive.prepare` sets `WKPreferences.inactiveSchedulingPolicy = .none` on a favorite's configuration; the web view lives without a window (an off-screen never-key window throttles, so there is no parking window).
+  - **Pop-ups.** A pop-up of a favorite shares its content controller, so on the same site it reads "granted", but its notices reach nothing (the bridge drops them).
+  - Don't loosen these without the owner.
 - Later phases (see the brief): per-Space artifact server on 127.0.0.1 with a bearer token; MCP via a `singularity-mcp` stdio launcher → Unix socket at `~/Singularity/.run/mcp.sock`; approval policy + `agent-log.jsonl`.
 
 ## Build / run / test
 No Xcode project: SwiftPM + scripts. The scripts need full Xcode (macOS 27 SDK; SwiftUI's `@State` macro plugin and current SwiftTerm both require it). Xcode is installed on the external drive at `/Volumes/Zealot/Xcode.app`. `scripts/env.sh` points builds at it with `DEVELOPER_DIR`. The system default stays on the Command Line Tools on purpose, so `git` keeps working when the drive is unplugged. **Do not run `xcode-select -s`.** Override the location with `XCODE_APP=…`.
 - `scripts/build-app.sh`: builds, assembles and signs `build/Singularity.app` (ad-hoc, or `SIGN_IDENTITY=…`)
 - `scripts/run.sh`: builds, then starts a **development copy** with its own data folder, `~/Singularity-dev` (or `SINGULARITY_HOME=…`; it starts empty and is never made by copying `~/Singularity`), as a new instance next to any other copy. It quits only a previous development copy, found by its exact executable path in this checkout's `build/` (SIGTERM, which the app turns into a normal quit: `quitOnSigterm`) **and** an absolute `SINGULARITY_HOME` in its environment (`ps eww`, read again for each pid right before its SIGTERM; `copy_decision` in `scripts/lib/dev-copy.sh`), never a copy elsewhere, and waits only for the pids it signalled. A `build/` copy without its own data folder, or whose environment can't be read, is the owner's daily copy on the real data (possibly a build from before `quitOnSigterm`): run.sh never signals it, stops before building (so its bundle is not replaced under it) and asks to quit it by hand. It also refuses a `SINGULARITY_HOME` that is not an absolute path (the app would ignore it and open the real data). Connect/Update and updates are off whenever `SINGULARITY_HOME` is set. Otherwise it still replaces `build/Singularity.app`, see the next point.
+- `SINGULARITY_LOAD_FAVORITES=1`: a test copy (`SINGULARITY_HOME` set) normally loads no favorites at launch; with this set it does.
 - **A full bundle next to the owner's running copy** (needed for anything that uses the bundled Bun: plugins, TS/TSX artifacts): `APP=/private/tmp/sg-app/Singularity.app scripts/build-app.sh`, then run its `Contents/MacOS/Singularity` with `SINGULARITY_HOME` as below. The owner's daily copy lives in `/Applications` (installed from a release since 0.2.0, 2026-11-12): it updates itself and nothing here touches it. Never run a daily copy from `build/`: build-app.sh replaces that bundle, and run.sh refuses to start while a `build/` copy runs on the real data.
 - **Trying a build next to the owner's running copy:** `SINGULARITY_HOME=/private/tmp/sg-test .build/out/Products/Debug/Singularity` runs a second copy with its own data folder and agent socket (keep the path short: Unix sockets allow ~100 characters); drive it with `SINGULARITY_MCP_SOCKET=$SINGULARITY_HOME/.run/mcp.sock singularity-mcp`. Never quit the owner's copy for a test. Its terminals export its own hook socket, so Claude Code in them talks to the test copy. Its "Show questions in the inbox" row works on `$SINGULARITY_HOME/claude-settings.json`, never the real `~/.claude/settings.json`; to point it at another file set `SINGULARITY_CLAUDE_SETTINGS=/path/to/settings.json` (read only by `HookInstaller`'s default initialiser). A bare debug binary shows that row without a button; try Install with a full bundle in `/private/tmp/sg-app`. Plugin programs (the Assistant's `claude`) are refused in such a copy; `SINGULARITY_REAL_PROGRAMS=1` lets them run, on the owner's real account, and is for the owner's own hands-on checks only.
 - `scripts/build-note-editor.sh`: rebuilds the note editor into `Resources/note-editor/` (see Notes); needs the network the first time, for the pinned npm packages

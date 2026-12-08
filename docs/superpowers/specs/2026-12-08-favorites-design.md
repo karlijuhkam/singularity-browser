@@ -124,3 +124,54 @@ pose as Singularity or an agent (the banner always leads with the site and the S
 - How the stand-in answers `Notification.requestPermission` (Promise and callback forms), `onclick`
   (clicking the banner fires the page's `onclick` where it can), `close()`.
 - The exact title-count patterns.
+
+
+## As built (2026-12-08)
+This section overrides the design above. The plan's header (`docs/superpowers/plans/2026-12-08-favorites.md`) holds the rulings in full; they are listed here with what changed while building.
+
+### Loading: the spike's outcome (Task 1)
+A windowless web view with `WKPreferences.inactiveSchedulingPolicy = .none` keeps running. In 12 s the largest gap between socket messages was about 1.2 s and timer ticks came about every 2 s. Two runs of about 600 s: largest message gap 1234 ms, timers stayed near 2 s and got no slower. An off-screen, never-key window with the default policy throttles (gaps 5.7 s), and so does a windowless view with the default policy (gaps 8.9 s). So `FavoriteKeepAlive.prepare` sets the policy on a favorite's configuration and there is no parking window. A favorite shown in a pane and then taken out keeps running too (largest message gap 1080 ms). Timers are judged by their largest gap (at most 3000 ms), not a count. These numbers are from the test runner, not from the app hidden for hours.
+
+### The rulings (1 to 13)
+1. **Site without a suffix list.** http/https only; an IP literal or one-label host is the host (port ignored); a host under a short built-in list of multi-label suffixes takes three labels, else the last two. A host that is such a suffix has no site. Notifications need https, or http on a loopback site.
+2. **Site name is the host only** (`www.` dropped). The page title's last part is dropped: a page could pose as an agent.
+3. **Closing.** `AppState.closeTab` refuses a favorite for every caller. The way out is Remove from Favorites, then close. The palette offers no Close, Pin or Split for a favorite.
+4. **Moves.** A tile is dragged only within the grid (`favorite:<id>`). Pin, Move to Folder, split and every Core move refuse a favorite or the favorites section. A split row, terminal, note, artifact, home or a 13th tab dropped on the grid is refused.
+5. **Focus mode.** A favorite reached there is named on the stage like a tab in no topic, with only "Back to Classic". Go and a banner click clear its entry and number.
+6. **Order.** `site` entries come after every agent entry, newest first. A notice with the same non-empty `tag` replaces the text without a new count or banner.
+7. **Remove from Favorites** drops the entry and number. A `space.json` with more than 12 favorites keeps the first 12; the rest become pinned.
+8. **Crash reload** at most once a minute (`Favorites.crashReloadDelay`), never stopping at the error page.
+9. **Test seam.** Nothing loads favorites in `AppState.init`; the first browser window's `onAppear` calls `loadFavoritesAtLaunch(environment:)`: it loads unless `SINGULARITY_HOME` is set and `SINGULARITY_LOAD_FAVORITES` isn't `1`.
+10. **onclick.** A banner click and the card's Go fire the page's `onclick` for the notice the entry shows, if the page is still on its site.
+11. **Add and Remove reload the page** (`WebViewRegistry.rebuild`); back/forward and unsaved form input are lost.
+12. **Site banners never ask macOS.** They are posted only when macOS already allows Singularity's notifications. Agent entries still ask on their first banner.
+13. **Answer lock.** The 0.5 s answer lock follows agent cards only; site cards sit below every answer card.
+
+### The agent tool
+The spec's `close_tab` is `<slug>.close` (`AgentToolbox.close`). For a favorite it answers "Favorites can't be closed by an agent." and refuses before any approval card, so nothing waits and no inbox entry appears. A favorite is listed with section `favorites`. A page an agent opens from a favorite is an ordinary tab.
+
+### Known limit: pop-ups
+A pop-up a favorite opens shares its content controller, so on the same site it reads "granted". Its notices reach nothing: the bridge drops everything a pop-up sends, because it is no favorite.
+
+### Changed during the build
+- **Size limits are in UTF-8 bytes**, not characters (the notice JSON and the bridge, 16 000). Characters let combining marks pass megabytes.
+- **Hosts are normalised alike** by the page script and `Favorites.isOnSite`: lowercase, strip `[ ]`, drop a trailing dot. A mismatch (for example an IDN in Unicode against punycode) only blocks.
+- **A same-tag notice also takes the newer page id**, so `onclick` fires for the notice the entry shows.
+- **✕ on a site card removes the entry** but keeps the favorite's number; only selecting the favorite clears it.
+- **A dragged tile takes the slot of the tile it is dropped on**, forward or back (the first version made a forward move a no-op).
+- **Grid actions act on the Space the grid shows**, not the front window's Space (add, remove, move and drop take a Space id).
+- **An extension's `tabs.remove` on a favorite** gets the error "Favorites can't be closed."
+- **A crash before the first commit** loads the stored address (`reload()` has nothing to reload then).
+- **`Space.hasRoomInSplit` is false beside a favorite**, so every split menu is off for it.
+- **`AppState.closeTab` refuses a favorite for every caller** (ruling 3), including terminal exit paths and extensions.
+- **The agent tool refuses before any approval card** (see above).
+- **`InboxNotifier.sync`** withdraws banners by `panelEntries` and badges the Dock by `visible.count`, so a site banner is not withdrawn by an unrelated sync and the Dock stays agent-only.
+
+### Not tried by hand (owner)
+Headless tests could not do these:
+- Drags onto the grid: a web row, a pinned row, a split row (refused), a terminal (refused); reordering a tile; a tile dropped on the tab list or a pane.
+- The empty-state drop row ("Drop here to add to Favorites").
+- The look of tiles, the badge and the menus (tile size, badge position, hover help).
+- A real macOS banner and its click (the test copy never activates).
+- The site card's look in the inbox panel.
+- **The overnight check (needs a real day):** leave a real Slack favorite in a background Space overnight and see whether it still banners in the morning. Long-run throttling and App Nap of the whole app can't be tested here; the spike covered 10 minutes in the test runner only.
