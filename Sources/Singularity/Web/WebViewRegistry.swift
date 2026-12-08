@@ -35,6 +35,9 @@ final class WebViewRegistry {
         } else {
             configuration = Self.configuration(for: space)
             addExtensions(to: configuration, spaceID: space.id)
+            // A favorite keeps running while no window shows it. Before the scripts attach: the
+            // favorites' own scripts (Task 6) install at this spot and become the base scripts.
+            if tab.isFavorite { FavoriteKeepAlive.prepare(configuration) }
             pluginScripts?.attach(configuration.userContentController, spaceID: space.id)
         }
         let controller = WebTabController(
@@ -127,6 +130,15 @@ final class WebViewRegistry {
     /// The live web views of a Space's tabs.
     func controllers(in spaceID: UUID) -> [WebTabController] {
         controllers.values.filter { $0.spaceID == spaceID }
+    }
+
+    /// Drops the tab's controller and makes a new one from the tab as stored, loading its address.
+    /// A web view's configuration can't change once made, so making or removing a favorite (which
+    /// changes how it is built) starts the page again.
+    func rebuild(_ tabID: UUID) {
+        guard let space = state?.spaces.first(where: { $0.tab(tabID) != nil }), let tab = space.tab(tabID) else { return }
+        removeControllers(for: [tabID])
+        _ = controller(for: tab, in: space)
     }
 
     func removeControllers(for tabIDs: [UUID]) {

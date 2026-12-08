@@ -104,6 +104,8 @@ final class WebTabController: NSObject {
     /// included). Only that host, or the page already shown, may ask for a name and password.
     @ObservationIgnored private var mainFrameHost: String?
     @ObservationIgnored private var lastCrashReload: Date?
+    @ObservationIgnored private var lastFavoriteReload: Date?
+    @ObservationIgnored private var favoriteReloadPending = false
     /// Console problems and failed requests of the page, for agents (`read_console`,
     /// `read_network`). Only filled for sites the owner switched on; see `PageCaptureScript`.
     @ObservationIgnored private var capture = PageCapture()
@@ -654,6 +656,12 @@ extension WebTabController: WKNavigationDelegate {
 
     /// The page's web content process crashed (or was killed for memory). Reload it.
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        // A favorite must stay running to notify: it reloads (never the error page), at most once
+        // a minute, so a page that crashes every time doesn't loop.
+        if state?.space(spaceID)?.tab(tabID)?.isFavorite == true {
+            reloadFavoriteAfterCrash()
+            return
+        }
         // A page that crashes every time would otherwise reload forever: one retry per 10 seconds.
         let now = Date()
         defer { lastCrashReload = now }
@@ -665,6 +673,24 @@ extension WebTabController: WKNavigationDelegate {
             return
         }
         webView.reload()
+    }
+}
+
+extension WebTabController {
+    /// Reloads a crashed favorite after `Favorites.crashReloadDelay`; one reload waits at a time.
+    fileprivate func reloadFavoriteAfterCrash() {
+        guard !favoriteReloadPending else { return }
+        favoriteReloadPending = true
+        let delay = Favorites.crashReloadDelay(lastReload: lastFavoriteReload, now: Date())
+        Task { @MainActor [weak self] in
+            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+            guard let self else { return }
+            self.favoriteReloadPending = false
+            // Still a favorite (it may have been removed, or closed with its Space, while waiting).
+            guard self.state?.space(self.spaceID)?.tab(self.tabID)?.isFavorite == true else { return }
+            self.lastFavoriteReload = Date()
+            self.webView.reload()
+        }
     }
 }
 

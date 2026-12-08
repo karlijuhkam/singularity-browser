@@ -172,6 +172,9 @@ final class InboxCenter {
         releaseHeld(held)
     }
 
+    /// The tab is no longer a favorite: what its page sent as a site entry goes (Task 7 fills it in).
+    func removeSite(tabID: UUID) {}
+
     /// The tab is gone: everything for it goes, approvals too.
     func tabClosed(_ tabID: UUID) {
         if board.row(tabID) != nil { boardRevision &+= 1 }

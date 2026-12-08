@@ -68,12 +68,14 @@ extension AppTests {
     }
 
     /// Loads the ticker, waits for its first socket message, then measures for `duration`.
-    func measure(_ webView: WKWebView, _ server: SocketFixtureServer, for duration: Duration = window) async throws -> Sample {
-        try await measureRaw(webView, server, for: duration).sample
+    func measure(_ webView: WKWebView, _ server: SocketFixtureServer, for duration: Duration = window,
+                 afterFirstMessage: (() async throws -> Void)? = nil) async throws -> Sample {
+        try await measureRaw(webView, server, for: duration, afterFirstMessage: afterFirstMessage).sample
     }
 
     /// `measure`, plus both arrays and the window's start and end, for the long run's own cuts.
-    func measureRaw(_ webView: WKWebView, _ server: SocketFixtureServer, for duration: Duration)
+    func measureRaw(_ webView: WKWebView, _ server: SocketFixtureServer, for duration: Duration,
+                    afterFirstMessage: (() async throws -> Void)? = nil)
         async throws -> (sample: Sample, ticks: [Double], messages: [Double], start: Double, end: Double) {
         webView.load(URLRequest(url: server.url("/ticker")))
         let deadline = ContinuousClock.now + .seconds(10)
@@ -86,6 +88,7 @@ extension AppTests {
             }
             try await Task.sleep(for: .milliseconds(100))
         }
+        try await afterFirstMessage?()
         let start = Date().timeIntervalSince1970 * 1000
         try await Task.sleep(for: duration)
         let end = Date().timeIntervalSince1970 * 1000
@@ -139,6 +142,38 @@ extension AppTests {
         #expect(webView.window == nil)
         let sample = try await measure(webView, server)
         print("FavoriteKeepAlive windowless, scheduling none: \(sample); tick deltas \(sample.tickDeltas)")
+        expectRunning(sample)
+    }
+
+    /// A favorite's web view that was shown in a pane (an off-screen window that is never key) and
+    /// then taken out of it (the view removed, the window closed) keeps running, as one that never
+    /// was in a window does. Judged like the others: the largest gap, not the count.
+    @Test(.timeLimit(.minutes(1))) func aFavoriteShownThenDetachedKeepsRunning() async throws {
+        MainRunLoopGuard.start
+        let server = try SocketFixtureServer.start()
+        defer { server.stop() }
+        let configuration = Self.configuration()
+        FavoriteKeepAlive.prepare(configuration)
+        let frame = NSRect(x: 0, y: 0, width: 1280, height: 800)
+        let webView = WKWebView(frame: frame, configuration: configuration)
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 1280, height: 800),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = webView
+        window.orderBack(nil)
+        #expect(webView.window === window)
+        #expect(!window.isKeyWindow)
+        let sample = try await measure(webView, server) {
+            // Shown for a while, then taken out of the pane and the window.
+            try await Task.sleep(for: .seconds(2))
+            webView.removeFromSuperview()
+            window.orderOut(nil)
+            window.contentView = nil
+            window.close()
+            FavoriteKeepAlive.detached(webView)
+            #expect(webView.window == nil)
+        }
+        print("FavoriteKeepAlive shown then detached: \(sample); tick deltas \(sample.tickDeltas)")
         expectRunning(sample)
     }
 

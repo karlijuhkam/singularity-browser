@@ -83,6 +83,8 @@ final class AppState {
     /// While set (a palette choice from the topic strip's "+"), `followSelectionOntoStage` waits:
     /// `intoTopicFolder` moves the new tab into the topic and puts it on the stage itself.
     @ObservationIgnored var topicFollowPaused = false
+    /// Favorites were loaded for this run (`loadFavoritesAtLaunch` loads once).
+    @ObservationIgnored var favoritesLoadedAtLaunch = false
     /// Asks before closing terminals with a program in front (a tab, a topic): title, warning.
     /// Tests replace it: no real alert.
     @ObservationIgnored var askToCloseTerminals: @MainActor (_ title: String, _ warning: String) -> Bool
@@ -1454,6 +1456,9 @@ final class AppState {
     /// the front window is then the agent's selection (`selectTabForAgent`), not the owner's.
     func closeTab(_ tabID: UUID, in spaceID: UUID? = nil, confirmIfBusy: Bool = true, byAgent: Bool = false) {
         guard let spaceID = spaceID ?? selectedSpaceID else { return }
+        // Ruling 3: a favorite is never closed (not by ⌘W, a page's window.close(), an agent or an
+        // extension); "Remove from Favorites" first.
+        if space(spaceID)?.tab(tabID)?.isFavorite == true { return }
         terminalLog.notice("closeTab \(tabID, privacy: .public): confirmIfBusy=\(confirmIfBusy) program=\(self.terminals.existingSession(tabID)?.foregroundProgram ?? "<none>", privacy: .public)")
         // Also with the shell at its prompt when herdr terminals hang under the tab (a dev server
         // started with `hc run --bg`, a Bot's workers): most of them end with it.

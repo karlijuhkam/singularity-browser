@@ -367,7 +367,7 @@ enum PaletteResults {
             items.append(command("new-terminal-in", "New Terminal in…", "terminal") { state.openTerminalChoosingProject() })
         }
         if let tab = space.selectedTab {
-            if tab.folderID == nil {
+            if tab.folderID == nil, !tab.isFavorite {
                 items.append(command("pin", tab.isPinned ? "Unpin Current Tab" : "Pin Current Tab", "pin") {
                     state.togglePin(tab.id)
                 })
@@ -377,11 +377,14 @@ enum PaletteResults {
                     state.web.existingController(tab.id)?.reload()
                 })
             }
-            items.append(command("close", "Close Current Tab", "xmark") {
-                state.closeTab(tab.id)
-            })
+            if !tab.isFavorite {
+                items.append(command("close", "Close Current Tab", "xmark") {
+                    state.closeTab(tab.id)
+                })
+            }
         }
-        if let tab = space.selectedTab {
+        // A favorite is never in a split.
+        if let tab = space.selectedTab, !tab.isFavorite {
             items.append(command("split-right", "Split Right with…", "rectangle.split.2x1") {
                 state.showSplitPalette(.right, beside: tab.id)
             })

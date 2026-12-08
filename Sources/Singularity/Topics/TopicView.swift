@@ -161,7 +161,8 @@ private struct TopicStage: View {
             if let visitor = state.outsideTab(in: windowID) {
                 // A tab in no topic was asked for (the inbox's Go to, the palette): the window stays
                 // in topics; the owner chooses to look at it in classic or bring it into this topic.
-                StageNote(title: visitor.displayTitle, line: "Not in this topic", button: "Move to This Topic",
+                StageNote(title: visitor.displayTitle, line: "Not in this topic",
+                          button: visitor.isFavorite ? nil : "Move to This Topic",
                           action: { state.moveOutsideTabIntoTopic(in: windowID) },
                           secondButton: "Back to Classic",
                           secondAction: { state.leaveFocus(in: windowID) })

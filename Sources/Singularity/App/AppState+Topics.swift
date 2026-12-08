@@ -735,7 +735,8 @@ extension AppState {
 
     /// "Move to This Topic": the outside tab joins the window's topic and goes on its stage.
     func moveOutsideTabIntoTopic(in windowID: UUID?) {
-        guard let tab = outsideTab(in: windowID), let folderID = topicFolderID(in: windowID),
+        // A favorite never joins a topic: it stays in its own section.
+        guard let tab = outsideTab(in: windowID), !tab.isFavorite, let folderID = topicFolderID(in: windowID),
               let space = shownSpace(in: windowID) else { return }
         mutateSpace(space.id) { $0.moveTab(tab.id, to: .folder(folderID), atRow: .max) }
         putOnStage(tab.id, in: windowID)
