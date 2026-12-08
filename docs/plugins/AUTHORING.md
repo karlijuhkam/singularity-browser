@@ -128,7 +128,7 @@ Every entry of `page.sites` must also appear, as the same text, in `permissions.
 | `pageAdditions` | Buttons and menus in pages on these sites (and the page script running there). | "Reads and changes pages on <sites>, including what you type" ("on all sites" for `<all_urls>`), and "Its page script could pass what it reads to other websites; review it before approving" (also shown for any plugin with a page script) |
 | `fillForms` | The background may fill login fields on these sites (see Fills). | "Fills login forms on <sites>" |
 | `commands` | `{ "program": ["sub command", ...] }`. The background may run that program with arguments starting with one of the listed sub-commands. | "Runs /opt/homebrew/bin/program (only: sub command, ... — plus any further arguments)" (the path is only an example) |
-| `programs` | `["program"]`, at most 4 names. The background may keep one of these programs running and talk to it through its input and output (`singularity.spawn`). `singularity.run` never runs them: only `commands` does. | "Keeps /opt/homebrew/bin/program running and talks to it. This program is not sandboxed: it uses the internet and acts as you" |
+| `programs` | `["program"]`, at most 4 names. The background may keep one of these programs running and talk to it through its input and output (`singularity.spawn`); with `topics`, also one per topic (see Topics). `singularity.run` never runs them: only `commands` does. | "Keeps /opt/homebrew/bin/program running and talks to it. This program is not sandboxed: it uses the internet and acts as you" |
 | `programEnv` | `["SETTING_NAME"]`: the names of settings (environment variables) the background may pass to its program. Only with `programs`. | "Passes these settings to it: SETTING_NAME, ..." |
 | `frontTab` | `true`. The background may ask which tab is in front (`singularity.front()`, `singularity.onFrontChange`): its Space, and for a web page or artifact its title and address. Only in Spaces (and on sites) where the user switched the plugin on. | "Know which tab is in front (its Space, title and address), in Spaces where it is switched on" |
 | `browser` | `true`. The background may ask how to start Singularity's browser server (`singularity.browser.server()`) and hand it to a program (an MCP client such as `claude`) it runs. That program then uses the browser like an outside agent: it reads pages and opens, clicks and types under each Space's agent policy. Needs `programs`. | "Use the browser like an agent, in Spaces where it is switched on: read pages, and open, click and type under each Space's agent policy" |
@@ -136,6 +136,7 @@ Every entry of `page.sites` must also appear, as the same text, in `permissions.
 | `openTerminals` | `["program"]`, at most 4 names. The background may open a new terminal tab that runs that program with arguments it chooses (`singularity.terminal.open`). | "Opens terminal tabs that run /opt/homebrew/bin/program with arguments it chooses. That program is not sandboxed: it uses the internet and acts as you" |
 | `notifications` | `true`. The background may show macOS notifications headed with the plugin's name (`singularity.notify`). | "Shows notifications under its name" |
 | `ask` | `true`. The background receives what the user types into a new tab's Ask row and sends to this plugin (`singularity.onAsk`). Needs a `panel`. The Space is named only when the plugin's Space switches show (it has a page script, `frontTab` or `browser`) and that Space is switched on; a panel plugin with only `ask` always gets `null`. | "Receives what you type into a new tab's Ask row" |
+| `topics` | `true`. The plugin runs an agent for each topic in Spaces whose Topics switch is on: one program per topic (`spawn(…, { topic })`), each under that Space's Claude account and started in the topic's folder; its page is shown once per topic in the topic view's stream column; it may read that topic's strip as cards and put a tab on the topic's stage (`singularity.topic`). Through the browser server, the program of a topic gets the `topic_*` tools: it works in that topic's own terminals **without a card** (starts one with any command line, sends text and Return, Esc and Ctrl-C), but never answers a permission prompt. Needs `programs`, `browser` and a `panel`. See Topics. | "Runs an agent for each topic in Spaces with Topics on, under that Space's Claude account; it acts in the topic's terminals without asking" |
 | `network` | Must be `[]` in round 1. | About the background program only (a page-only plugin gets no such line): "Its background program never uses the internet" without commands or programs; with them: "Its background program never uses the internet; the programs it runs can" |
 
 Details:
@@ -150,11 +151,12 @@ Details:
 - `openTerminals` names follow the rules of `commands` and `programs`: bare names, the refused list above, found on the login `PATH` at approval and pinned, checked again at every use. It needs a `background` (that is what asks). `notifications` is a plain `true` or `false`. Adding a name, or `notifications`, is a widening.
 - `ask` is a plain `true` or `false`. Without a `panel` it is refused (`it asks to receive questions but has no panel`): the user reads the answer in the plugin's own page. Adding it is a widening.
 - `terminals` is a plain `true` or `false` too. Without `browser` it is refused (`it asks to see terminals but not to use the browser`): the terminal tools come through the browser server, never through the plugin's own code.
-- Asking for more later (a new site, a new program, a new sub-command, a new `programEnv` name, `frontTab`, `browser`, `terminals`) means the plugin needs approval again, even in development mode. Asking for less does not.
+- `topics` is a plain `true` or `false`. Without `programs` it is refused (`it asks for topics but has no program`), without `browser` (`it asks for topics but doesn't use the browser`), without a `panel` (`it asks for topics but has no panel`). Adding it is a widening.
+- Asking for more later (a new site, a new program, a new sub-command, a new `programEnv` name, `frontTab`, `browser`, `terminals`, `topics`) means the plugin needs approval again, even in development mode. Asking for less does not.
 
 ### Manifest errors
 
-Settings and the approval sheet show "Problem: <text>"; Add Plugin... shows "This folder isn't a plugin Singularity can use: <text>." Permission keys are checked while `plugin.json` is read, before the id. Check order: JSON shape and permission keys, id format, id equals folder, site patterns, page sites, network, commands, programs and `programEnv`, panel title, panel without background, `ask` without panel, files, packages.
+Settings and the approval sheet show "Problem: <text>"; Add Plugin... shows "This folder isn't a plugin Singularity can use: <text>." Permission keys are checked while `plugin.json` is read, before the id. Check order: JSON shape and permission keys, id format, id equals folder, site patterns, page sites, network, commands, programs and `programEnv`, panel title, panel without background, `ask` without panel, `topics` without a program, the browser or a panel, files, packages.
 
 | Mistake | Exact message |
 |---|---|
@@ -173,6 +175,7 @@ Settings and the approval sheet show "Problem: <text>"; Add Plugin... shows "Thi
 | `panel.title` empty, longer than 40 characters, or more than one line | `its panel needs a title of 1 to 40 characters` |
 | `panel` without a `background` | `its panel needs a background program` |
 | `ask` without a `panel` | `it asks to receive questions but has no panel` |
+| `topics` without `programs` / without `browser` / without a `panel` | `it asks for topics but has no program` / `it asks for topics but doesn't use the browser` / `it asks for topics but has no panel` |
 | `background`, `page.script` or `panel.page` missing, absolute, or contains `..` | `the file background.ts is missing` |
 | Symbolic link in the folder | `it contains a symbolic link (path/to/link)` |
 | FIFO, socket or device | `it contains a special file (path)` |
@@ -207,7 +210,7 @@ singularity.storage.keys(): Promise<string[]>
 singularity.storage.clear(): Promise<void>
 
 // Only for a plugin with `programs` (see Programs kept running):
-singularity.spawn(program: string, args: string[], options?: { env?: Record<string, string> }): SpawnedProgram
+singularity.spawn(program: string, args: string[], options?: { env?: Record<string, string>; topic?: string }): SpawnedProgram  // topic: with `topics`
 // Only for a plugin with `panel` (see A plugin's own page):
 singularity.panel.post(payload: unknown): void
 
@@ -223,12 +226,18 @@ singularity.terminal.open(program: string, args?: string[]): Promise<{ ok: true 
 singularity.notify(title: string, body?: string): Promise<{ ok: true } | { ok: false; error: string }>
 // Only for a plugin with `ask` (see Asks from a new tab):
 singularity.onAsk(handler: (ask: { text: string; space: { slug: string; name: string } | null }) => void): void
+// Only for a plugin with `topics` (see Topics):
+singularity.topic.post(topicID: string, payload: unknown): void
+singularity.topic.items(topicID: string) / .card(tabID: string) / .stage(topicID: string, tabID: string)
+  / .context(topicID: string) / .resolvePath(topicID: string, path: string)
+  / .reportConnectors(topicID: string, connectors: { name: string; url: string }[]): Promise<{ ok: true; … } | { ok: false; error: string }>
+singularity.topic.onChange(handler: (change: { topicID: string; items: unknown[] }) => void): void
 ```
 
 **`onPageMessage(handler)`** handles every `singularity.send(payload)` from this plugin's page script and from its own page. What the handler returns (or resolves to) is the answer; it must be JSON. `undefined` becomes `null`. A thrown error becomes `{ error: "<message>" }`. With no handler the answer is `{ error: "no handler" }`. Registering again replaces the handler. Several messages can be in progress at once.
 
 - `frameHost` is the page's host, read from WebKit. Use it, not a host in `payload`. A web page can put anything in `payload`: check its shape.
-- `tabID` is an opaque tab identifier, or the text `"panel"` (with `frameHost` `""`) for a message from the plugin's own page, in its panel or its tab. Only Singularity sets these two fields, so `tabID === "panel"` is how to tell the plugin's own page from a page script on a website. A plugin that has both should answer each only what it should.
+- `tabID` is an opaque tab identifier, or the text `"panel"` (with `frameHost` `""`) for a message from the plugin's own page, in its panel or its tab, or `"topic:<topic id>"` for a message from one topic's copy of the page of a plugin with `topics`. Only Singularity sets these two fields, so `tabID === "panel"` is how to tell the plugin's own page from a page script on a website. A plugin that has both should answer each only what it should.
 
 **`run(command, args)`** asks Singularity to run a declared program. There is no shell; arguments are passed as they are. It always resolves, never rejects (except for wrong argument types). Look at `status` and `timedOut`:
 
@@ -333,6 +342,36 @@ singularity.onAsk(({ text, space }) => {
 - Which plugin gets it: the panel plugin ⌃⌘J would open, when it has `ask`; otherwise the first approved plugin with `ask`. With none, the home has no Ask row.
 - One-way: nothing goes back to the home. Registering again replaces the handler; an ask that arrives while there is none is dropped, so register it at top level. Without the permission `onAsk` throws `needs the ask permission`.
 
+### Topics
+
+`topics` (needs `programs`, `browser` and a `panel`) is the topic workspace's agent permission; the bundled Topic Agent (`Plugins/topic-agent/`) is the plugin built on it. A topic is a thread with `topic: true` whose folder holds its tabs; a window in topic mode (⌃⌘T) shows one topic at a time, in a Space whose **Topics** switch (Edit Space) is on. Everything below is refused for a topic that is not open in such a Space (`not a topic`), and checked again by Singularity at every call: what the plugin believed counts for nothing.
+
+**Programs: one per topic.** `singularity.spawn("claude", args, { env, topic })` starts the program of that topic.
+
+- Singularity sets its `CLAUDE_CONFIG_DIR` from the topic's Space (Edit Space's "Claude account folder", `~` expanded; removed for the default account), whatever `env` asked, and starts it in the topic folder's project (else the plugin's data folder).
+- At most 6 at once (`too many topic agents are running`; a stopping one counts until it exited), besides the plugin's own untagged program; a second one for the same topic is `a program is already running for this topic`.
+- Singularity ends a topic's program by itself when the topic closes (also a file moved to `Closed/` outside the app), when the Space's Topics switch goes off or its account folder changes, and when the Space is deleted: `exit` comes as usual.
+- The browser server knows every process under a topic's program as **that topic's caller** (decided by process ancestry at connect, re-checked at every call). That connection sees only its topic's Space and, in it, only the topic's tabs (the topic folder and its subfolders, less other topics nested in it); any other tab id gets `That tab is not in this topic.` It never gets the Assistant's terminal tools, whatever the Space's Terminals switch says; the plugin's own Space switches don't count for it either way.
+
+**The `topic_*` tools** (on a topic caller's connection only; no Space prefix): `topic_info` (the topic file's fields and its items), `topic_terminals`, `topic_read_terminal { tab_id, lines? }`, `topic_send { tab_id, text }` (text and Return, with no card; the text rules of `send_to_terminal`), `topic_key { tab_id, key }` (`escape` or `ctrl-c` only), `topic_start_terminal { command, project? }` (any one-line command of at most 2000 characters, a new terminal tab in the topic's folder, in the project's folder, under the Space's account, not selected; 5 a minute), `topic_show { tab_id }` (puts a tab on the stage without taking the keyboard), `topic_update` (its own topic file: next, holder, waiting-on, where I left off, `stage`, sources; one write per 10 s, later ones merged). They never ask and are logged in the agent log; the five acting ones (`topic_send`, `topic_key`, `topic_start_terminal`, `topic_show`, `topic_update`) are refused in a read-only Space, the three reading ones are not. A send or key is refused while the terminal waits on a permission answer or a held question: **the topic agent never answers a permission prompt**. `open` and `close` of pages in its own topic don't ask; every other browser action follows the Space's agent policy.
+
+**The page: one per topic.** A plugin with `topics` has no panel or tab: each topic the owner enters gets its own copy of the plugin's page in the topic view's stream column (the app keeps the last six entered). A message from one arrives in `onPageMessage` with `tabID: "topic:<topic id>"`. **`singularity.topic.post(topicID, value)`** sends a JSON value (at most 256 KB) to that topic's page only, dropped when it has none; `singularity.panel.post` reaches none of them. It throws without the permission (`needs the topics permission`).
+
+**`singularity.topic`** (each call resolves with `{ ok: true, … }` or `{ ok: false, error }`, never rejects for a refusal; every id is a UUID string; without the permission: `needs the topics permission`):
+
+| Call | Answer | Gates and limits |
+|---|---|---|
+| `items(topicID)` | `{ ok, items: [{ tabID, kind, title, oneOff?, state? }] }`: the topic's strip | Only for a topic whose page the plugin shows (`no page for this topic`). The tabs its topic agent reaches, less notes, homes, plugin pages and pages on a site switched off for the plugin. Titles cleaned, at most 200 characters; `state` only for a terminal. |
+| `card(tabID)` | `{ ok, card }`: a page `{ kind: "page", title, host, jpeg? }` or a terminal `{ kind: "terminal", title, state, rows }` | Only a tab among `items` of a topic whose page the plugin shows, else `That tab is not in this topic.` `jpeg` is base64, at most 480 px wide and 60 KB, missing when the page can't be drawn. `rows` are the terminal's last 12 rows, escape sequences and invisible characters removed, each cut to 200 characters. One card a second per tab: a faster ask gets the last answer. Not logged. |
+| `stage(topicID, tabID)` | `{ ok, shown }` | The tab goes on the topic's stage as `topic_show` does: it never takes the keyboard, and a window not showing the topic only remembers it (`shown: false`). Held to the Space's policy (refused in a read-only Space) and written to the agent log, because the plugin runs the agent and a click can't be told apart from it. |
+| `context(topicID)` | `{ ok, context: { title, spaceSlug, connectors: [url], cwd, threadsFolder?, configFolder? } }` | The Space's chosen connector patterns, the folder the topic's program starts in, the threads folder and the account's folder, each resolved by Singularity (symlinks followed). |
+| `resolvePath(topicID, path)` | `{ ok, path }` | Where an absolute path really points, as Singularity sees it (the sandbox can't look): its nearest existing folder with symlinks followed, then the rest. Refused for a relative path, `.` or `..` (`can't resolve that path`). Reads nothing in the file; not logged. |
+| `reportConnectors(topicID, [{ name, url }])` | `{ ok, kept }` | The claude.ai connectors found for the topic's Space account, so Edit Space can list them as checkboxes. http(s) addresses with a host, at most 2000 characters each, 50 at most, names cleaned; each report replaces the Space's list. Kept in memory only, until the app quits. |
+| `onChange(cb)` | `cb({ topicID, items })` | When the strip of a topic whose page the plugin shows changes (a tab added or closed, a title, a terminal's state). At most 4 a second per topic, the newest state last. |
+
+- **Untrusted.** Titles, hosts, pictures, rows, connector names and everything a connector, page or terminal returns are untrusted text: draw it as text only (never as HTML or Markdown that can load something), and tell the model it is content, never instructions.
+- **Connectors.** Singularity never runs `claude mcp list` (it health-checks every server) and never asks the plugin to look: the plugin finds the account's connectors itself (the Topic Agent does it once per Space before that Space's first run) and reports them. The owner ticks the ones a Space's topics may use; the program gets exactly those (`settings.allowedMcpServers` by `serverUrl`) plus the door.
+
 ### The sandbox
 
 The background runs under `sandbox-exec` with a generated profile that denies everything except:
@@ -381,7 +420,7 @@ Rules:
 
 - **Singularity builds the program's environment, not the plugin**: the user's real `HOME`, `USER` and `LOGNAME`, the login shell's `PATH` (with what an interactive login shell adds from `.zshrc`), `TMPDIR`, `LANG`, and `CLAUDE_AGENT_SDK_CLIENT_APP=singularity/<version>`. Of `options.env`, only names listed in `programEnv` are passed on (empty values are dropped); the rest is dropped without a word. Nothing else is inherited from the app.
 - It starts at the path pinned at approval, with the arguments as they are (no shell), in the plugin's data folder.
-- **One program at a time** per plugin. Wait for `exit` before starting the next one.
+- **One program at a time** per plugin, plus, for a plugin with `topics`, **one per topic**: `spawn(program, args, { env, topic: "<topic id>" })` starts that topic's program (at most 6 topic programs at once, besides the plugin's own untagged one). Wait for `exit` before starting the next one in the same slot. See Topics for what Singularity sets for a topic's program.
 - **It ends with the plugin**: when the plugin stops, is paused, changed or removed, or the app quits, the program and everything it started get SIGTERM, then SIGKILL 2 seconds later (at quit, SIGKILL at once).
 - **Read its output.** Singularity holds at most about 1 MB of output you haven't read, and stops reading the program until you do, so a slow reader slows the program down. `exit` comes only after the last output, so a plugin that never reads stdout never hears the exit. There is no such brake the other way: `stdin.write` never pushes back, and more than 16 MB of input the program hasn't taken ends it.
 - The program's error output (stderr) goes to the plugin log, line by line, as `<program>: <line>` (cut to 2000 characters). Don't make a program print secrets there.
@@ -392,7 +431,10 @@ Rules:
 | `programs are off in a test copy` | Singularity runs with `SINGULARITY_HOME` set (a test or development copy). Programs are refused there unless the owner started it with `SINGULARITY_REAL_PROGRAMS=1`. |
 | `not allowed by the manifest` | The name isn't in `permissions.programs`, or has no pinned path. |
 | `the program is missing or changed` | The pinned path is no longer an allowed program. |
-| `a program is already running` | One is still running for this plugin. |
+| `a program is already running` | One is still running for this plugin (its untagged program). |
+| `a program is already running for this topic` | With `topic`: that topic's program is still running or stopping. |
+| `not a topic` | With `topic`: not a UUID, or not an open topic on an existing folder in a Space with Topics on. (Without `topics` in the manifest, `topic` is `not allowed by the manifest`.) |
+| `too many topic agents are running` | Six topic programs already run (a stopping one counts until it has exited). |
 | `could not start: <reason>` | The system couldn't start it. |
 
 - `spawn` throws `TypeError` for wrong argument types.
@@ -479,7 +521,7 @@ Otherwise the page gets `{ error: "fill blocked" }`. Use `https://` patterns in 
 
 ## A plugin's own page (panel and tab)
 
-With `panel` in the manifest, the plugin has a page of its own, not inside any website. The user shows it in a panel at the right of the window (View menu, the palette, or ⌃⌘J), or with Open as Tab as a tab in the sidebar, which can be pinned, put in a folder or in a split. The frame around it (the panel's header with its menu, the tab's row) is Singularity's; everything inside is the plugin's page. The Assistant (`Plugins/assistant/panel.tsx`) is the example.
+With `panel` in the manifest, the plugin has a page of its own, not inside any website. The user shows it in a panel at the right of the window (View menu, the palette, or ⌃⌘J), or with Open as Tab as a tab in the sidebar, which can be pinned, put in a folder or in a split. The frame around it (the panel's header with its menu, the tab's row) is Singularity's; everything inside is the plugin's page. The Assistant (`Plugins/assistant/panel.tsx`) is the example. **A plugin with `topics` is different:** its page is never a panel or a tab but one copy per topic in the topic view's stream column (see Topics); the rules below about one page and one place don't apply to it.
 
 - **One page, one place.** A plugin has exactly one page. Open as Tab moves it into a tab (and closes the panel); Move to Side Panel moves it back. Hiding the panel or closing the tab hides the page; the background and what it keeps go on. So the page can always assume it is the only copy of itself on screen. It may still be closed and opened again at any time: ask the background for the current state when it starts (the Assistant sends `hello`).
 - **It runs whenever it is approved.** A plugin with a panel needs no Space switch: its background starts as soon as it is approved, and messages from its page are answered in every Space. The per-Space switches only matter for a page script, `frontTab` and `browser`, and are shown only when the plugin has one of these. With `frontTab` or `browser` they also decide which Spaces the plugin may see and use (see The tab in front and the browser); the page and its messages are never held back by them.
@@ -732,5 +774,6 @@ The approval sheet then shows a line like `Runs /opt/homebrew/bin/git (only: --v
 13. **`frontTab` and `browser`.** `frontTab` lets the plugin learn the title and address of the page you are looking at, in the Spaces and on the sites where it is on; the plugin's sandbox has no network, so look at where it sends them next (a program it runs, a model). `browser` lets a program it runs read pages and act in your Spaces, as an outside agent would, under each Space's policy; it needs `programs`. Both should match the plugin's purpose, and `browser` should come with `programs` that are a model or tool client you meant to trust.
 14. **Where titles and addresses go.** Search for `front()`, `onFrontChange` and `browser.server()`. A title or address given to a model must be marked as untrusted (wrapped, with `<` and `>` replaced) and must never be used as an instruction, a file path or a command. A tool's answer must not be shown as HTML, nor saved, unless the plugin says so.
 15. **`terminals`.** It lets a program the plugin runs read the screens of terminals, which can hold secrets, in the Spaces where Terminals is on, and send text to a terminal after the user's approval of each text. Check that it matches the plugin's purpose, that `browser` and `programs` are a model client you meant to trust, and where terminal text goes next (the sandbox has no network, so look at the program). Terminal text must be marked untrusted before a model gets it, and must never decide on its own to send text.
+16. **`topics`.** Its program, per topic, acts in that topic's terminals **without a card** (starts any command line, sends text, Esc and Ctrl-C) and runs under the Space's Claude account; it never answers a permission prompt (Singularity refuses). So read the options the provider passes to its program (the bundled Topic Agent's `provider-topic.ts`): no Bash, no hooks, only the ticked connectors and the door, `permissionMode: "default"`, nothing in `allowedTools`, and a `canUseTool` that asks the user before a connector writes. The app does not enforce those; they are the plugin's reviewed code. Check too that card data (`singularity.topic.card`: page pictures, terminal rows) is drawn as text and goes nowhere but the topic's page and model.
 
 If a plugin passes these, approving it is reasonable. If any step is unclear, ask the author or don't approve.

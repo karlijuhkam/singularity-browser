@@ -115,5 +115,57 @@ extension AppTests {
         #expect(f.work.claudeConfigFolder == nil)
         #expect(f.work.topicConnectors.isEmpty)
     }
+
+    /// R-38: Edit Space's connector list is built from what a topic plugin reported for the Space's
+    /// account (name + URL), checked where the Space already stores that URL; every other stored
+    /// pattern stays in the free text. Nothing reported: no rows, and the hint shows.
+    @Test func editSpaceListsReportedConnectors() throws {
+        let f = try base.make()
+        defer { base.finish(f) }
+        let empty = f.state.topicConnectorChecklist(spaceID: f.workID)
+        #expect(empty.rows.isEmpty)
+        #expect(empty.showsHint)
+        #expect(TopicConnectorChecklist.hint == "Open a topic in this Space once to list its connectors.")
+
+        f.state.mutateSpace(f.workID) { $0.topicConnectors = ["https://mcp.slack.com/mcp", "https://x.example/*"] }
+        f.state.topicCards.reportedConnectors[f.workID] = [
+            ReportedConnector(name: "claude.ai Atlassian", url: "https://mcp.atlassian.com/v2/mcp"),
+            ReportedConnector(name: "claude.ai Slack", url: "https://mcp.slack.com/mcp"),
+        ]
+        let list = f.state.topicConnectorChecklist(spaceID: f.workID)
+        #expect(!list.showsHint)
+        #expect(list.rows.map(\.name) == ["claude.ai Atlassian", "claude.ai Slack"])
+        #expect(list.rows.map(\.url) == ["https://mcp.atlassian.com/v2/mcp", "https://mcp.slack.com/mcp"])
+        #expect(list.rows.map(\.checked) == [false, true])
+        #expect(list.freeText == "https://x.example/*")
+        // Another Space's report is not this one's; a new Space (no id yet) has none.
+        #expect(f.state.topicConnectorChecklist(spaceID: UUID()).rows.isEmpty)
+        #expect(f.state.topicConnectorChecklist(spaceID: nil).rows.isEmpty)
+    }
+
+    /// R-38: checking a reported connector stores its exact URL in `Space.topicConnectors` (the
+    /// address R-35 matches names by); unchecking removes it; free text patterns are kept after it.
+    @Test func checkingConnectorStoresURL() throws {
+        let f = try base.make()
+        defer { base.finish(f) }
+        f.state.topicCards.reportedConnectors[f.workID] = [
+            ReportedConnector(name: "claude.ai Atlassian", url: "https://mcp.atlassian.com/v2/mcp"),
+            ReportedConnector(name: "claude.ai Slack", url: "https://mcp.slack.com/mcp"),
+        ]
+        var list = f.state.topicConnectorChecklist(spaceID: f.workID)
+        list.setChecked("https://mcp.slack.com/mcp", true)
+        list.freeText = " https://tooling.example/* \n\nhttps://mcp.slack.com/mcp\n"
+        f.state.setTopicSettings(spaceID: f.workID, enabled: true, claudeFolder: "", connectors: list)
+        // Checked first, then the free text; the same address once.
+        #expect(f.work.topicConnectors == ["https://mcp.slack.com/mcp", "https://tooling.example/*"])
+
+        var again = f.state.topicConnectorChecklist(spaceID: f.workID)
+        #expect(again.rows.map(\.checked) == [false, true])
+        #expect(again.freeText == "https://tooling.example/*")
+        again.setChecked("https://mcp.atlassian.com/v2/mcp", true)
+        again.setChecked("https://mcp.slack.com/mcp", false)
+        f.state.setTopicSettings(spaceID: f.workID, enabled: true, claudeFolder: "", connectors: again)
+        #expect(f.work.topicConnectors == ["https://mcp.atlassian.com/v2/mcp", "https://tooling.example/*"])
+    }
 }
 }

@@ -18,7 +18,7 @@ struct SpaceEditorSheet: View {
     @State private var projects: [Project] = []
     @State private var topicsEnabled = false
     @State private var claudeFolder = ""
-    @State private var connectors = ""
+    @State private var connectors = TopicConnectorChecklist(reported: [], stored: [])
 
     private var existing: Space? { request.spaceID.flatMap { state.space($0) } }
 
@@ -46,11 +46,37 @@ struct SpaceEditorSheet: View {
                     TextField("Claude account folder", text: $claudeFolder, prompt: Text("Default (~/.claude)"))
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Connectors for topics")
-                        TextEditor(text: $connectors)
+                        // R-38: the connectors a topic plugin reported for this Space's account.
+                        // Names and addresses come from the account: drawn as plain text.
+                        if connectors.showsHint {
+                            Text(TopicConnectorChecklist.hint)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            // Up to 50 rows can be reported: they scroll, so Save stays on screen.
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    ForEach($connectors.rows) { $row in
+                                        Toggle(isOn: $row.checked) {
+                                            VStack(alignment: .leading, spacing: 0) {
+                                                Text(verbatim: row.name.isEmpty ? row.url : row.name)
+                                                Text(verbatim: row.url)
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        .toggleStyle(.checkbox)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .frame(height: min(CGFloat(connectors.rows.count) * 36, 150))
+                        }
+                        TextEditor(text: $connectors.freeText)
                             .font(.system(.body, design: .monospaced))
-                            .frame(height: 64)
+                            .frame(height: 48)
                             .overlay(RoundedRectangle(cornerRadius: 4).stroke(.quaternary))
-                        Text("One connector server URL pattern per line, for example https://mcp.slack.com/*")
+                        Text("Others: one connector server URL pattern per line, for example https://mcp.slack.com/*")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -122,7 +148,7 @@ struct SpaceEditorSheet: View {
                 projects = existing.projects
                 topicsEnabled = existing.topicsEnabled
                 claudeFolder = existing.claudeConfigFolder ?? ""
-                connectors = existing.topicConnectors.joined(separator: "\n")
+                connectors = state.topicConnectorChecklist(spaceID: existing.id)
             } else {
                 // Pick the first colour no other Space uses yet.
                 let used = Set(state.spaces.map(\.colorHex))

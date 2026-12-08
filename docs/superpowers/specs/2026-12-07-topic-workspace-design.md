@@ -286,3 +286,162 @@ Plan 1 built the topic view (no agent). It overrides the design where they diffe
 **Not tried by hand** (only off-screen tests and snapshots ran): switching speed, the animations, the
 stage with a real terminal, ⌃⌘T and the Go keys, real clicks and hover, and how the sidebar looks (only
 off-screen snapshots).
+
+## As built (plan 2)
+
+Plan 2 built the topic agent: the `topics` plugin permission, one program per topic, the topic caller
+at the door with its `topic_*` tools, one stream page per topic with its card data, and the bundled
+plugin `Plugins/topic-agent/` ("Topic Agent"). It overrides the design where they differ.
+
+**What the spike found** (Task 1, by hand, claude 2.1.337 on the gwb account; checked again with
+2.1.339 before the plugin's review):
+
+- `strictMcpConfig` (`--strict-mcp-config`) drops **every** claude.ai connector, even with
+  `ENABLE_CLAUDEAI_MCP_SERVERS=1`. So it is not used. `settings.allowedMcpServers` is used instead:
+  claude.ai connectors match **only by `serverUrl`** (wildcards work, e.g. `https://mcp.atlassian.com/*`),
+  never by `serverName`; the door matches by `serverName: "singularity"`. With that list the
+  account's own stdio servers and plugin MCPs are all blocked.
+- Connector addresses come from the SDK's `query.mcpServerStatus()` (`scope: "claudeai"`, `config.url`).
+  `claude mcp list` prints them too but health-checks every server, so it is never run.
+- Tool names are `mcp__claude_ai_<Name>__<tool>` (any character outside `[A-Za-z0-9_-]` becomes `_`).
+- `settingSources: ["user"]` loads the account's CLAUDE.md and skills (154 on gwb) and also runs its
+  hooks; `settings.disableAllHooks: true` stops every hook.
+- `tools: ["Read", "Grep", "Glob"]` gives exactly those (no Bash); skills are listed but need the
+  `Skill` tool named to be used.
+- With the final options the init line shows only `singularity` and the ticked connectors; their
+  tools are listed directly (51 on gwb, no ToolSearch needed); CLAUDE.md is present with the
+  appended system prompt.
+- **CLI quirk:** without any stdio server in the MCP config, a `serverUrl` allow-list lets
+  **nothing** through. The door is a stdio server and is always passed (a test pins it), so a run
+  never starts without it.
+
+**The final SDK option object** (`provider-topic.ts`, `sdkOptions`), plus `canUseTool` and
+`spawnClaudeCodeProcess` (which hands the start to `singularity.spawn("claude", args, { env, topic })`):
+
+```ts
+{
+  pathToClaudeCodeExecutable: "claude",
+  settingSources: ["user"],
+  tools: ["Read", "Grep", "Glob", "Skill"],
+  mcpServers: { singularity: { type: "stdio", command, args, env, timeout: 3_600_000 } }, // the door
+  settings: {
+    disableAllHooks: true,
+    allowedMcpServers: [{ serverName: "singularity" }, ...space.topicConnectors.map((u) => ({ serverUrl: u }))],
+  },
+  permissionMode: "default",   // else the account's defaultMode (or auto) could run a connector write
+  includePartialMessages: true,
+  systemPrompt: { type: "preset", preset: "claude_code", append: TOPIC_SYSTEM_PROMPT },
+  cwd,                          // the topic folder's project, as the app resolved it
+  resume,                       // the topic's stored session id, when there is one
+}
+```
+
+No `strictMcpConfig` and **nothing in `allowedTools`** (an entry there answers before `canUseTool`),
+so every call that asks reaches the one `canUseTool`. `CLAUDE_CONFIG_DIR` is not the plugin's to
+set: the app sets it from the Space (removed for the default account). Connector discovery
+(R-32) is a separate query per Space account, at most once per plugin start, before that Space's
+first run: `tools: []`, `allowedMcpServers` `[{ serverName: "singularity" }, { serverUrl: "https://*" }]`,
+every call denied, no prompt turn, closed once `mcpServerStatus()` answered (30 s at most); its list
+goes to `singularity.topic.reportConnectors`.
+
+**The connector card rule** (R-27, R-34, R-35). A tool of the door and `Skill` pass (the door does its
+own checks). Any other MCP tool is a connector call. It runs **without a card** only when all hold:
+
+- its server (the part between `mcp__` and the next `__`) is among the connectors the owner ticked,
+  matched by name through the discovery report's name ↔ URL (R-35); an unknown server → card;
+- the rest of the name, split into lower-case words on `_`, `-` and camelCase, has a read verb
+  (`get`, `search`, `read`, `list`, `fetch`, `lookup`, `describe`, `view`) as word 0 or word 1 (R-27, R-30);
+- no write verb appears anywhere in the lower-cased name, as a substring (`send`, `post`, `create`,
+  `update`, `delete`, `remove`, `merge`, `approve`, `decline`, `write`, `edit`, `transition`, `add`,
+  `schedule`, `trigger`, `execute`, `set`, `publish`, `reply`, `comment`, `upload`, `move`, `invite`,
+  `archive`, `forward`, `trash`, `mark`, `label`, `apply`, `assign`, `cancel`, `close`, `share`,
+  `rename`, `replace`, `submit`, `run`, `start`, `stop`, `restore`, `import`, `link`, `accept`,
+  `reject`) (R-34);
+- the name is plain ASCII (any other character → card).
+
+Everything else is a **card in the topic's stream page**: Allow once / Deny, answerable only by that
+topic's page, once; unanswered after 300 s it is denied, and stopping the run (Stop, idle, New Chat,
+making room, the app ending the program) denies its open cards. The card shows a 300-character
+summary and the whole raw input, every invisible, format, bidi, tag or control character made visible
+as `\u{XXXX}`; Allow sends exactly the raw input the shown text encodes (R-33). An input whose shown
+text is over 20 000 characters is denied without a card ("too large to show", R-29).
+
+**The file-read rule** (R-36, R-37). Read, Grep and Glob run without a card only inside the topic's
+working folder, the threads folder and the Space account's config folder; anywhere else → card.
+The plugin's sandbox can't follow the owner's symlinks, so the app resolves: `topic.context` returns
+the roots already resolved, and `singularity.topic.resolvePath(topicID, path)` gives the real path
+(nearest existing ancestor with symlinks followed, then the rest; refused for a relative path).
+Any resolve failure → card. Grep and Glob patterns containing `{` or `..`, or starting with `/` or
+`~`, → card. A Grep or Glob without a path → card.
+
+**The agent select** (R-24). Every selection an agent causes (`work.close`'s neighbour pick,
+`topic_show`, `singularity.topic.stage`, any agent tool that moves a window's selection) goes through
+an "agent select": no first responder, and no inbox hand-back (a held permission or question is
+handed back to its terminal only when the *owner* selects it). So the agent can't release a held
+permission by showing its terminal and then send. One place per tab still wins: `topic_show` and
+`stage` put the tab on the stage of the front window when it shows the topic, else of the most
+recently front window that does; other windows showing the topic get the "Shown in another window"
+placeholder.
+
+**Read-only Spaces.** The five acting `topic_*` tools (`topic_send`, `topic_key`,
+`topic_start_terminal`, `topic_show`, `topic_update`) are refused, and so is
+`singularity.topic.stage` (R-26: the plugin is the agent and its call can't be told apart from a
+click; the owner still has the native strip). `open` and `close` in the topic are refused as usual.
+The three reading tools work. A send or key is also refused while a question is held for the owner.
+
+**Edit Space** (R-38). "Connectors for topics" lists what the plugin reported for the Space's account
+as checkboxes (name, URL in secondary text); checking one stores its exact URL in
+`Space.topicConnectors`. Free-text URL patterns stay for anything not reported. With nothing
+reported yet the sheet says "Open a topic in this Space once to list its connectors." The app
+neither runs `claude mcp list` nor asks the plugin to discover.
+
+**Bundling.** `build-app.sh` and `release.sh` copy every `Plugins/*` except `template`, without
+`node_modules` (packages are installed at approval, `--omit=optional`, as for the Assistant), so
+`topic-agent` ships with no script change. Welcome step 4 and Settings → Plugins → "Included with
+Singularity" offer it with Add, then the normal approval sheet. It is never the plugin ⌃⌘J, "Show
+Assistant" or the home's Ask row offers.
+
+**Known limits** (recorded, not fixed):
+
+- **The account's own `permissions.allow` rules** still apply (`settingSources: ["user"]`, R-4): a
+  rule there can let a connector write run without our card.
+- **A skill's `allowed-tools`** (the owner's own SKILL.md frontmatter) can pre-approve tools while
+  that skill runs, past `canUseTool` (I-2); same class as the one above.
+- **R-25's three:** an owner-handed-back permission relies on Claude Code's status record (as in
+  Assistant part 3); a topic terminal's `CLAUDE_CONFIG_DIR` is in memory per tab, so a built-in shell
+  restarted after a relaunch runs under the app's own environment (a herdr-core shell keeps its
+  own); a merged `topic_update` flush re-checks open, program and read-only, but not a full approval.
+- **TOCTOU symlink swap:** a path is resolved, then read by `claude`; a link swapped between the two
+  can point the read elsewhere.
+- **More than 6 pages:** the stream keeps the last six topics' pages, but when more than six windows
+  each show a topic, each keeps its page, so more than six page hosts can be live.
+- **A site switched off** for the plugin stays off for its topic agents too (cards, `items` and the
+  door all leave it out).
+- **The CLI quirk** above: a URL allow-list with no stdio server lets nothing through (harmless while
+  the door is always passed).
+- Reported connectors are kept in memory, one list per Space (a second plugin with `topics` would
+  overwrite it), and are gone after a relaunch until a topic in that Space runs again. After the
+  Space's account folder changes, Edit Space still lists the old account's connectors until the
+  plugin restarts (discovery runs once per Space per plugin start).
+- A connector the owner allows by a free-text pattern (e.g. `https://mcp.slack.com/*`, as plan 1
+  asked for) shows unchecked in the list, because a box is checked only for its exact URL;
+  unchecking it does not turn it off while the pattern stays.
+- The R-27/R-34 verb lists are word lists: a write tool named with none of the listed verbs, and a
+  read verb in its first two words, would run without a card; the server must still be ticked.
+- Connector tools were seen listed directly (51 tools on gwb, no ToolSearch); not checked for
+  accounts with many more, where Claude Code might defer them behind ToolSearch (the plugin doesn't
+  name ToolSearch).
+- Still plan 3: leave notes and the on-entry refresh (the lift of "the Assistant does nothing between
+  the owner's messages"), one-off pages, the offer to switch herdr-core terminals on, and the inbox
+  hook per account folder.
+
+**Left for the owner's hands** (only fakes, fixtures and off-screen tests ran; the real `claude` ran
+only in the spike and the R-31 check):
+
+- a real topic in gwb (account `~/.claude-gwb`, connectors Atlassian, Slack and Tooling): the
+  discovery report, ticking the connectors in Edit Space, a connector read without a card and a
+  write with one;
+- a real Claude Code in a topic terminal that asks a permission: the agent must not answer it, and
+  its sends must be refused while it waits;
+- switching between topics with agents running (pages kept, cards answered in the right topic);
+- the approval sheet for `topics` (its line, and Add from welcome step 4 and Settings).

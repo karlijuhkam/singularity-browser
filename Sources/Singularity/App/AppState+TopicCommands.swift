@@ -119,9 +119,67 @@ extension AppState {
         switchOffAssistantForOtherAccounts()
     }
 
-    static func connectorPatterns(_ text: String) -> [String] {
+    /// Edit Space's "Connectors for topics" (R-38): a checkbox for each connector a topic plugin
+    /// reported for the Space's account (`reportedConnectors`), checked where the Space stores its
+    /// URL, and the Space's other patterns as free text. nil (a new Space) has nothing reported.
+    /// The app never asks for a report: discovery runs in the plugin before a Space's first run.
+    func topicConnectorChecklist(spaceID: UUID?) -> TopicConnectorChecklist {
+        let reported = spaceID.map { reportedConnectors(spaceID: $0) } ?? []
+        let stored = spaceID.flatMap { space($0) }?.topicConnectors ?? []
+        return TopicConnectorChecklist(reported: reported, stored: stored)
+    }
+
+    /// Edit Space's save with the checkbox list: the checked URLs, then the free text's patterns.
+    func setTopicSettings(spaceID: UUID, enabled: Bool, claudeFolder: String, connectors: TopicConnectorChecklist) {
+        setTopicSettings(spaceID: spaceID, enabled: enabled, claudeFolder: claudeFolder,
+                         connectors: connectors.patterns.joined(separator: "\n"))
+    }
+
+    nonisolated static func connectorPatterns(_ text: String) -> [String] {
         text.split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
+    }
+}
+
+/// The checkbox model behind Edit Space's "Connectors for topics" (R-38). Each row is a connector a
+/// topic plugin reported (name and URL, both already cleaned by `TopicCards.cleanConnectors`);
+/// checking one stores its exact URL in `Space.topicConnectors`, which is also how the topic agent
+/// tells a chosen connector's tools apart (R-35). Patterns that aren't a reported URL stay free text.
+struct TopicConnectorChecklist: Equatable {
+    struct Row: Equatable, Identifiable {
+        let name: String
+        let url: String
+        var checked: Bool
+        var id: String { url }
+    }
+
+    static let hint = "Open a topic in this Space once to list its connectors."
+
+    var rows: [Row]
+    /// One pattern per line, for connectors not reported (yet).
+    var freeText: String
+
+    init(reported: [(name: String, url: String)], stored: [String]) {
+        let chosen = Set(stored)
+        rows = reported.map { Row(name: $0.name, url: $0.url, checked: chosen.contains($0.url)) }
+        let listed = Set(reported.map(\.url))
+        freeText = stored.filter { !listed.contains($0) }.joined(separator: "\n")
+    }
+
+    /// Nothing reported yet: the sheet shows `hint` instead of checkboxes.
+    var showsHint: Bool { rows.isEmpty }
+
+    mutating func setChecked(_ url: String, _ checked: Bool) {
+        guard let index = rows.firstIndex(where: { $0.url == url }) else { return }
+        rows[index].checked = checked
+    }
+
+    /// What is stored: the checked rows' URLs in list order, then the free text's patterns
+    /// (trimmed, empty lines dropped), each address once.
+    var patterns: [String] {
+        var seen = Set<String>()
+        let all = rows.filter(\.checked).map(\.url) + AppState.connectorPatterns(freeText)
+        return all.filter { seen.insert($0).inserted }
     }
 }
