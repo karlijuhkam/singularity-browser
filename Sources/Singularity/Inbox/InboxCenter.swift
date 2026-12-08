@@ -265,8 +265,7 @@ final class InboxCenter {
 
     func dismiss(_ id: UUID) {
         guard let removed = inbox.remove(id) else { return }
-        // Dismissing a favorite's card is reading it: its number goes too.
-        if case .site = removed.kind, let tabID = removed.tabID, favoriteUnseen[tabID] != nil { favoriteUnseen[tabID] = nil }
+        // A favorite's number stays: it counts until the favorite is selected, not until its card goes.
         logChange("dismissed", tabID: removed.tabID)
         listDidChange()
         if removed.isHeld || Self.isApproval(removed) { releaseHeld([removed]) }

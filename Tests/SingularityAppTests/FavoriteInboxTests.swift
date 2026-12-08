@@ -242,6 +242,20 @@ extension AppTests {
         #expect(f.state.favoriteBadge(f.favoriteID) == .count(3))
     }
 
+    @Test func dismissKeepsTheNumber() async throws {
+        let f = try make()
+        defer { finish(f) }
+        notice(f)
+        let entry = panelEntries(f)[0]
+        f.state.inbox.dismiss(entry.id)
+        #expect(panelEntries(f).isEmpty)
+        #expect(f.state.inbox.favoriteUnseen[f.favoriteID] == 1)
+        #expect(f.state.favoriteBadge(f.favoriteID) == .count(1))
+        f.state.selectSpace(f.workID)
+        f.state.selectTab(f.favoriteID)
+        #expect(f.state.favoriteBadge(f.favoriteID) == nil)
+    }
+
     @Test func removingAFavoriteDropsItsEntryAndBanner() async throws {
         let f = try make()
         defer { finish(f) }
