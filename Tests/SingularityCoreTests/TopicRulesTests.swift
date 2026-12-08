@@ -174,4 +174,20 @@ import Testing
         #expect(TopicRules.firstStage(stage: nil, items: [a]) == nil)
         #expect(TopicRules.firstStage(stage: nil, items: []) == nil)
     }
+
+    /// Classic's tab list leaves out topics' folders at every level; ordinary folders (also one
+    /// that holds a topic's folder) stay, in their order.
+    @Test func classicFoldersLeaveOutTopicFolders() {
+        let docs = Folder(name: "Docs")
+        let topicTop = Folder(name: "Topic")
+        let inDocs = Folder(name: "Nested topic", parentID: docs.id)
+        let plainInDocs = Folder(name: "Plain", parentID: docs.id)
+        let insideTopic = Folder(name: "Inside", parentID: topicTop.id)
+        let space = Space(name: "Work", slug: "work", colorHex: "#000000",
+                          folders: [docs, topicTop, inDocs, plainInDocs, insideTopic])
+        let topics: Set<UUID> = [topicTop.id, inDocs.id]
+        #expect(TopicRules.classicFolders(of: nil, in: space, topicFolders: topics).map(\.id) == [docs.id])
+        #expect(TopicRules.classicFolders(of: docs.id, in: space, topicFolders: topics).map(\.id) == [plainInDocs.id])
+        #expect(TopicRules.classicFolders(of: nil, in: space, topicFolders: []).map(\.id) == [docs.id, topicTop.id])
+    }
 }

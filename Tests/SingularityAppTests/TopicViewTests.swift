@@ -131,13 +131,14 @@ extension AppTests {
     }
 
     /// Owner correction: the 0.23.1 Classic | Topics switch is gone from the sidebar; classic is
-    /// home and a topic folder's Focus button (or ⌃⌘T) enters focus.
+    /// home, and (owner correction 2) shows the topic left in focus beside its tab list.
     @Test func sidebarHasNoModeSwitch() async throws {
         let f = try make()
         defer { finish(f) }
         _ = try await enterTopic(f)
         f.state.leaveFocus(in: nil)
-        #expect(f.state.browserLayout(in: nil) == .classic)
+        #expect(f.state.browserLayout(in: nil) == .topics)
+        #expect(f.state.windowMode(in: nil) == .classic)
         #expect(f.state.topicsAvailable(in: nil))
         let (window, host) = try await render(f)
         defer { close(window) }
@@ -317,8 +318,10 @@ extension AppTests {
         f.state.openInNewTab(URL(string: "about:blank#x")!)
         #expect(f.state.selectedSpace?.selectedTab?.folderID == f.folderID)
         #expect(f.state.windowMode(in: nil) == .topics)
-        // Classic ⌘T never jumps into the topic's home: it makes the Space's own.
+        // Classic showing no topic: ⌘T never jumps into the topic's home, it makes the Space's own.
         f.state.setWindowMode(.classic, in: nil)
+        f.state.selectTab(f.loose)
+        #expect(!f.state.showsClassicTopic(in: nil))
         f.state.openHome()
         let selected = try #require(f.state.selectedSpace?.selectedTab)
         #expect(selected.isHome && selected.id != home.id && selected.folderID == nil)
@@ -367,6 +370,51 @@ extension AppTests {
         // Back goes to the first topic.
         #expect(f.state.topicMemory.canGoBack(window: try #require(f.state.frontWindowID)))
         _ = first
+    }
+
+    // MARK: - Topics in classic (owner correction 2)
+
+    /// A classic window showing a topic draws the topic view in the page's place with the classic
+    /// sidebar beside it, whose tab list no longer has the topic's folder or tabs: only "Tabs" and
+    /// the loose tab are rows.
+    @Test func classicTopicViewKeepsTheTabListWithoutTheTopicsFolder() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topic = try await enterTopic(f, stage: f.page)
+        f.state.setWindowMode(.classic, in: nil)
+        #expect(f.state.showsClassicTopic(in: nil))
+        #expect(f.state.selectedTopic(in: nil)?.id == topic)
+        #expect(f.state.browserLayout(in: nil) == .topics)
+        let (window, host) = try await render(f)
+        defer { close(window) }
+        let outline = try #require(all(host).compactMap { $0 as? NSOutlineView }.first)
+        #expect(outline.numberOfRows == 2)
+        // The stage's live view is drawn (a pane), and no "New topic" line: a topic is shown.
+        #expect(!panes(host).isEmpty)
+        #expect(newTopicFields(host).isEmpty)
+    }
+
+    /// In the classic topic view ⌘T, an address from the palette and a link from the topic's page
+    /// land in the topic and go on its stage; the window stays classic with the topic shown.
+    @Test func newTabsAndLinksInTheClassicTopicViewStayInTheTopic() async throws {
+        let f = try make()
+        defer { finish(f) }
+        try await enterTopic(f, stage: f.page)
+        f.state.setWindowMode(.classic, in: nil)
+        f.state.openHome()
+        let home = try #require(f.state.selectedSpace?.selectedTab)
+        #expect(home.isHome && home.folderID == f.folderID)
+        #expect(f.state.stageTabID(in: nil) == home.id)
+        f.state.openInNewTab(URL(string: "about:blank#x")!)
+        let page = try #require(f.state.selectedSpace?.selectedTab)
+        #expect(page.folderID == f.folderID)
+        #expect(f.state.stageTabID(in: nil) == page.id)
+        let before = Set(f.work.tabs.map(\.id))
+        f.state.openInBackgroundTab(URL(string: "about:blank#a")!, spaceID: f.workID, after: page.id)
+        let link = try #require(f.work.tabs.first { !before.contains($0.id) })
+        #expect(link.folderID == f.folderID)
+        #expect(f.state.windowMode(in: nil) == .classic)
+        #expect(f.state.showsClassicTopic(in: nil))
     }
 
     // MARK: - The sidebar

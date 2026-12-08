@@ -24,6 +24,18 @@ import Testing
         #expect(back.mode == .topics && back.selectedTopicIDs[space] == topic)
     }
 
+    /// The Spaces where classic shows the window's topic (owner correction 2): absent in older
+    /// files (none), kept on a round trip.
+    @Test func classicTopicSpacesDefaultEmptyAndRoundTrip() throws {
+        let old = try JSONDecoder().decode(BrowserWindowState.self, from: Data(#"{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","mode":"topics"}"#.utf8))
+        #expect(old.classicTopicSpaces.isEmpty)
+        var w = BrowserWindowState()
+        let a = UUID(), b = UUID()
+        w.classicTopicSpaces = [a, b]
+        let back = try JSONDecoder().decode(BrowserWindowState.self, from: JSONEncoder().encode(w))
+        #expect(back.classicTopicSpaces == [a, b])
+    }
+
     @Test func lastLaunchRoundTripsAndOldStateIsNil() throws {
         let old = try JSONDecoder().decode(AppStateFile.self, from: Data("{}".utf8))
         #expect(old.lastLaunch == nil)

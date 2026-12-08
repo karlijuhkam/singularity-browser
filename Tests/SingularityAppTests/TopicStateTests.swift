@@ -180,20 +180,33 @@ extension AppTests {
         #expect(old.sidebarHiddenBeforeFocus == nil)
     }
 
-    /// Back to Classic: the stage item is selected and the topic's folder is expanded.
-    @Test func leavingFocusSelectsStageAndExpandsFolder() async throws {
+    /// Back to Classic (owner correction 2): classic with the topic still shown in the classic
+    /// topic view (its row selected), the stage item still selected and the stage as it was; the
+    /// sidebar back. The topic's folder is not touched (it is not in the classic list any more).
+    @Test func leavingFocusKeepsTheTopicShownInClassic() async throws {
         let f = try make()
         defer { finish(f) }
         let topics = try await writeTopics(f)
         f.state.setFolderExpanded(f.alphaID, false)
-        #expect(f.work.folder(f.alphaID)?.isExpanded == false)
         f.state.enterFocus(topics.alpha, in: nil)
         f.state.putOnStage(f.a2, in: nil)
         f.state.closeStage(in: nil)
         f.state.leaveFocus(in: nil)
         #expect(f.state.windowMode(in: nil) == .classic)
+        #expect(!f.state.sidebarHidden(in: nil))
+        #expect(f.state.showsClassicTopic(in: nil))
+        #expect(f.state.browserLayout(in: nil) == .topics)
+        #expect(f.state.selectedTopic(in: nil)?.id == topics.alpha)
         #expect(f.state.selectedSpace?.selectedTabID == f.a2)
-        #expect(f.work.folder(f.alphaID)?.isExpanded == true)
+        #expect(f.state.stageTabID(in: nil) == f.a2)
+        #expect(!f.state.stageIsOpen(in: nil))
+        #expect(f.work.folder(f.alphaID)?.isExpanded == false)
+        // The header's button is Focus again: back into focus on the same topic, stage as it was.
+        #expect(f.state.windowModeToggleTitle(in: nil) == "Focus on Topic")
+        f.state.toggleWindowMode(in: nil)
+        #expect(f.state.windowMode(in: nil) == .topics)
+        #expect(f.state.selectedTopic(in: nil)?.id == topics.alpha)
+        #expect(!f.state.stageIsOpen(in: nil))
     }
 
     /// A tab in no topic named on the stage ("Not in this topic"): Back to Classic shows that tab.
@@ -207,6 +220,9 @@ extension AppTests {
         f.state.leaveFocus(in: nil)
         #expect(f.state.windowMode(in: nil) == .classic)
         #expect(f.state.selectedSpace?.selectedTabID == f.loose)
+        // Classic shows that tab itself, not the topic.
+        #expect(!f.state.showsClassicTopic(in: nil))
+        #expect(f.state.browserLayout(in: nil) == .classic)
     }
 
     /// A topic closed while focused leaves focus with no topic: Back to Classic (always shown then)
@@ -236,8 +252,10 @@ extension AppTests {
         #expect(!f.state.windowModeToggleEnabled(in: nil))
         f.state.toggleWindowMode(in: nil)
         #expect(f.state.windowMode(in: nil) == .classic)
-        // A tab of Beta's folder: Beta, with that tab on the stage.
+        // A tab of Beta's folder (the palette, a Go to): classic shows Beta with it on the stage,
+        // and ⌃⌘T focuses Beta.
         f.state.selectTab(f.b1)
+        #expect(f.state.showsClassicTopic(in: nil))
         #expect(f.state.focusTarget(in: nil) == topics.beta)
         #expect(f.state.windowModeToggleTitle(in: nil) == "Focus on Topic")
         f.state.toggleWindowMode(in: nil)
@@ -253,30 +271,137 @@ extension AppTests {
         #expect(f.state.selectedTopic(in: nil)?.id == topics.alpha)
         #expect(f.state.stageTabID(in: nil) == f.a2)
         f.state.toggleWindowMode(in: nil)
-        // A loose tab now: the window's last topic.
+        // A loose tab now: classic shows it, and ⌃⌘T names the window's last topic.
         f.state.selectTab(f.loose)
+        #expect(!f.state.showsClassicTopic(in: nil))
         #expect(f.state.focusTarget(in: nil) == topics.alpha)
     }
 
-    /// The classic folder row's marks: which folders are topics, with the topic sidebar's group.
-    @Test func classicFolderMarksNameTopics() async throws {
+    /// Classic's sidebar (owner correction 2): a Topics section lists the Space's open topics in
+    /// the topic list's order with its group for the dot; their folders and tabs are not in the
+    /// tab list. With Topics off every folder is an ordinary one again.
+    @Test func classicListsTopicsAndHidesTheirFolders() async throws {
+        let f = try make()
+        defer { finish(f) }
+        // Before any topic: every folder is listed, nothing hidden, no Topics section.
+        #expect(f.state.classicFolders(of: nil, in: f.work).map(\.id) == [f.alphaID, f.betaID])
+        #expect(f.state.classicTopicRows(in: nil).isEmpty)
+        let topics = try await writeTopics(f)
+        let rows = f.state.classicTopicRows(in: nil)
+        #expect(rows.map(\.topic.id) == f.state.topicGroups(in: nil).flatMap(\.topics).map(\.id))
+        #expect(Set(rows.map(\.topic.id)) == [topics.alpha, topics.beta])
+        #expect(rows.first { $0.topic.id == topics.alpha }?.kind == .waitingOnYou)
+        #expect(f.state.classicFolders(of: nil, in: f.work).isEmpty)
+        #expect(f.state.classicHiddenTabIDs(in: f.work) == [f.a1, f.a2, f.aTerminal, f.b1])
+        // A folder inside a topic's folder is the topic's too: its tabs are hidden as well.
+        let inner = Folder(name: "Inner", parentID: f.alphaID)
+        let deep = BrowserTab.web(URL(string: "about:blank")!, title: "deep")
+        f.state.mutateSpace(f.workID) { space in
+            space.folders.append(inner)
+            space.append(deep)
+            space.moveTab(deep.id, to: .folder(inner.id))
+        }
+        #expect(f.state.classicHiddenTabIDs(in: f.work).contains(deep.id))
+        // Topics off: the folders are ordinary again.
+        f.state.mutateSpace(f.workID) { $0.topicsEnabled = false }
+        #expect(f.state.classicTopicRows(in: nil).isEmpty)
+        #expect(f.state.classicFolders(of: nil, in: f.work).map(\.id) == [f.alphaID, f.betaID])
+        #expect(f.state.classicHiddenTabIDs(in: f.work).isEmpty)
+    }
+
+    /// A topic row in classic shows the topic view with the classic sidebar still there; an
+    /// ordinary tab chosen in the sidebar leaves it and is shown; a tab of the shown topic goes on
+    /// the stage; a tab of another topic shows that topic.
+    @Test func classicTopicRowShowsTheTopicView() async throws {
         let f = try make()
         defer { finish(f) }
         let topics = try await writeTopics(f)
-        let marks = f.state.topicFolderMarks(in: f.work)
-        #expect(marks[f.alphaID]?.topicID == topics.alpha)
-        #expect(marks[f.betaID]?.topicID == topics.beta)
-        #expect(marks[f.alphaID]?.kind == .waitingOnYou)
-        f.state.focusTopic(onFolder: f.betaID, in: nil)
-        #expect(f.state.windowMode(in: nil) == .topics)
+        #expect(f.state.browserLayout(in: nil) == .classic)
+        f.state.showTopic(topics.alpha, in: nil)
+        #expect(f.state.windowMode(in: nil) == .classic)
+        #expect(!f.state.sidebarHidden(in: nil))
+        #expect(f.state.showsClassicTopic(in: nil))
+        #expect(f.state.showsTopicView(in: nil))
+        #expect(f.state.browserLayout(in: nil) == .topics)
+        #expect(f.state.selectedTopic(in: nil)?.id == topics.alpha)
+        #expect(f.state.selectedSpace?.selectedTabID == f.a1)
+        // A tab of the shown topic (a pill, a card, the palette): on the stage, the stage open.
+        f.state.closeStage(in: nil)
+        f.state.selectTab(f.a2)
+        #expect(f.state.showsClassicTopic(in: nil))
+        #expect(f.state.stageTabID(in: nil) == f.a2)
+        #expect(f.state.stageIsOpen(in: nil))
+        // A tab of another topic: that topic is shown, with the tab on its stage.
+        f.state.selectTab(f.b1)
+        #expect(f.state.showsClassicTopic(in: nil))
         #expect(f.state.selectedTopic(in: nil)?.id == topics.beta)
-        f.state.mutateSpace(f.workID) { $0.topicsEnabled = false }
-        #expect(f.state.topicFolderMarks(in: f.work).isEmpty)
+        #expect(f.state.stageTabID(in: nil) == f.b1)
+        // An ordinary tab (the sidebar's tab list): the topic view goes, the tab is shown.
+        f.state.selectTab(f.loose)
+        #expect(!f.state.showsClassicTopic(in: nil))
+        #expect(f.state.browserLayout(in: nil) == .classic)
+        #expect(f.state.selectedSpace?.selectedTabID == f.loose)
+        // The window's record keeps it per Space, saved.
+        #expect(f.state.windowsForSaving().first?.classicTopicSpaces.isEmpty == true)
+        f.state.showTopic(topics.beta, in: nil)
+        #expect(f.state.windowsForSaving().first?.classicTopicSpaces == [f.workID])
+        // Another Space shows its own tab; back in Work, the topic is shown again.
+        f.state.userSelectSpace(f.otherID)
+        #expect(f.state.browserLayout(in: nil) == .classic)
+        f.state.userSelectSpace(f.workID)
+        #expect(f.state.showsClassicTopic(in: nil))
+        #expect(f.state.selectedTopic(in: nil)?.id == topics.beta)
     }
 
-    /// New Chat: an untitled topic ("New chat HH:mm") on a new folder of the same name, entered in
-    /// focus once listed, with the keyboard asked for its chat box.
-    @Test func newChatMakesTopicAndEntersFocus() async throws {
+    /// A classic window that had a topic's tab selected (0.24 and earlier, or "Make Topic" on the
+    /// selected tab's folder) shows that topic, since the tab list no longer shows the tab.
+    @Test func classicFollowsATopicMadeFromTheSelectedTabsFolder() async throws {
+        let f = try make()
+        defer { finish(f) }
+        f.state.selectTab(f.a1)
+        #expect(f.state.browserLayout(in: nil) == .classic)
+        let made = try #require(f.state.makeTopic(fromFolder: f.alphaID, in: f.workID))
+        let id = try #require(await made.value)
+        #expect(f.state.showsClassicTopic(in: nil))
+        #expect(f.state.selectedTopic(in: nil)?.id == id)
+        #expect(f.state.selectedSpace?.selectedTabID == f.a1)
+    }
+
+    /// Closing an ordinary tab in classic never picks a topic's hidden tab as its neighbour.
+    @Test func closingATabInClassicSkipsTopicsTabs() async throws {
+        let f = try make()
+        defer { finish(f) }
+        _ = try await writeTopics(f)
+        // Only the loose tab is listed; closing it leaves nothing listed to select.
+        f.state.selectTab(f.loose)
+        f.state.closeTab(f.loose)
+        #expect(f.state.selectedSpace?.selectedTabID == nil)
+        #expect(f.state.browserLayout(in: nil) == .classic)
+    }
+
+    /// The classic topic view counts as the topic view for what is on screen: with the stage
+    /// closed only the stream is, so the stage tab is not "looked at" and page commands are off.
+    @Test func classicTopicViewWithStageClosedHasNoTabOnScreen() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f)
+        f.state.showTopic(topics.alpha, in: nil)
+        #expect(f.state.isTabOnScreen(f.a1))
+        #expect(f.state.pageCommandsAvailable(in: nil))
+        f.state.closeStage(in: nil)
+        #expect(f.state.selectedSpace?.selectedTabID == f.a1)
+        #expect(!f.state.isTabOnScreen(f.a1))
+        #expect(!f.state.pageCommandsAvailable(in: nil))
+        // An ordinary tab shown in classic is on screen as before.
+        f.state.selectTab(f.loose)
+        #expect(f.state.isTabOnScreen(f.loose))
+        #expect(f.state.pageCommandsAvailable(in: nil))
+    }
+
+    /// New Chat in classic: an untitled topic ("New chat HH:mm") on a new folder of the same name,
+    /// shown once listed in the classic topic view (no focus, the sidebar stays), with the keyboard
+    /// asked for its chat box.
+    @Test func newChatInClassicShowsItInTheClassicTopicView() async throws {
         let f = try make()
         defer { finish(f) }
         let formatter = DateFormatter()
@@ -295,9 +420,32 @@ extension AppTests {
         }
         #expect(spaceID == f.workID)
         #expect(f.work.folder(folderID)?.name == expected)
+        #expect(f.state.windowMode(in: nil) == .classic)
+        #expect(f.state.showsClassicTopic(in: nil))
+        #expect(f.state.browserLayout(in: nil) == .topics)
+        #expect(f.state.selectedTopic(in: nil)?.id == id)
+        #expect(!f.state.sidebarHidden(in: nil))
+        #expect(f.state.chatFocusTopic == id)
+        // ⌘T there lands in the new topic and goes on its stage.
+        f.state.openHome()
+        let home = try #require(f.state.selectedSpace?.selectedTab)
+        #expect(home.isHome && home.folderID == folderID)
+        #expect(f.state.stageTabID(in: nil) == home.id)
+        #expect(f.state.showsClassicTopic(in: nil))
+    }
+
+    /// New Chat in focus enters focus on the new topic.
+    @Test func newChatInFocusEntersFocusOnIt() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f)
+        f.state.enterFocus(topics.alpha, in: nil)
+        let id = try #require(f.state.newChat(in: nil))
+        await f.state.topicEntry?.value
         #expect(f.state.windowMode(in: nil) == .topics)
         #expect(f.state.selectedTopic(in: nil)?.id == id)
         #expect(f.state.sidebarHidden(in: nil))
+        #expect(f.state.chatFocusTopic == id)
     }
 
     /// New Chat needs the Space's Topics: off, it makes nothing (and the menu, button and palette are off).
@@ -319,8 +467,8 @@ extension AppTests {
         #expect(PaletteResults.items(for: "", mode: .newTab, state: f.state).map(\.id).contains("cmd-new-chat"))
     }
 
-    /// New Chat enters focus in the window it was given when it was asked, not in whichever window
-    /// is in front once the scan is done.
+    /// New Chat shows its topic in the window it was given when it was asked, not in whichever
+    /// window is in front once the scan is done.
     @Test func newChatResolvesItsWindowAtOnce() async throws {
         let f = try make()
         defer { finish(f) }
@@ -329,8 +477,8 @@ extension AppTests {
         let second = f.state.addWindow()
         f.state.activateWindow(second)
         await f.state.topicEntry?.value
-        #expect(f.state.windows.first { $0.id == first }?.mode == .topics)
-        #expect(f.state.windows.first { $0.id == second }?.mode == .classic)
+        #expect(f.state.showsClassicTopic(in: first))
+        #expect(!f.state.showsClassicTopic(in: second))
         #expect(f.state.selectedTopic(in: first)?.id == id)
     }
 
@@ -365,7 +513,8 @@ extension AppTests {
 
     /// Topics switched off for the Space a window is focused in: focus ends properly there, in the
     /// front window and in a background one (record classic, sidebar as it was, nothing
-    /// remembered), and stays ended when Topics come back on.
+    /// remembered), and stays ended when Topics come back on (classic then shows the topic its
+    /// tab belongs to).
     @Test func focusEndsWhenTopicsGoOff() async throws {
         let f = try make()
         defer { finish(f) }
@@ -387,6 +536,12 @@ extension AppTests {
         #expect(f.state.windowsForSaving().allSatisfy { $0.sidebarHiddenBeforeFocus == nil })
         f.state.mutateSpace(f.workID) { $0.topicsEnabled = true }
         #expect(f.state.windowMode(in: first) == .classic && f.state.windowMode(in: second) == .classic)
+        // Classic doesn't keep showing a topic through it, but the front window's tab is now
+        // Alpha's hidden item again, so it shows Alpha (as any classic window whose tab is a
+        // topic's); the background window keeps its record as it is until it comes forward.
+        #expect(f.state.showsClassicTopic(in: first))
+        #expect(f.state.selectedTopic(in: first)?.id == topics.alpha)
+        #expect(!f.state.showsClassicTopic(in: second))
     }
 
     /// A Space switch to a Space with Topics off ends focus: record classic, the sidebar back as it

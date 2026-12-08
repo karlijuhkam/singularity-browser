@@ -43,7 +43,8 @@ struct SingularityCommands: Commands {
             // The day's journal note (notes/Journal/<date>.md), made when it isn't there yet.
             Button("Today's Note") { inMainWindow { state.leaveOverview(); state.openTodayNote() } }
                 .keyboardShortcut("n", modifiers: [.command, .option])
-            // An untitled topic in focus, the keyboard in its chat box (needs the Space's Topics).
+            // An untitled topic, shown where the owner is (classic topic view or focus), the keyboard
+            // in its chat box (needs the Space's Topics).
             // ⇧⌥⌘N: the spec's ⌥⌘N is Today's Note.
             Button("New Chat") { inMainWindow { state.leaveOverview(); state.newChat(in: nil) } }
                 .keyboardShortcut("n", modifiers: [.command, .option, .shift])
@@ -202,7 +203,7 @@ struct SingularityCommands: Commands {
             Button(state.pluginPanelCommandTitle) { inMainWindow { state.togglePluginPanel() } }
                 .keyboardShortcut("j", modifiers: [.control, .command])
                 .disabled(!state.pluginPanelCommandEnabled)
-            // Focus on the topic of the selected tab's folder (else the window's last topic), or
+            // Focus on the topic classic shows (else the selected tab's folder's, else the window's last), or
             // back to classic. Needs the Space's Topics switch.
             Button(state.windowModeToggleTitle(in: nil)) { inMainWindow { state.closeWelcome(); state.toggleWindowMode(in: nil) } }
                 .keyboardShortcut("t", modifiers: [.control, .command])

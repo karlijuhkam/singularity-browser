@@ -227,8 +227,8 @@ extension AppState {
         guard let space = selectedSpace, let selected = space.selectedTabID else { return }
         let taken = takenByOtherWindows(spaceID: space.id, except: frontWindowID)
         guard !WindowLayout.shownTabIDs(in: space, selected: selected).isDisjoint(with: taken) else { return }
-        // In topic mode the front shows its stage (when free) or nothing, never a tab from outside the topic.
-        let free = windowMode(in: frontWindowID) == .topics
+        // In the topic view the front shows its stage (when free) or nothing, never a tab from outside the topic.
+        let free = showsTopicView(in: frontWindowID)
             ? freeFrontStage() : WindowLayout.freeTab(in: space, preferring: selected, taken: taken)
         let wasReconciling = reconcilingWindows
         reconcilingWindows = true

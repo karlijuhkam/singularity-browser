@@ -4,7 +4,8 @@ import SwiftUI
 /// The topic view (spec 2026-12-07-topic-workspace-design.md, "Topic view"; since the owner's
 /// correction a focus mode entered from classic, `AppState+Focus`): a per-window layout in the
 /// page's place, like the overview; not a tab type. From the top:
-/// - the header, `<Space> › <title>`, who it waits on, and Back to Classic;
+/// - the header, `<Space> › <title>`, who it waits on, and Back to Classic (in focus) or Focus (in
+///   classic, which shows the same view beside its sidebar since owner correction 2);
 /// - the strip, one pill per item of the topic (`TopicStrip`);
 /// - the body: the stream column (`TopicStreamSlot`) and, while the stage is open, the stage
 ///   beside it with the one live page or terminal.
@@ -92,8 +93,8 @@ enum TopicLayout {
     }
 }
 
-/// `<Space> › <title>` at the left, `waiting on: you / <name> / agent` and Back to Classic at the
-/// right, from the thread file's holder and waiting-on. It is in the title-bar strip, where a click
+/// `<Space> › <title>` at the left, `waiting on: you / <name> / agent` and Back to Classic (focus)
+/// or Focus (classic) at the right, from the thread file's holder and waiting-on. It is in the title-bar strip, where a click
 /// on text drags the window; the button takes its click as the sidebar's navigation buttons do
 /// there (no `.help()`: its overlay would eat the click).
 private struct TopicHeader: View {
@@ -117,9 +118,15 @@ private struct TopicHeader: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
-            // Out of focus: classic, the sidebar as it was, this topic's folder open (also ⌃⌘T).
-            Button("Back to Classic") { state.leaveFocus(in: windowID) }
-                .controlSize(.small)
+            // In focus: back to classic, the sidebar as it was, this topic still shown (also ⌃⌘T).
+            // In classic's topic view: into focus on it (also ⌃⌘T).
+            if state.windowMode(in: windowID) == .topics {
+                Button("Back to Classic") { state.leaveFocus(in: windowID) }
+                    .controlSize(.small)
+            } else {
+                Button("Focus") { state.enterFocus(topic.id, in: windowID) }
+                    .controlSize(.small)
+            }
         }
         .font(.system(size: 13))
         .padding(.horizontal, 14)

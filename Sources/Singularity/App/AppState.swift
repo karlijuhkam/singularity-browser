@@ -386,7 +386,11 @@ final class AppState {
                 ?? .object(["ok": .bool(false), "error": .string("not available")])
         }
         watchTopicStrips()
-        threads.onChange = { [weak self] in self?.endGoneTopicAgents() }
+        threads.onChange = { [weak self] in
+            self?.endGoneTopicAgents()
+            // A folder that became a topic (or a topic that closed) may be what classic shows.
+            self?.followClassicTopics()
+        }
         sidebarPeek.state = self
         // The notifier sets itself as the notification centre's delegate here, in init, so a click
         // on a banner that launched the app is delivered. It does nothing without a bundle id.
@@ -482,7 +486,10 @@ final class AppState {
     /// ids. `changeThreadsFolder` checks once the new folder has been read.
     func replaceThreadCenter(with center: ThreadCenter) {
         threads = center
-        center.onChange = { [weak self] in self?.endGoneTopicAgents() }
+        center.onChange = { [weak self] in
+            self?.endGoneTopicAgents()
+            self?.followClassicTopics()
+        }
     }
 
     /// Where a line captured now attaches: the front browser window's Space and the folder its
@@ -529,8 +536,9 @@ final class AppState {
         // The overview covers the front window's page: its tab is not on screen, so what its
         // program asks still makes an inbox entry (and shows as "needs you" in the overview).
         guard !showsOverview(in: frontWindowID) else { return false }
-        // In topic mode with the stage closed only the stream is on screen.
-        if windowMode(in: frontWindowID) == .topics, !stageIsOpen(in: frontWindowID) { return false }
+        // In the topic view (focus, or classic showing a topic) with the stage closed only the
+        // stream is on screen.
+        if showsTopicView(in: frontWindowID), !stageIsOpen(in: frontWindowID) { return false }
         // A tab in no topic is only named on the stage ("Not in this topic"), never drawn.
         if outsideTab(in: frontWindowID) != nil { return false }
         return selectedSpace?.visibleTabIDs.contains(tabID) ?? false
@@ -826,7 +834,10 @@ final class AppState {
     /// (its whole row), so stepping through the sidebar feels like stepping through rows.
     func selectAdjacentTab(_ step: Int) {
         guard let space = selectedSpace else { return }
+        // Classic goes through the rows its tab list shows: never a topic's hidden item.
+        let hidden = windowMode(in: frontWindowID) == .classic ? classicHiddenTabIDs(in: space) : []
         let items = space.sidebarSections.flatMap { space.sidebarItems(in: $0) }
+            .filter { !$0.tabIDs.contains(where: hidden.contains) }
         guard !items.isEmpty else { return }
         let current = space.selectedTabID.flatMap { id in items.firstIndex { $0.tabIDs.contains(id) } }
         let next = current.map { ($0 + step + items.count) % items.count } ?? 0
@@ -1435,8 +1446,10 @@ final class AppState {
         }
         missingArtifactTabs.remove(tabID)
         herdr.updateRunning() // the last terminal tab may be gone: nothing left to listen for
-        // In topic mode the neighbour picked above may be outside the topic: back to its stage.
+        // In the topic view the neighbour picked above may be outside the topic: back to its stage.
         if spaceID == selectedSpaceID { repinFrontStage(byAgent: byAgent) }
+        // In classic without it, the neighbour may be a topic's item the tab list doesn't show.
+        keepClassicSelectionOffTopics(spaceID: spaceID)
         if spaceID == selectedSpaceID { loadSelectedTab() }
     }
 
@@ -2352,7 +2365,11 @@ final class AppState {
         reconcileWindows()
         threadPlacesMayHaveChanged()
         // Topics switched on (or off) for the front window's Space: its mode may have changed.
-        if space(id)?.topicsEnabled != topicsBefore, id == selectedSpaceID { repinFrontStage() }
+        if space(id)?.topicsEnabled != topicsBefore, id == selectedSpaceID {
+            repinFrontStage()
+            // In classic a selected tab of a topic's folder now means that topic.
+            followClassicTopics()
+        }
         // Topics switched off by any path: the Space's topic agents and stream pages end.
         if space(id)?.topicsEnabled != topicsBefore { endGoneTopicAgents() }
     }

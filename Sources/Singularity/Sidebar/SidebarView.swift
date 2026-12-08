@@ -34,6 +34,9 @@ struct SidebarView: View {
                         // the Space's topics in the tab list's place (the rail stays).
                         TopicSidebar()
                     } else if let space = state.shownSpace(in: windowID) {
+                        // Classic: the Space's topics, one row each, above the tab list (owner
+                        // correction 2). Outside the List, so the list's rows and drags stay as they were.
+                        ClassicTopicsSection()
                         TabList(space: space)
                     }
                     if !state.downloads.items.isEmpty {
@@ -255,13 +258,14 @@ private struct TabList: View {
                 }
             }
 
-            if !space.folders.isEmpty {
-                // Which folders are topics (a chat glyph, the state dot and Focus), read once here.
-                let marks = state.topicFolderMarks(in: space)
+            // Topics' folders are not listed: each topic is a row of the Topics section above the
+            // list, and its folder's tabs and subfolders are its items (owner correction 2).
+            let topLevel = state.classicFolders(of: nil, in: space)
+            if !topLevel.isEmpty {
                 Section("Folders") {
                     // Top-level folders; each FolderGroup lists the folders inside it itself.
-                    ForEach(space.childFolders(of: nil)) { folder in
-                        FolderGroup(folder: folder, space: space, topicMarks: marks)
+                    ForEach(topLevel) { folder in
+                        FolderGroup(folder: folder, space: space)
                     }
                 }
             }
@@ -447,10 +451,8 @@ private struct SplitRow: View {
 
 private struct FolderGroup: View {
     @Environment(AppState.self) private var state
-    @Environment(\.browserWindowID) private var windowID
     let folder: Folder
     let space: Space
-    let topicMarks: [UUID: AppState.TopicFolderMark]
     @State private var isDropTargeted = false
 
     var body: some View {
@@ -460,8 +462,9 @@ private struct FolderGroup: View {
         )
         DisclosureGroup(isExpanded: expanded) {
             // Folders inside this one first (the List indents them), then this folder's tabs.
-            ForEach(space.childFolders(of: folder.id)) { child in
-                FolderGroup(folder: child, space: space, topicMarks: topicMarks)
+            // A topic's folder inside this one is a row of the Topics section instead.
+            ForEach(state.classicFolders(of: folder.id, in: space)) { child in
+                FolderGroup(folder: child, space: space)
             }
             ForEach(space.sidebarItems(in: .folder(folder.id))) { item in
                 SidebarItemRow(item: item, space: space)
@@ -470,22 +473,9 @@ private struct FolderGroup: View {
                 TabDrop.handle(providers) { dragged in state.moveDropped(dragged, to: .folder(folder.id), atRow: row) }
             }
         } label: {
-            let mark = topicMarks[folder.id]
             HStack(spacing: 6) {
-                if let mark {
-                    // A topic's folder: a chat glyph, and the topic's state dot after its name.
-                    // (Its name may be the agent's: drawn verbatim.)
-                    Label {
-                        Text(verbatim: folder.name)
-                    } icon: {
-                        Image(systemName: "bubble.left")
-                    }
+                Label(folder.name, systemImage: folder.isExpanded ? "folder" : "folder.fill")
                     .lineLimit(1)
-                    TopicStateDot(kind: mark.kind)
-                } else {
-                    Label(folder.name, systemImage: folder.isExpanded ? "folder" : "folder.fill")
-                        .lineLimit(1)
-                }
                 Spacer(minLength: 0)
                 // Folded away, the header says when a tab inside it has something in the inbox.
                 if !folder.isExpanded,
@@ -501,15 +491,6 @@ private struct FolderGroup: View {
                         // Keeps its width; the folder's name truncates instead.
                         .fixedSize()
                         .layoutPriority(1)
-                }
-                if mark != nil {
-                    // Focus on the topic (also ⌃⌘T with a tab of this folder selected).
-                    Button("Focus") { state.focusTopic(onFolder: folder.id, in: windowID) }
-                        .buttonStyle(.borderless)
-                        .font(.system(size: 11))
-                        .fixedSize()
-                        .layoutPriority(1)
-                        .help("Focus on this topic (⌃⌘T)")
                 }
             }
                 // A tab dropped on the folder itself goes to the end of it (also when collapsed or empty).
@@ -570,6 +551,72 @@ extension FolderGroup {
             get: { space.ownProject(ofFolder: folder.id)?.id == projectID },
             set: { isOn in if isOn { state.setFolderProject(folder.id, projectID) } }
         )
+    }
+}
+
+/// Classic's Topics section (owner correction 2, prototype A): the Space's open topics, one row
+/// each (chat glyph, title, state dot), never expanded, in the topic list's order with no group
+/// headers. A click shows the topic in the classic topic view; the row of the topic shown is
+/// highlighted. Titles can be the agent's or anyone's who wrote the file: cleaned, drawn verbatim.
+/// Plain buttons in a VStack, not List rows: they select nothing in the tab list.
+private struct ClassicTopicsSection: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.browserWindowID) private var windowID
+
+    var body: some View {
+        let rows = state.classicTopicRows(in: windowID)
+        if !rows.isEmpty {
+            let shown = state.showsClassicTopic(in: windowID) ? state.selectedTopic(in: windowID)?.id : nil
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: "Topics")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 4)
+                    .padding(.bottom, 2)
+                ForEach(rows, id: \.topic.id) { row in
+                    ClassicTopicRow(topic: row.topic, kind: row.kind, isSelected: row.topic.id == shown)
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+    }
+}
+
+private struct ClassicTopicRow: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.browserWindowID) private var windowID
+    let topic: ThreadSummary
+    let kind: TopicGroupKind
+    let isSelected: Bool
+
+    var body: some View {
+        Button {
+            state.showTopic(topic.id, in: windowID)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "bubble.left")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 16)
+                Text(verbatim: InboxText.clean(topic.title, limit: 200))
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+                TopicStateDot(kind: kind)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 26)
+            .background(isSelected ? AnyShapeStyle(Color.primary.opacity(0.1)) : AnyShapeStyle(Color.clear),
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("Focus on Topic") { state.enterFocus(topic.id, in: windowID) }
+            Button("Close Topic") { state.closeTopic(topic.id) }
+        }
     }
 }
 

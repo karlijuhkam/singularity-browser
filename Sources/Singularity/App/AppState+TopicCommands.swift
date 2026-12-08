@@ -14,9 +14,11 @@ extension AppState {
 
     // ⌃⌘T (focus in and out) is in `AppState+Focus`.
 
-    /// Topic commands (previous, next, above, below) act only in topic mode.
+    /// Topic commands (previous, next, above, below, the palette's topics) act wherever topics are
+    /// shown: in focus, and in classic in a Space with Topics on (its sidebar lists the topics; a
+    /// topic picked there is shown in the classic topic view).
     func topicCommandsAvailable(in windowID: UUID?) -> Bool {
-        windowMode(in: windowID) == .topics
+        topicsAvailable(in: windowID)
     }
 
     func canTopicBack(in windowID: UUID?) -> Bool {
@@ -32,7 +34,7 @@ extension AppState {
     /// Page commands (Find, Reload, Zoom, Print…) have no page in front while the topic view's
     /// stage is closed (the stage tab is only hidden, it still answers `frontController`).
     func pageCommandsAvailable(in windowID: UUID?) -> Bool {
-        windowMode(in: windowID) != .topics || (stageIsOpen(in: windowID) && outsideTab(in: windowID) == nil)
+        !showsTopicView(in: windowID) || (stageIsOpen(in: windowID) && outsideTab(in: windowID) == nil)
     }
 
     // MARK: - Above and below

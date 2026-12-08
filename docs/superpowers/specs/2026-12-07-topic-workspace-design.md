@@ -613,3 +613,80 @@ separate: a mode where all the open tabs are out of the way". Shown two prototyp
   classic topic view (chat box focused); in focus it is entered in focus. (Builder's call, approved
   with A: the owner asked for chat first, focus as a separate step.)
 - "Make Topic" on an ordinary folder still exists; from then on that folder shows as a topic row.
+
+### As built (topics in classic)
+
+The correction above is built. It overrides the design where they differ:
+
+- **The model: one per-Space set in the window record, no third mode.** `BrowserWindowState`
+  gains `classicTopicSpaces` (Space ids; saved as a sorted array of strings, absent in older
+  files = none): in those Spaces this window, in classic, shows its selected topic
+  (`selectedTopicIDs`) in the topic view. `WindowMode` stays `classic | topics` (focus), because
+  `.topics` carries focus's sidebar hide/restore and the Topics-off rules; a third case would have
+  dragged them along. It can't be derived from the selected tab: a New Chat topic has no tab, and
+  `selectedTopicIDs` already means "the window's last topic" for ⌃⌘T. Per Space like
+  `selectedTabIDs`, so going to another Space and back shows the topic again. `enterTopic` sets
+  it (every way of showing a topic: a row, ⌃⌘↑↓, back/forward, the palette, a Go to), so it stays
+  set through focus and Back to Classic shows the topic again with nothing more to do.
+- **One predicate.** `showsTopicView(in:)` = focus, or `showsClassicTopic(in:)` (classic, the
+  Space has Topics on, the set names the Space, the topic is still open on a folder). The stage
+  rules, the stream page's one place, `frontTopicFolder` (⌘T, palette addresses), `isTabOnScreen`
+  (stage closed: only the stream is on screen, so the inbox's looked-at rule and agent selects,
+  R-24, treat it as focus does), `pageCommandsAvailable`, `keepFrontOffOtherWindows`,
+  `topicStages` (other windows pinned to their stage) and `browserLayout` read it. Only the sidebar
+  (`windowMode == .topics`: the topic list; else the classic list with the Topics section) and the
+  header's button (Focus in classic, Back to Classic in focus) tell the two apart.
+- **The selection decides in classic** (`followSelectionInClassic`, from `loadSelectedTab`, also
+  when the thread list changes and when a Space's Topics go on): a tab of the topic shown goes on
+  its stage (the stage opens; the stage tab itself changes nothing, so a closed stage stays
+  closed when a topic is entered); a tab of a topic not shown shows that topic with it on the
+  stage (the palette, the inbox's Go to, a pop-up, and a classic window that had a topic's tab
+  selected from 0.24's leave rule or "Make Topic" on the selected tab's folder); a tab in no topic
+  clears the set for the Space and is shown (and drops a pending New Chat keyboard request). Unlike
+  focus this has no "changed since it last looked" guard: the answer depends on the tab only.
+  `outsideTab` ("Not in this topic") stays focus-only: in classic a tab in no topic just shows.
+- **The classic list.** The Topics section is a plain `VStack` of buttons above the `List`, not
+  List rows, so the outline view's rows, its selection binding and the drag tests are unchanged.
+  Rows: chat glyph, `InboxText.clean`ed title drawn verbatim, the state dot (the topic list's
+  group); the topic list's order (its groups one after the other), no group headers; shown only
+  with Topics on and at least one topic. The row of the topic shown is highlighted. Its context
+  menu: Focus on Topic, Close Topic. The "Folders" section lists `TopicRules.classicFolders`
+  (all but open topics' folders, at every level: a topic's folder inside an ordinary folder is
+  left out there too, and the list never descends into a topic's folder, so its subfolders and
+  tabs are gone with it). With Topics off every folder is ordinary again.
+- **Pinned tabs**: a tab with a folder is always in that folder's section (`BrowserTab.section`),
+  so a pinned tab is never inside a topic's folder; nothing to decide.
+- **Hidden tabs stay hidden**: ⌃Tab / ⌃⇧Tab in classic go through the rows the list shows only
+  (in focus, as before), and a closed tab's neighbour in classic without a topic shown is the
+  nearest listed, free tab, never a topic's item (`keepClassicSelectionOffTopics`).
+- **The 0.24.0 folder marks and the folder's Focus button are gone** (`topicFolderMarks`,
+  `focusTopic(onFolder:)` removed): topic folders are not listed any more.
+- **Back to Classic** puts the topic's Space in the set before the mode changes (classic then
+  re-pins the window to the stage) and no longer expands the topic's folder; the stage stays as
+  it was (open or closed). With a tab in no topic named on the stage, the set is cleared instead
+  and that tab is shown, as in 0.24.0.
+- **⌃⌘T** in classic: the topic shown, entered in focus as it is (a closed stage stays closed);
+  else 0.24.0's rule (the selected tab's folder's topic, else the window's last topic). In focus:
+  Back to Classic.
+- **New Chat** (`makeTopic(line:in:focusChat:)`): the topic is shown with `enterTopic` once the
+  scan lists it, which shows it in the classic topic view in classic and in focus in focus; only
+  an open topic in a Space with Topics on (`topicProgramContext`, as `enterFocus` checks), else the
+  keyboard request is dropped. Leaving focus no longer drops the chat box's request (classic shows
+  the chat too); selecting a tab in no topic does.
+- **Topic commands** (Previous/Next Topic, Topic Above/Below, the palette's Go to Topic) are on
+  wherever the Space has Topics on, classic included (builder's call: the classic sidebar lists
+  the topics, and ⌃⌘↓ from classic shows the first one).
+- **Topics off clears the set** for that Space in every window (`leaveFocusWhereTopicsOff`), so
+  switching Topics on again shows the tab, unless the front window's tab is a topic's item, in
+  which case classic shows that topic (the list can't show the tab).
+- **Known limits.** A background classic window whose record names a topic's tab (picked by
+  `WindowLayout.freeTab`, which knows nothing of topics) draws that tab until the window comes
+  forward, when it shows the topic. A split with one tab in a topic's folder and one outside is
+  listed by the section of its first tab, as before. While the classic topic view's stage is
+  closed, the sidebar's address row and Back/Forward/Reload still act on the stage tab (the
+  menu's page commands are off). New Terminal in an empty topic (no stage) lands in the Tabs
+  section, as in focus.
+
+**Not tried by hand** (only off-screen tests ran): clicking a Topics row, the header's Focus
+button in the title-bar strip, the classic topic view's look beside the sidebar, the chat box
+taking the keyboard in classic after New Chat.

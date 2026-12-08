@@ -39,8 +39,9 @@ extension AppTests {
         let f = try base.make()
         defer { base.finish(f) }
         let ids = try await base.writeTopics(f)
-        // Outside topic mode the commands are off.
-        #expect(f.state.adjacentTopic(1, in: nil) == nil)
+        // Classic lists the topics too (owner correction 2): the commands are on there, and off
+        // only without Topics (`toggleNeedsSpaceSwitch`).
+        #expect(f.state.topicCommandsAvailable(in: nil))
         f.state.setWindowMode(.topics, in: nil)
         let order = f.state.topicGroups(in: nil).flatMap(\.topics).map(\.id)
         #expect(Set(order) == [ids.alpha, ids.beta])
@@ -59,7 +60,9 @@ extension AppTests {
         #expect(f.state.canTopicForward(in: nil))
     }
 
-    @Test func paletteListsTopicsOnlyInTopicsMode() async throws {
+    /// The palette's "Go to Topic" entries are there wherever the Space has Topics on: in focus,
+    /// and in classic, whose sidebar lists the topics (owner correction 2).
+    @Test func paletteListsTopicsWhereverTopicsAreOn() async throws {
         let f = try base.make()
         defer { base.finish(f) }
         let topics = try await base.writeTopics(f)
@@ -67,7 +70,7 @@ extension AppTests {
             PaletteResults.items(for: "", mode: .newTab, state: f.state).map(\.id)
         }
         let classic = commandIDs()
-        #expect(!classic.contains { $0.hasPrefix("cmd-go-topic-") })
+        #expect(classic.contains("cmd-go-topic-\(topics.alpha)"))
         #expect(classic.contains("cmd-new-topic"))
         f.state.setWindowMode(.topics, in: nil)
         let inTopics = commandIDs()

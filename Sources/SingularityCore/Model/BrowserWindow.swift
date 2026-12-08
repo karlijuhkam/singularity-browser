@@ -42,10 +42,16 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
     /// While the window is in topics (focus): whether its sidebar was hidden in classic, restored
     /// when it leaves focus. nil in classic (and for a window that went into topics before 0.24).
     public var sidebarHiddenBeforeFocus: Bool?
+    /// The Spaces in which this window, in classic, shows its selected topic (`selectedTopicIDs`)
+    /// in the topic view instead of a tab (owner correction 2, 2026-12-08: topics are topics in
+    /// classic too). Set by entering a topic, cleared by selecting a tab in no topic. Kept through
+    /// focus, so Back to Classic shows the topic again. Per Space, like `selectedTabIDs`.
+    public var classicTopicSpaces: Set<UUID>
 
     public init(id: UUID = UUID(), spaceID: UUID? = nil, selectedTabIDs: [UUID: UUID] = [:],
                 sidebarHidden: Bool = false, frame: WindowFrame? = nil, showsOverview: Bool = false,
-                mode: WindowMode = .classic, selectedTopicIDs: [UUID: UUID] = [:], sidebarHiddenBeforeFocus: Bool? = nil) {
+                mode: WindowMode = .classic, selectedTopicIDs: [UUID: UUID] = [:], sidebarHiddenBeforeFocus: Bool? = nil,
+                classicTopicSpaces: Set<UUID> = []) {
         self.id = id
         self.spaceID = spaceID
         self.selectedTabIDs = selectedTabIDs
@@ -55,6 +61,7 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
         self.mode = mode
         self.selectedTopicIDs = selectedTopicIDs
         self.sidebarHiddenBeforeFocus = sidebarHiddenBeforeFocus
+        self.classicTopicSpaces = classicTopicSpaces
     }
 
     /// The tab this window has selected in the Space it shows.
@@ -62,7 +69,7 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
         spaceID.flatMap { selectedTabIDs[$0] }
     }
 
-    private enum CodingKeys: String, CodingKey { case id, spaceID, selectedTabIDs, sidebarHidden, frame, showsOverview, mode, selectedTopicIDs, sidebarHiddenBeforeFocus }
+    private enum CodingKeys: String, CodingKey { case id, spaceID, selectedTabIDs, sidebarHidden, frame, showsOverview, mode, selectedTopicIDs, sidebarHiddenBeforeFocus, classicTopicSpaces }
 
     // `[UUID: UUID]` would be written as a flat array of keys and values (JSON objects need
     // string keys), so the map is written as `{"<space id>": "<tab id>"}` instead.
@@ -87,6 +94,8 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
         frame = try? container.decodeIfPresent(WindowFrame.self, forKey: .frame)
         showsOverview = (try? container.decodeIfPresent(Bool.self, forKey: .showsOverview)) ?? false
         sidebarHiddenBeforeFocus = try? container.decodeIfPresent(Bool.self, forKey: .sidebarHiddenBeforeFocus)
+        let rawClassic = (try? container.decodeIfPresent([String].self, forKey: .classicTopicSpaces)) ?? []
+        classicTopicSpaces = Set(rawClassic.compactMap(UUID.init(uuidString:)))
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -104,6 +113,7 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
         for (space, topic) in selectedTopicIDs { rawTopics[space.uuidString] = topic.uuidString }
         try container.encode(rawTopics, forKey: .selectedTopicIDs)
         try container.encodeIfPresent(sidebarHiddenBeforeFocus, forKey: .sidebarHiddenBeforeFocus)
+        try container.encode(classicTopicSpaces.map(\.uuidString).sorted(), forKey: .classicTopicSpaces)
     }
 }
 

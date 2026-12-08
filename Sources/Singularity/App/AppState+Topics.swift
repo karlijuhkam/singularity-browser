@@ -66,6 +66,64 @@ extension AppState {
         reconcileWindows()
     }
 
+    // MARK: - The topic view in classic
+
+    /// The window draws the topic view: in focus, or in classic while it shows a topic
+    /// (`showsClassicTopic`). Everything about the stage, the stream page, new tabs and what is on
+    /// screen reads this; only the sidebar (the tab list or the topic list) and the header's button
+    /// (Focus or Back to Classic) ask which of the two it is (`windowMode`).
+    func showsTopicView(in windowID: UUID?) -> Bool {
+        windowMode(in: windowID) == .topics || showsClassicTopic(in: windowID)
+    }
+
+    /// Classic with a topic shown in the page's place (owner correction 2): the Space has Topics on,
+    /// the window's record says it shows its topic in this Space (`classicTopicSpaces`), and that
+    /// topic is still open on a folder of the Space.
+    func showsClassicTopic(in windowID: UUID?) -> Bool {
+        guard windowMode(in: windowID) == .classic, let space = shownSpace(in: windowID), space.topicsEnabled,
+              windowRecord(windowID)?.classicTopicSpaces.contains(space.id) == true else { return false }
+        return selectedTopic(in: windowID) != nil
+    }
+
+    /// Classic shows (true) or stops showing (false) the window's topic in `spaceID`. Saved with
+    /// the window. Focus doesn't read it, so it is kept through focus.
+    func setClassicTopicShown(_ shown: Bool, spaceID: UUID, in windowID: UUID?) {
+        guard let id = windowID ?? frontWindowID, let index = windows.firstIndex(where: { $0.id == id }) else { return }
+        let changed = shown ? windows[index].classicTopicSpaces.insert(spaceID).inserted
+            : windows[index].classicTopicSpaces.remove(spaceID) != nil
+        guard changed else { return }
+        stateFileDirty = true
+        scheduleSave()
+    }
+
+    /// A classic topic row: the window shows that topic in the topic view, its sidebar staying.
+    /// The same as entering it in focus (`enterTopic` marks the Space in `classicTopicSpaces`).
+    func showTopic(_ id: ThreadSummary.ID, in windowID: UUID?) {
+        enterTopic(id, in: windowID)
+    }
+
+    /// The tabs the classic tab list doesn't show: every tab of an open topic's folder and its
+    /// subfolders (they are the topic's items, on its strip). Empty in a Space with Topics off.
+    func classicHiddenTabIDs(in space: Space) -> Set<UUID> {
+        guard space.topicsEnabled else { return [] }
+        var hidden = Set<UUID>()
+        for folder in topicFolderIDs(in: space) { hidden.formUnion(ThreadRules.tabs(inFolder: folder, of: space)) }
+        return hidden
+    }
+
+    /// The folders the classic tab list shows under `parentID`: all but open topics' folders (in a
+    /// Space with Topics on; with it off every folder is an ordinary one).
+    func classicFolders(of parentID: UUID?, in space: Space) -> [Folder] {
+        TopicRules.classicFolders(of: parentID, in: space, topicFolders: space.topicsEnabled ? topicFolderIDs(in: space) : [])
+    }
+
+    /// The classic sidebar's Topics section: the Space's open topics, one row each, in the topic
+    /// list's order (its groups one after the other) with each one's group for the state dot.
+    func classicTopicRows(in windowID: UUID?) -> [(topic: ThreadSummary, kind: TopicGroupKind)] {
+        guard shownSpace(in: windowID)?.topicsEnabled == true else { return [] }
+        return topicGroups(in: windowID).flatMap { group in group.topics.map { ($0, group.kind) } }
+    }
+
     // MARK: - Reading
 
     /// The sidebar's groups for the Space the window shows.
@@ -109,7 +167,7 @@ extension AppState {
     /// For the view (a placeholder instead of the stage): the window is in topic mode and its stage
     /// tab is live in another window. `bringStageHere(in:)` takes it back.
     func stageShownElsewhere(in windowID: UUID?) -> Bool {
-        guard windowMode(in: windowID) == .topics, let stage = stageTabID(in: windowID),
+        guard showsTopicView(in: windowID), let stage = stageTabID(in: windowID),
               let shower = windowIDShowing(stage) else { return false }
         return shower != (windowID ?? frontWindowID)
     }
@@ -138,7 +196,14 @@ extension AppState {
 
         if front {
             leaveOverview(in: windowID)
-            if selectedSpaceID != spaceID { userSelectSpace(spaceID) }
+            if selectedSpaceID != spaceID {
+                // The Space switch's own selection is not a choice of a tab: it must not show
+                // another topic on the way (`followSelectionOntoStage`).
+                let paused = topicFollowPaused
+                topicFollowPaused = true
+                userSelectSpace(spaceID)
+                topicFollowPaused = paused
+            }
         } else if let index = windows.firstIndex(where: { $0.id == windowID }), windows[index].spaceID != spaceID {
             windows[index].spaceID = spaceID
         }
@@ -147,6 +212,8 @@ extension AppState {
         plugins.topicEntered(id)
         if let index = windows.firstIndex(where: { $0.id == windowID }) {
             windows[index].selectedTopicIDs[spaceID] = id
+            // Classic shows it too (and shows it again after focus): owner correction 2.
+            windows[index].classicTopicSpaces.insert(spaceID)
         }
         stateFileDirty = true
         scheduleSave()
@@ -225,7 +292,7 @@ extension AppState {
 
     /// The front window if it shows the topic in topic mode, else the most recently front one that does.
     func windowShowingTopic(_ topicID: UUID) -> UUID? {
-        func shows(_ id: UUID) -> Bool { windowMode(in: id) == .topics && selectedTopic(in: id)?.id == topicID }
+        func shows(_ id: UUID) -> Bool { showsTopicView(in: id) && selectedTopic(in: id)?.id == topicID }
         if let front = frontWindowID, shows(front) { return front }
         let others = windows.map(\.id).filter { $0 != frontWindowID && shows($0) }
         return others.min { (recentFronts.firstIndex(of: $0) ?? .max) < (recentFronts.firstIndex(of: $1) ?? .max) }
@@ -234,8 +301,8 @@ extension AppState {
     /// Topic-mode windows other than the front one and their stage tab, for `WindowLayout.reconcile`.
     func topicStages() -> [UUID: UUID?] {
         var stages: [UUID: UUID?] = [:]
-        for window in windows where window.id != frontWindowID && window.mode == .topics {
-            guard windowMode(in: window.id) == .topics else { continue }
+        for window in windows where window.id != frontWindowID {
+            guard showsTopicView(in: window.id) else { continue }
             stages[window.id] = .some(stageTabID(in: window.id))
         }
         return stages
@@ -248,7 +315,7 @@ extension AppState {
     /// only entering a topic, `putOnStage` and `bringStageHere` do.
     /// `byAgent`: after an agent's close, the stage comes back as the agent's selection.
     func repinFrontStage(byAgent: Bool = false) {
-        guard windowMode(in: frontWindowID) == .topics, let topic = selectedTopic(in: frontWindowID),
+        guard showsTopicView(in: frontWindowID), let topic = selectedTopic(in: frontWindowID),
               let spaceID = selectedSpaceID else { return }
         let stage = stage(of: topic)
         topicMemory.places[topic.id, default: TopicPlace()].stageTabID = stage
@@ -262,7 +329,7 @@ extension AppState {
     /// The front window's stage tab when no other window shows it (nor a tab of its split); nil
     /// otherwise, or when the front window is not in topic mode with a topic.
     func freeFrontStage() -> UUID? {
-        guard windowMode(in: frontWindowID) == .topics, let space = selectedSpace,
+        guard showsTopicView(in: frontWindowID), let space = selectedSpace,
               let stage = stageTabID(in: frontWindowID) else { return nil }
         let taken = takenByOtherWindows(spaceID: space.id, except: frontWindowID)
         return WindowLayout.shownTabIDs(in: space, selected: stage).isDisjoint(with: taken) ? stage : nil
@@ -274,8 +341,9 @@ extension AppState {
     /// characters at most) in the window's Space, then the topic's file on it. Returns its id; the
     /// window enters it once the threads folder's scan lists it (`topicEntry`). nil (and no folder
     /// left behind) for an empty line or a file that couldn't be written: the caller keeps the line.
-    /// `entersFocus` (New Chat): the window goes into focus on it, with the keyboard in its chat box.
-    func makeTopic(line: String, in windowID: UUID?, entersFocus: Bool = false) -> ThreadSummary.ID? {
+    /// The window shows it where the owner is: in focus in focus, in the classic topic view in
+    /// classic (owner correction 2). `focusChat` (New Chat): the keyboard goes into its chat box.
+    func makeTopic(line: String, in windowID: UUID?, focusChat: Bool = false) -> ThreadSummary.ID? {
         guard let clean = CaptureRules.clean(line), let space = shownSpace(in: windowID) else { return nil }
         let folder = Folder(name: String(clean.prefix(60)))
         mutateSpace(space.id) { $0.folders.append(folder) }
@@ -291,16 +359,14 @@ extension AppState {
         // A second New Chat (or new topic) before the first one's scan finished wins: the first
         // one's entry is dropped, and so is its request for the keyboard.
         topicEntry?.cancel()
-        chatFocusTopic = entersFocus ? id : nil
+        chatFocusTopic = focusChat ? id : nil
         topicEntry = Task { [weak self] in
             await threads.rescan()
             guard !Task.isCancelled, let self else { return }
-            if entersFocus {
-                // Not entered (the Space's Topics went off, the topic is gone): nobody takes the keyboard.
-                if self.enterFocus(id, in: window) != .entered, self.chatFocusTopic == id { self.chatFocusTopic = nil }
-            } else {
-                self.enterTopic(id, in: window)
-            }
+            // Only an open topic in a Space with Topics on is shown (as `enterFocus` checks).
+            let shown = self.topicProgramContext(id) != nil && self.enterTopic(id, in: window) == .entered
+            // Not shown (the Space's Topics went off, the topic is gone): nobody takes the keyboard.
+            if !shown, self.chatFocusTopic == id { self.chatFocusTopic = nil }
         }
         return id
     }
@@ -430,7 +496,7 @@ extension AppState {
 
     /// Some browser window shows `topicID` in topic mode now (its stream page is not evicted).
     func topicIsShownInAnyWindow(_ topicID: UUID) -> Bool {
-        windows.contains { windowMode(in: $0.id) == .topics && selectedTopic(in: $0.id)?.id == topicID }
+        windows.contains { showsTopicView(in: $0.id) && selectedTopic(in: $0.id)?.id == topicID }
     }
 
     /// What the stream column of `windowID` draws for `topicID` (asked in the view's body every
@@ -467,7 +533,7 @@ extension AppState {
     /// The front window shows `topic` in topic mode (the welcome flow doesn't cover it), and its
     /// stream column is `pluginID`'s page area (whose cards are drawn whatever state the page is in).
     func topicPageIsShown(pluginID: String, topic: UUID) -> Bool {
-        guard !welcomeCoversWindow, windowMode(in: frontWindowID) == .topics,
+        guard !welcomeCoversWindow, showsTopicView(in: frontWindowID),
               selectedTopic(in: frontWindowID)?.id == topic else { return false }
         return plugins.topicPagePlugin() == pluginID
     }
@@ -507,10 +573,11 @@ extension AppState {
     }
 
     /// Where a new tab the owner starts in the front window goes (⌘T, an address from the palette):
-    /// the window's topic folder while it shows `spaceID` in topic mode, so the tab is one of the
-    /// topic's items and the window stays in topics. Nil in classic: the Space's Tabs section.
+    /// the window's topic folder while it shows `spaceID` in the topic view (focus, or classic with
+    /// a topic shown), so the tab is one of the topic's items and goes on its stage. Nil in classic
+    /// without a topic: the Space's Tabs section.
     func frontTopicFolder(for spaceID: UUID) -> UUID? {
-        guard selectedSpaceID == spaceID, windowMode(in: frontWindowID) == .topics else { return nil }
+        guard selectedSpaceID == spaceID, showsTopicView(in: frontWindowID) else { return nil }
         return topicFolderID(in: frontWindowID)
     }
 
@@ -522,8 +589,9 @@ extension AppState {
         return folder
     }
 
-    /// The tab the window shows when it is in no topic of its Space while the window is in topic
-    /// mode (a Go to from the inbox or the palette): the stage names it instead of showing it.
+    /// The tab the window shows when it is in no topic of its Space while the window is in focus
+    /// (a Go to from the inbox or the palette): the stage names it instead of showing it. Never in
+    /// classic: there selecting a tab in no topic simply shows it (`followSelectionOntoStage`).
     func outsideTab(in windowID: UUID?) -> BrowserTab? {
         guard windowMode(in: windowID) == .topics, let space = shownSpace(in: windowID),
               let tab = shownTab(in: windowID), tab.id != stageTabID(in: windowID) else { return nil }
@@ -571,8 +639,9 @@ extension AppState {
     // MARK: - A selection in topic mode
 
     /// Called at the end of `loadSelectedTab`, where every change of the selected tab ends (New
-    /// Tab, New Terminal, a launcher, the inbox's Go to terminal, a ⌘-click). In a topic-mode front
-    /// window the live view is always on the stage, so a tab selected there must be the stage:
+    /// Tab, New Terminal, a launcher, the inbox's Go to terminal, a ⌘-click, a sidebar click).
+    ///
+    /// In focus the live view is always on the stage, so a tab selected there must be the stage:
     /// - an item of the window's topic goes on the stage, and the stage opens;
     /// - an item of another topic of the Space: the window enters that topic with it on the stage;
     /// - a tab in no topic: the window stays in topics; the stage names it (`outsideTab`).
@@ -580,12 +649,18 @@ extension AppState {
     /// window): switching the mode on, a window coming forward or a Space switch (going to a Space,
     /// not to a tab; `repinFrontStage` handles it) change nothing. The stage tab itself (entering a
     /// topic, `repinFrontStage`) is left as it is.
+    ///
+    /// In classic (`followSelectionInClassic`) the selected tab decides what the window shows.
     func followSelectionOntoStage() {
         guard !topicFollowPaused, let window = frontWindowID, let space = selectedSpace else { return }
         let seen = topicSelectionSeen[window]
         topicSelectionSeen[window] = (space.id, space.selectedTabID)
+        if windowMode(in: window) == .classic {
+            followSelectionInClassic(window: window, space: space)
+            return
+        }
         guard let selected = space.selectedTabID, let seen, seen.space == space.id, seen.tab != selected,
-              windowMode(in: window) == .topics, selected != stageTabID(in: window) else { return }
+              selected != stageTabID(in: window) else { return }
         if let topic = selectedTopic(in: window), topicItems(topic)?.items.contains(where: { $0.tabID == selected }) == true {
             topicMemory.places[topic.id, default: TopicPlace()].stageTabID = selected
             topicMemory.places[topic.id]?.stageOpen = true
@@ -600,18 +675,71 @@ extension AppState {
             topicMemory.places[other.id]?.stageOpen = true
             enterTopic(other.id, in: window)
         } else if let topic = selectedTopic(in: window) {
-            // A tab in no topic: the window stays in topics (classic and topics are switched only
+            // A tab in no topic: the window stays in topics (classic and focus are switched only
             // by the owner). The stage opens on it with "Not in this topic" (`outsideTab`).
             topicMemory.places[topic.id, default: TopicPlace()].stageOpen = true
         }
     }
 
+    /// Classic (owner correction 2): the tab list doesn't show topics' tabs, so a selected tab that
+    /// is a topic's item always means that topic, and one in no topic always means classic's page:
+    /// - an item of the topic the window shows: it goes on the stage (the stage opens), unless it
+    ///   is the stage already (entering a topic selects its stage; a closed stage stays closed);
+    /// - an item of a topic not shown (the palette, the inbox's Go to, a classic window that had a
+    ///   topic's tab selected before 0.25): that topic is shown, with the tab on its stage;
+    /// - a tab in no topic (the sidebar, the palette, the inbox): the topic view goes and the tab
+    ///   is shown; a New Chat request for the keyboard goes with it.
+    /// Unlike focus this needs no "changed since it last looked": the answer depends only on the tab.
+    /// Also called when the thread list changes (`followClassicTopics`). Nothing for no tab or a
+    /// Space with Topics off.
+    private func followSelectionInClassic(window: UUID, space: Space) {
+        guard space.topicsEnabled, let selected = space.selectedTabID else { return }
+        let holder = TopicRules.topics(in: space, threads: threads.threads).first { topic in
+            topicItems(topic)?.items.contains { $0.tabID == selected } == true
+        }
+        if let holder {
+            if showsClassicTopic(in: window), selectedTopic(in: window)?.id == holder.id {
+                guard stageTabID(in: window) != selected else { return }
+                topicMemory.places[holder.id, default: TopicPlace()].stageTabID = selected
+                topicMemory.places[holder.id]?.stageOpen = true
+                return
+            }
+            topicMemory.places[holder.id, default: TopicPlace()].stageTabID = selected
+            topicMemory.places[holder.id]?.stageOpen = true
+            enterTopic(holder.id, in: window)
+        } else if windowRecord(window)?.classicTopicSpaces.contains(space.id) == true {
+            setClassicTopicShown(false, spaceID: space.id, in: window)
+            chatFocusTopic = nil
+        }
+    }
+
+    /// The thread list changed (a folder became a topic, a topic closed): the front window in
+    /// classic shows what its selected tab now belongs to (`followSelectionInClassic`).
+    func followClassicTopics() {
+        guard !topicFollowPaused, let window = frontWindowID, windowMode(in: window) == .classic,
+              let space = selectedSpace else { return }
+        followSelectionInClassic(window: window, space: space)
+    }
+
+    /// Classic without the topic view: a tab picked by the app (a closed tab's neighbour) must be
+    /// one the tab list shows, never a topic's hidden item. Picks the nearest shown, free tab.
+    func keepClassicSelectionOffTopics(spaceID: UUID) {
+        guard spaceID == selectedSpaceID, windowMode(in: frontWindowID) == .classic, !showsClassicTopic(in: frontWindowID),
+              let space = space(spaceID), let selected = space.selectedTabID else { return }
+        let hidden = classicHiddenTabIDs(in: space)
+        guard hidden.contains(selected) else { return }
+        let taken = takenByOtherWindows(spaceID: spaceID, except: frontWindowID).union(hidden)
+        let free = WindowLayout.freeTab(in: space, preferring: selected, taken: taken)
+        withoutTakingTabs { mutateSpace(spaceID) { $0.selectedTabID = free } }
+    }
+
     // MARK: - For the topic view
 
-    /// What a browser window draws: the overview, the topic view, or classic sidebar and page.
+    /// What a browser window draws: the overview, the topic view (focus, or classic with a topic
+    /// shown: the sidebar decides by itself which list it shows), or classic sidebar and page.
     func browserLayout(in windowID: UUID?) -> BrowserLayout {
         if showsOverview(in: windowID) { return .overview }
-        return windowMode(in: windowID) == .topics ? .topics : .classic
+        return showsTopicView(in: windowID) ? .topics : .classic
     }
 
     /// The window's topic's strip: its folder's tabs, kept ones first, one-off pages last.

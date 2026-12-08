@@ -113,4 +113,12 @@ public enum TopicRules {
         if let stage, items.contains(where: { $0.tabID == stage }) { return stage }
         return items.first { !$0.isOneOff }?.tabID
     }
+
+    /// The folders the classic tab list shows under `parentID` (nil: the top level): every child
+    /// folder but the folders of open topics (`topicFolders`), which are rows of the Topics section
+    /// instead (owner correction 2). A topic folder's own subfolders and tabs are its items, so they
+    /// are never listed either: the list never descends into a folder it leaves out.
+    public static func classicFolders(of parentID: UUID?, in space: Space, topicFolders: Set<UUID>) -> [Folder] {
+        space.childFolders(of: parentID).filter { !topicFolders.contains($0.id) }
+    }
 }

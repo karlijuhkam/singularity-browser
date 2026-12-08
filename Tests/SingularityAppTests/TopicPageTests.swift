@@ -653,7 +653,11 @@ struct TopicPageTests {
         #expect(state.topicPageIsShown(pluginID: id, topic: a))
         #expect(!state.topicPageIsShown(pluginID: id, topic: b))
         #expect(!state.topicPageIsShown(pluginID: "other", topic: a))
+        // Classic showing the topic (owner correction 2) shows its page too; classic showing a
+        // tab in no topic doesn't.
         state.setWindowMode(.classic, in: nil)
+        #expect(state.topicPageIsShown(pluginID: id, topic: a))
+        state.setClassicTopicShown(false, spaceID: try #require(state.selectedSpaceID), in: nil)
         #expect(!state.topicPageIsShown(pluginID: id, topic: a))
     }
 }
