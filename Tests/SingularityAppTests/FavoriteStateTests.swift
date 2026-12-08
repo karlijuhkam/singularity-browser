@@ -124,6 +124,20 @@ extension AppTests {
         #expect(f.work.tab(f.tabs[2]) == nil)
     }
 
+    @Test func crashReloadLoadsTheStoredAddressWhenNothingCommitted() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let id = f.tabs[1]
+        f.state.addFavorite(id)
+        let controller = try #require(f.state.web.existingController(id))
+        // Nothing has committed yet in this test's fresh web view (no run loop turn): no address.
+        controller.webView.stopLoading()
+        controller.webViewWebContentProcessDidTerminate(controller.webView)
+        try await waitUntil("the stored address to load", limit: .seconds(10)) {
+            controller.webView.url != nil || controller.webView.isLoading
+        }
+    }
+
     // MARK: - Loading
 
     @Test func loadFavoritesLoadsEverySpace() throws {

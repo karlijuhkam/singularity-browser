@@ -689,7 +689,12 @@ extension WebTabController {
             // Still a favorite (it may have been removed, or closed with its Space, while waiting).
             guard self.state?.space(self.spaceID)?.tab(self.tabID)?.isFavorite == true else { return }
             self.lastFavoriteReload = Date()
-            self.webView.reload()
+            // A crash before the first commit leaves the web view with no address: load the stored one.
+            if self.webView.url == nil, let url = self.state?.space(self.spaceID)?.tab(self.tabID)?.url {
+                self.webView.load(URLRequest(url: url))
+            } else {
+                self.webView.reload()
+            }
         }
     }
 }

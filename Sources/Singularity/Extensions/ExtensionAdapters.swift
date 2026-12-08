@@ -102,6 +102,8 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
         guard let state else { return completionHandler(nil) }
         if isLittle {
             if let little = state.little.windows.first(where: { $0.controller.tabID == tabID }) { state.little.close(little) }
+        } else if tab?.isFavorite == true {
+            return completionHandler(ExtensionCenter.failure("Favorites can't be closed."))
         } else if tab != nil {
             state.closeTab(tabID, in: spaceID, confirmIfBusy: false)
         }
