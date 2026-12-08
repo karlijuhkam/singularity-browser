@@ -329,9 +329,13 @@ final class InboxCenter {
             // Only offered when the rules name a site to allow, and never for text to a terminal
             // or an answer to its question (also when asked for in code, not from a card).
             guard waiting.pending.siteOrigin != nil, !waiting.pending.request.isTerminalRequest else { return }
+            // The site is recorded now, so the other requests of that site are released now:
+            // waiting for `check`'s task to record it raced the release under load (final review #20).
+            waiting.pending.allowSite?()
             finishApproval(id, .approvedSite)
-            // `AgentApprovals.check` records the site when its task runs on, which the line
-            // above queued on the main actor; look at the other requests after that.
+            releaseApprovalsThatNowPass()
+            // A request without `allowSite` has its site recorded when `check`'s task runs on,
+            // which the line above queued on the main actor; look again after that.
             Task { @MainActor [weak self] in
                 await Task.yield()
                 self?.releaseApprovalsThatNowPass()

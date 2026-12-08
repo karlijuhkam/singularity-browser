@@ -105,6 +105,10 @@ final class AgentApprovals {
         /// True when the rules would now let it through without asking (after "Allow on site"
         /// was given for another request). Evaluated when asked, never cached.
         var passesNow: @MainActor () -> Bool
+        /// Records "Allow on <site>" for this request's site in its Space, at once, when the owner
+        /// answers so (the inbox calls it before it releases the site's other requests). Nil: the
+        /// site is recorded only when `check` runs on.
+        var allowSite: (@MainActor () -> Void)? = nil
     }
 
     /// Per Space: sites the user chose "Allow on this site" for. Only kept until the app quits.
@@ -158,6 +162,15 @@ final class AgentApprovals {
                 switch self?.decideNow(context, space: space) {
                 case .allow: return true
                 case .deny, .ask, nil: return false
+                }
+            },
+            allowSite: { [weak self] in
+                // Not for a Space that refuses the call now (made read-only, deleted): `check`
+                // would not record it either.
+                guard let self, let siteOrigin else { return }
+                switch self.decideNow(context, space: space) {
+                case .allow, .ask: self.allowedOrigins[space.id, default: []].insert(siteOrigin)
+                case .deny, nil: return
                 }
             })
         let outcome = await presenter(pending)

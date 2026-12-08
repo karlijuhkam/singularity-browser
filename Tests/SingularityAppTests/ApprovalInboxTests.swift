@@ -202,6 +202,25 @@ extension AppTests {
         #expect(rig.waiting.isEmpty)
     }
 
+    /// Final review #20: the site is recorded when the answer is given, so the release happens at
+    /// once and can't run before the first request's task has recorded the site (the old race:
+    /// under load the other request waited for its own timeout and was denied).
+    @Test func allowOnSiteReleasesAtOnce() async throws {
+        MainRunLoopGuard.start
+        let rig = Rig()
+        let space = askingSpace()
+        let first = rig.check(click, space, clickRequest())
+        let firstEntry = try await rig.waitForEntry()
+        let second = rig.check(click, space, clickRequest())
+        try await rig.waitForEntry(count: 2)
+
+        rig.center.decideApproval(firstEntry.id, .approvedSite)
+        // No await between the answer and this line: nothing else has run yet.
+        #expect(rig.waiting.isEmpty)
+        #expect(await first.value.logValue == "approved_site")
+        #expect(await second.value.logValue == "auto")
+    }
+
     @Test func alwaysAskIsNotReleased() async throws {
         MainRunLoopGuard.start
         let rig = Rig()
