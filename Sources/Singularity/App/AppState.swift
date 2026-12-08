@@ -1247,6 +1247,8 @@ final class AppState {
         // A link from a topic's page stays in that topic, in its source's folder (also a subfolder
         // of the topic's); classic folders keep the Tabs section.
         tab.folderID = space(spaceID).flatMap { linkFolder(from: sourceTabID, in: $0) }
+        // There it is a one-off page: dropped when the owner leaves the topic unless kept.
+        tab.isOneOff = tab.folderID != nil
         mutateSpace(spaceID) { $0.insert(tab, after: sourceTabID) }
     }
 
@@ -1874,6 +1876,8 @@ final class AppState {
             // topic, in its source's folder: the window shows it on the topic's stage. Classic
             // folders keep classic's place.
             tab.folderID = linkFolder(from: sourceTabID, in: space)
+            // A one-off page there: dropped when the owner leaves the topic unless kept.
+            tab.isOneOff = tab.folderID != nil
         }
         mutateSpace(spaceID) {
             $0.insert(tab, after: sourceTabID)

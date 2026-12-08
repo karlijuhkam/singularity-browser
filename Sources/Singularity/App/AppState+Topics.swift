@@ -94,6 +94,9 @@ extension AppState {
         guard changed else { return }
         stateFileDirty = true
         scheduleSave()
+        // The front window's topic view counts as being in its topic (`threadsOwnerIsIn`): the
+        // leave machine must hear when it stops (this runs after the selection was loaded).
+        if isFront(id) { feedThreadLeaves() }
     }
 
     /// A classic topic row: the window shows that topic in the topic view, its sidebar staying.
@@ -237,6 +240,8 @@ extension AppState {
             reconcileWindows()
             loadBackgroundWindows()
         }
+        // Being in the topic counts from here, also for a topic with no tab (no selection to load).
+        if front { feedThreadLeaves() }
         return .entered
     }
 

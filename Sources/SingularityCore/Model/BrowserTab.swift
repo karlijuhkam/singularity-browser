@@ -36,7 +36,9 @@ public struct BrowserTab: Codable, Hashable, Identifiable, Sendable {
     /// For a terminal: the project it was started in (see Project.swift). Stored, because the
     /// terminal's `workingDirectory` follows the shell as it moves and so can't tell.
     public var projectID: UUID?
-    /// A tab opened for a moment (plugin 3 drops these); shown dashed, "Keep" clears it.
+    /// A page opened for a moment: a link, pop-up or note link from a topic's page (`linkFolder`).
+    /// Leaving the topic closes it (`AppState.dropOneOffs`) unless it is on screen; the strip shows
+    /// it dashed, and "Keep" clears the mark.
     public var isOneOff: Bool = false
 
     public init(id: UUID = UUID(), kind: TabKind, title: String = "", isPinned: Bool = false, folderID: UUID? = nil,

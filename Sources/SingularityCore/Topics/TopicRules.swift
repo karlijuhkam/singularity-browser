@@ -108,6 +108,19 @@ public enum TopicRules {
         return items.filter { !$0.isOneOff } + items.filter(\.isOneOff)
     }
 
+    /// The one-off pages leaving the topic drops: web tabs marked `isOneOff` in the topic's folder
+    /// or a folder inside it (the walk of `TopicScope.tabIDs`, less any other topic's folder inside
+    /// it), never one in `onScreen`. A terminal, note or other kind is never dropped, even if
+    /// marked. In the Space's tab order.
+    public static func oneOffsToDrop(folderID: UUID, space: Space, onScreen: Set<UUID>,
+                                     otherTopicFolders: Set<UUID> = []) -> [UUID] {
+        let scope = TopicScope.tabIDs(topicFolder: folderID, space: space, otherTopicFolders: otherTopicFolders)
+        return space.tabs.filter { tab in
+            guard tab.isOneOff, scope.contains(tab.id), !onScreen.contains(tab.id), case .web = tab.kind else { return false }
+            return true
+        }.map(\.id)
+    }
+
     /// `stage` if it is one of the items, else the first kept item, else nil.
     public static func firstStage(stage: UUID?, items: [TopicItem]) -> UUID? {
         if let stage, items.contains(where: { $0.tabID == stage }) { return stage }

@@ -1178,5 +1178,68 @@ extension AppTests {
         f.state.keepOneOff(f.a2)
         #expect(f.work.tab(f.a2)?.isOneOff == false)
     }
+
+    func newest(_ f: Fixture, _ action: () -> Void) throws -> BrowserTab {
+        let before = Set(f.work.tabs.map(\.id))
+        action()
+        return try #require(f.work.tabs.first { !before.contains($0.id) })
+    }
+
+    /// A ⌘-click and a pop-up from a topic's page open one-off pages; from a page in no topic, kept ones.
+    @Test func linkFromTopicPageOpensOneOff() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f)
+        f.state.showTopic(topics.alpha, in: nil)
+        let link = try newest(f) { f.state.openInBackgroundTab(URL(string: "about:blank#l")!, spaceID: f.workID, after: f.a1) }
+        #expect(link.folderID == f.alphaID && link.isOneOff)
+        let popup = try newest(f) {
+            _ = f.state.openPopup(from: f.a1, spaceID: f.workID, configuration: WKWebViewConfiguration(),
+                                  url: URL(string: "about:blank#p")!)
+        }
+        #expect(popup.folderID == f.alphaID && popup.isOneOff)
+        // From a page in no topic: the Tabs section, kept.
+        f.state.selectTab(f.loose)
+        let plainLink = try newest(f) { f.state.openInBackgroundTab(URL(string: "about:blank#m")!, spaceID: f.workID, after: f.loose) }
+        #expect(plainLink.folderID == nil && !plainLink.isOneOff)
+        let plainPopup = try newest(f) {
+            _ = f.state.openPopup(from: f.loose, spaceID: f.workID, configuration: WKWebViewConfiguration(),
+                                  url: URL(string: "about:blank#q")!)
+        }
+        #expect(plainPopup.folderID == nil && !plainPopup.isOneOff)
+    }
+
+    /// A note's link inside a topic opens a one-off page; from a note in no topic, a kept one.
+    @Test func noteLinkInTopicOpensOneOff() async throws {
+        let f = try make()
+        defer { finish(f) }
+        _ = try await writeTopics(f)
+        let note = BrowserTab.note(path: "Topic note.md")
+        let plainNote = BrowserTab.note(path: "Plain.md")
+        f.state.mutateSpace(f.workID) {
+            $0.append(note)
+            $0.moveTab(note.id, to: .folder(f.alphaID))
+            $0.append(plainNote)
+        }
+        let fromNote = try newest(f) { f.state.openLinkFromNote(URL(string: "about:blank#n")!, tabID: note.id, spaceID: f.workID) }
+        #expect(fromNote.folderID == f.alphaID && fromNote.isOneOff)
+        let plain = try newest(f) { f.state.openLinkFromNote(URL(string: "about:blank#o")!, tabID: plainNote.id, spaceID: f.workID) }
+        #expect(plain.folderID == nil && !plain.isOneOff)
+    }
+
+    /// What the owner opens in the topic (⌘T, an address from the palette) and what its agent opens
+    /// (a terminal) are kept items, never one-offs.
+    @Test func ownerAndAgentTabsAreKept() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f)
+        f.state.showTopic(topics.alpha, in: nil)
+        let home = try newest(f) { f.state.openHome() }
+        #expect(home.isHome && home.folderID == f.alphaID && !home.isOneOff)
+        let address = try newest(f) { f.state.openInNewTab(URL(string: "about:blank#a")!, intoShownTopic: true) }
+        #expect(address.folderID == f.alphaID && !address.isOneOff)
+        let terminalID = try #require(f.state.openTopicTerminal(spaceID: f.workID, folderID: f.alphaID, projectID: nil, command: "true"))
+        #expect(f.work.tab(terminalID)?.isOneOff == false)
+    }
 }
 }

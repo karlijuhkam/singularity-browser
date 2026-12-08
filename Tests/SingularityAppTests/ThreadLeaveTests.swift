@@ -333,6 +333,109 @@ extension AppTests {
         #expect(!text(shortVisit).contains("Where I left off"))
     }
 
+    // MARK: - Topics: one-off pages and the topic view
+
+    /// Topics on in Work, and a topic on a new folder "Research" with a kept page and a one-off
+    /// page (both about:blank). `stage` names the topic's stage tab in its file.
+    func makeTopic(_ f: Fixture, stageOnOneOff: Bool = false) async throws -> (topic: UUID, kept: UUID, oneOff: UUID) {
+        let folder = Folder(name: "Research")
+        let kept = BrowserTab.web(URL(string: "about:blank")!, title: "Kept page")
+        var oneOff = BrowserTab.web(URL(string: "about:blank")!, title: "One-off page")
+        oneOff.isOneOff = true
+        f.state.mutateSpace(f.workID) {
+            $0.topicsEnabled = true
+            $0.folders.append(folder)
+            $0.append(kept)
+            $0.append(oneOff)
+            $0.moveTab(kept.id, to: .folder(folder.id))
+            $0.moveTab(oneOff.id, to: .folder(folder.id))
+        }
+        var fields: [ThreadKey: String] = [.topic: "true", .space: "Work", .spaceID: f.workID.uuidString,
+                                           .folder: "Research", .folderID: folder.id.uuidString]
+        if stageOnOneOff { fields[.stage] = oneOff.id.uuidString }
+        try writeThread(f, "research.md", title: "Research", fields: fields)
+        await f.state.threads.rescan()
+        return (try thread(f, titled: "Research").id, kept.id, oneOff.id)
+    }
+
+    /// Every window's selection: the front's live one and each record's.
+    func selections(_ f: Fixture) -> [String] {
+        [String(describing: f.state.space(f.workID)?.selectedTabID)]
+            + f.state.windows.map { "\($0.id): \($0.selectedTabIDs[f.workID].map(\.uuidString) ?? "-")" }
+    }
+
+    /// Leaving the topic (dwell 180 s in its view, away 120 s) closes its one-off page; the kept
+    /// page stays, and no window's selection changes.
+    @Test func leaveDropsTopicOneOffs() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let (topic, kept, oneOff) = try await makeTopic(f)
+        f.state.showTopic(topic, in: nil)
+        #expect(f.state.showsTopicView(in: nil))
+        #expect(f.state.threadsOwnerIsIn().contains(topic))
+        f.clock.advance(200)
+        f.state.selectTab(f.looseID)
+        #expect(!f.state.threadsOwnerIsIn().contains(topic))
+        f.clock.advance(125)
+        #expect(f.state.space(f.workID)?.tab(oneOff)?.isOneOff == true)
+        let before = selections(f)
+        f.state.threadLeaveTick()
+        await f.state.leaveWrite?.value
+        #expect(f.state.space(f.workID)?.tab(oneOff) == nil)
+        #expect(f.state.space(f.workID)?.tab(kept) != nil)
+        #expect(selections(f) == before)
+        #expect(f.state.space(f.workID)?.selectedTabID == f.looseID)
+        // The note was written too, without the dropped page.
+        let written = text(f.threads.appending(path: "research.md"))
+        #expect(written.contains("## Where I left off"))
+        #expect(written.contains("Kept page"))
+        #expect(!written.contains("One-off page"))
+    }
+
+    /// A one-off another window has on its open stage is on screen: leaving doesn't drop it.
+    @Test func oneOffOnScreenIsNotDropped() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let (topic, kept, oneOff) = try await makeTopic(f, stageOnOneOff: true)
+        let first = try #require(f.state.frontWindowID)
+        f.state.showTopic(topic, in: first)
+        #expect(f.state.space(f.workID)?.selectedTabID == oneOff)
+        f.clock.advance(200)
+        let second = f.state.addWindow()
+        f.state.activateWindow(second)
+        #expect(f.state.enterTopic(topic, in: second) == .entered)
+        f.state.activateWindow(first)
+        f.state.selectTab(f.looseID)
+        #expect(f.state.shownTabIDs(in: second).contains(oneOff))
+        #expect(f.state.stageIsOpen(in: second))
+        #expect(!f.state.isTabOnScreen(oneOff))
+        #expect(!f.state.threadsOwnerIsIn().contains(topic))
+        f.clock.advance(125)
+        let before = selections(f)
+        f.state.threadLeaveTick()
+        await f.state.leaveWrite?.value
+        // The leave happened (its note), and the one-off stayed.
+        #expect(text(f.threads.appending(path: "research.md")).contains("## Where I left off"))
+        #expect(f.state.space(f.workID)?.tab(oneOff)?.isOneOff == true)
+        #expect(f.state.space(f.workID)?.tab(kept) != nil)
+        #expect(selections(f) == before)
+    }
+
+    /// A New Chat topic with no tab, shown in the classic topic view, is a topic the owner is in.
+    @Test func topicViewCountsAsBeingInTheTopic() async throws {
+        let f = try make()
+        defer { finish(f) }
+        f.state.mutateSpace(f.workID) { $0.topicsEnabled = true }
+        let id = try #require(f.state.newChat(in: nil))
+        await f.state.topicEntry?.value
+        #expect(f.state.showsClassicTopic(in: nil))
+        #expect(f.state.selectedSpace?.selectedTabID == nil)
+        #expect(f.state.threadsOwnerIsIn() == [id])
+        // The overview covers it: not in it then.
+        f.state.openOverview(in: nil)
+        #expect(f.state.threadsOwnerIsIn().isEmpty)
+    }
+
     // MARK: - Opening there
 
     /// Today at `hour`, in this Mac's own calendar (the rule reads the local day).

@@ -110,6 +110,8 @@ extension AppState {
     func openLinkFromNote(_ url: URL, tabID: UUID, spaceID: UUID) {
         var tab = BrowserTab.web(url)
         tab.folderID = space(spaceID).flatMap { linkFolder(from: tabID, in: $0) }
+        // A note's link inside a topic is a one-off page: dropped when the owner leaves unless kept.
+        tab.isOneOff = tab.folderID != nil
         mutateSpace(spaceID) {
             $0.insert(tab, after: tabID)
             $0.selectedTabID = tab.id

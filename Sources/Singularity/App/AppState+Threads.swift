@@ -281,10 +281,13 @@ extension AppState {
     /// The threads the owner is in now (spec, "Being in a thread, and leaving it"): those whose
     /// folder holds the front window's selected tab (or the focused pane of its split), while
     /// Singularity is the active app, the front window doesn't show the overview, and the owner
-    /// isn't idle. Empty otherwise.
+    /// isn't idle. Empty otherwise. The topic the front window's topic view shows (focus, or classic
+    /// showing a topic) counts too, also one with no tab yet or with a tab from outside on its stage.
     func threadsOwnerIsIn() -> Set<UUID> {
         guard inbox.appIsActive(), !leaveIdle, !showsOverview(in: frontWindowID) else { return [] }
-        return Set(threadsContainingSelection().map(\.id))
+        var ids = Set(threadsContainingSelection().map(\.id))
+        if showsTopicView(in: frontWindowID), let topic = selectedTopic(in: frontWindowID) { ids.insert(topic.id) }
+        return ids
     }
 
     /// Tells the leave machine where the owner is. Called on every change of selection
@@ -350,6 +353,8 @@ extension AppState {
     /// by now gets nothing.
     func writeLeaveNotes(_ ids: [UUID], synchronously: Bool) {
         guard !ids.isEmpty else { return }
+        // Leaving a topic drops its one-off pages first, so the note doesn't list pages that are gone.
+        for id in ids { dropOneOffs(ofTopic: id) }
         let now = threads.now()
         var patches: [(UUID, ThreadPatch)] = []
         for id in ids {
@@ -375,6 +380,29 @@ extension AppState {
         leaveWrite = Task {
             for (id, patch) in patches { _ = await threads.apply(patch, to: id) }
         }
+    }
+
+    /// Closes the open topic's one-off pages (`TopicRules.oneOffsToDrop`) that no window has on
+    /// screen and none has selected, so no window's selection moves. Nothing for a thread that is
+    /// not an open topic on a folder of a Space with Topics on.
+    func dropOneOffs(ofTopic id: ThreadSummary.ID) {
+        guard let thread = threads.threads.first(where: { $0.id == id }), TopicRules.isTopic(thread),
+              case .resolved(let spaceID, let folderID) = thread.pointer,
+              let space = space(spaceID), space.topicsEnabled, space.folder(folderID) != nil else { return }
+        let candidates = space.tabs.filter(\.isOneOff).map(\.id)
+        guard !candidates.isEmpty else { return }
+        var onScreen = Set(candidates.filter { isTabOnScreen($0) })
+        for window in windows where window.id != frontWindowID {
+            // A window in the topic view shows its stage only while the stage is open.
+            if showsTopicView(in: window.id) && !stageIsOpen(in: window.id) { continue }
+            onScreen.formUnion(shownTabIDs(in: window.id))
+        }
+        // A selected tab, even one not drawn (overview, a closed stage), would move its window's
+        // selection when closed: kept for the next leave.
+        onScreen.formUnion(candidates.filter { isTabSelectedInAnyWindow($0, spaceID: spaceID) })
+        let drop = TopicRules.oneOffsToDrop(folderID: folderID, space: space, onScreen: onScreen,
+                                            otherTopicFolders: topicFolderIDs(in: space))
+        for tabID in drop { closeTab(tabID, in: spaceID, confirmIfBusy: false) }
     }
 
     /// The facts of "Where I left off" (spec): only the thread's own folder in its own Space.
