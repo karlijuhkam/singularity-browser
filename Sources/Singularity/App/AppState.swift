@@ -845,7 +845,7 @@ final class AppState {
         guard let space = selectedSpace else { return }
         // Classic goes through the rows its tab list shows: never a topic's hidden item.
         let hidden = windowMode(in: frontWindowID) == .classic ? classicHiddenTabIDs(in: space) : []
-        let items = space.sidebarSections.flatMap { space.sidebarItems(in: $0) }
+        let items = space.sidebarSections.filter { $0 != .favorites }.flatMap { space.sidebarItems(in: $0) }
             .filter { !$0.tabIDs.contains(where: hidden.contains) }
         guard !items.isEmpty else { return }
         let current = space.selectedTabID.flatMap { id in items.firstIndex { $0.tabIDs.contains(id) } }
@@ -1530,6 +1530,7 @@ final class AppState {
         switch dragged {
         case .tab(let id): moveTab(id, to: section, atRow: row)
         case .split(let groupID): moveSplit(groupID, to: section, atRow: row)
+        case .favorite: break // only the favorites grid reorders favorites (a later task)
         }
     }
 

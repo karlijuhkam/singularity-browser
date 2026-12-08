@@ -374,6 +374,7 @@ final class AgentToolbox {
             case .plugin, .note, .home: break // filtered out above
             }
             switch tab.section {
+            case .favorites: entry["section"] = "favorites"
             case .pinned: entry["section"] = "pinned"
             case .open: entry["section"] = "open"
             case .folder(let id): entry["section"] = "folder: " + space.folderPath(id) // "Outer / Inner" for a nested folder

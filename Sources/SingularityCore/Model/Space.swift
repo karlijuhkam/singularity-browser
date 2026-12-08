@@ -118,6 +118,17 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
         claudeConfigFolder = (try? container.decodeIfPresent(String.self, forKey: .claudeConfigFolder)) ?? nil
         topicConnectors = (try? container.decodeIfPresent([String].self, forKey: .topicConnectors)) ?? []
         topicAgentBetweenMessages = (try? container.decodeIfPresent(Bool.self, forKey: .topicAgentBetweenMessages)) ?? true
+        // At most 12 favorites: the first 12 (array order) stay, the rest become pinned tabs. A
+        // favorite is never in a split.
+        var kept = 0
+        for index in tabs.indices where tabs[index].isFavorite {
+            kept += 1
+            if kept > Favorites.maxPerSpace {
+                tabs[index].favoriteSite = nil
+                tabs[index].isPinned = true
+            }
+        }
+        for tab in tabs where tab.isFavorite { removeFromSplit(tab.id) }
     }
 
     // MARK: - Reading
@@ -134,15 +145,24 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
         tabs.filter { $0.section == section }
     }
 
-    /// Tabs in the order they appear in the sidebar: pinned, then the folders, then open tabs.
+    /// Tabs in the order they appear in the sidebar: favorites, pinned, then the folders, then open tabs.
     public var tabsInSidebarOrder: [BrowserTab] {
         sidebarSections.flatMap { tabs(in: $0) }
+    }
+
+    /// The favorites, in the order the grid shows them.
+    public var favorites: [BrowserTab] { tabs(in: .favorites) }
+
+    /// The tabs of the list below the grid (sidebar order without favorites): what ⌃⇥ walks and
+    /// what takes over a closed tab's selection.
+    public var tabsInListOrder: [BrowserTab] {
+        tabsInSidebarOrder.filter { !$0.isFavorite }
     }
 
     /// The sidebar's sections from top to bottom. A folder shows the folders inside it first and
     /// its own tabs after them, so its section comes after those of the folders inside it.
     public var sidebarSections: [SidebarSection] {
-        var result: [SidebarSection] = [.pinned]
+        var result: [SidebarSection] = [.favorites, .pinned]
         func visit(_ parentID: UUID?) {
             for folder in childFolders(of: parentID) {
                 visit(folder.id)
@@ -216,6 +236,56 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
         folders.append(moved)
     }
 
+    // MARK: - Favorites
+
+    /// Whether the tab may become a favorite: a web tab on a site, not one already, with room (12).
+    public func canAddFavorite(_ id: UUID) -> Bool {
+        guard let tab = tab(id), !tab.isFavorite, Favorites.site(of: tab.url) != nil else { return false }
+        return favorites.count < Favorites.maxPerSpace
+    }
+
+    /// Makes a tab a favorite at grid position `index` (past the end = last). It leaves its folder,
+    /// pin, one-off mark and split. False (nothing changes) when `canAddFavorite` says no.
+    @discardableResult
+    public mutating func makeFavorite(_ id: UUID, at index: Int = .max) -> Bool {
+        guard canAddFavorite(id), let position = tabs.firstIndex(where: { $0.id == id }) else { return false }
+        removeFromSplit(id)
+        var tab = tabs.remove(at: position)
+        tab.favoriteSite = Favorites.site(of: tab.url)
+        tab.isOneOff = false
+        tab.place(in: .favorites)
+        let current = favorites
+        if index < current.count, let anchor = tabs.firstIndex(where: { $0.id == current[max(0, index)].id }) {
+            tabs.insert(tab, at: anchor)
+        } else {
+            tabs.append(tab)
+        }
+        return true
+    }
+
+    /// Takes a tab out of the favorites: it becomes the last pinned tab.
+    public mutating func removeFavorite(_ id: UUID) {
+        guard let position = tabs.firstIndex(where: { $0.id == id }), tabs[position].isFavorite else { return }
+        var tab = tabs.remove(at: position)
+        tab.favoriteSite = nil
+        tab.place(in: .pinned)
+        tabs.append(tab)
+    }
+
+    /// Moves a favorite to grid position `index` (clamped); other sections keep their order.
+    public mutating func moveFavorite(_ id: UUID, to index: Int) {
+        let ids = favorites.map(\.id)
+        guard let from = ids.firstIndex(of: id) else { return }
+        var order = ids
+        order.remove(at: from)
+        order.insert(id, at: max(0, min(index, order.count)))
+        let slots = tabs.indices.filter { tabs[$0].isFavorite }
+        let byID = Dictionary(uniqueKeysWithValues: tabs.map { ($0.id, $0) })
+        for (slot, tabID) in zip(slots, order) {
+            if let tab = byID[tabID] { tabs[slot] = tab }
+        }
+    }
+
     // MARK: - Changing
 
     /// Adds a tab to the end of its section (array order is per-section, so appending is enough).
@@ -243,7 +313,7 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
         // A tab in a split hands its selection to a neighbouring pane, so the split stays on screen.
         let splitNeighbour = splitGroup(containing: id)?.root.tabIDs.first { $0 != id }
         removeFromSplit(id)
-        let order = tabsInSidebarOrder.map(\.id)
+        let order = tabsInListOrder.map(\.id)
         tabs.removeAll { $0.id == id }
         guard selectedTabID == id else { return }
         if let splitNeighbour {
@@ -286,6 +356,7 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
 
     /// Moves a tab to another section. It is appended at the end of that section.
     public mutating func moveTab(_ id: UUID, to section: SidebarSection) {
+        guard section != .favorites, tab(id)?.isFavorite == false else { return }
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         var tab = tabs.remove(at: index)
         tab.place(in: section)
@@ -326,6 +397,9 @@ extension BrowserTab {
     /// Sets the fields that say which sidebar section the tab is in (not its place in that section).
     mutating func place(in section: SidebarSection) {
         switch section {
+        case .favorites:
+            isPinned = false
+            folderID = nil
         case .pinned:
             isPinned = true
             folderID = nil

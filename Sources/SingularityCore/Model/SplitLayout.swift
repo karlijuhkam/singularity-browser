@@ -259,7 +259,8 @@ extension Space {
     /// Returns false (and changes nothing) for the same tab twice, unknown tabs, or a full split.
     @discardableResult
     public mutating func split(_ tabID: UUID, beside target: UUID, edge: SplitEdge) -> Bool {
-        guard tabID != target, tab(tabID) != nil, tab(target) != nil else { return false }
+        guard tabID != target, let moving = tab(tabID), let targetTab = tab(target),
+              !moving.isFavorite, !targetTab.isFavorite else { return false }
         if let group = splitGroup(containing: target), !group.root.contains(tabID),
            group.root.tabIDs.count >= Self.maxPanesPerSplit {
             return false
@@ -289,7 +290,8 @@ extension Space {
     /// full split, so no stray tab is ever left at the end of Tabs.
     @discardableResult
     public mutating func addInSplit(_ newTab: BrowserTab, beside target: UUID, edge: SplitEdge) -> Bool {
-        guard tab(newTab.id) == nil, let targetTab = tab(target), hasRoomInSplit(beside: target) else { return false }
+        guard tab(newTab.id) == nil, !newTab.isFavorite, let targetTab = tab(target), !targetTab.isFavorite,
+              hasRoomInSplit(beside: target) else { return false }
         var added = newTab
         added.isPinned = false
         added.folderID = folderShowing(targetTab)
@@ -339,7 +341,7 @@ extension Space {
     /// split onto a pane's middle). Tabs of the same split are swapped instead.
     public mutating func replaceInSplit(_ oldTab: UUID, with newTab: UUID) {
         if swapInSplit(oldTab, newTab) { return }
-        guard oldTab != newTab, tab(newTab) != nil, splitGroup(containing: oldTab) != nil else { return }
+        guard oldTab != newTab, let new = tab(newTab), !new.isFavorite, splitGroup(containing: oldTab) != nil else { return }
         removeFromSplit(newTab)
         guard let index = splits.firstIndex(where: { $0.root.contains(oldTab) }) else { return }
         splits[index].root = splits[index].root.replacing(oldTab, with: newTab)
@@ -430,7 +432,7 @@ extension Space {
     /// a section too. A tab that is part of a split stands for the split's row (a pane header's
     /// drag carries one tab of its split): the whole split moves, as `moveSplit` does.
     public mutating func moveTab(_ id: UUID, to section: SidebarSection, atRow row: Int) {
-        guard let tab = tab(id) else { return }
+        guard let tab = tab(id), !tab.isFavorite, section != .favorites else { return }
         if let group = splitGroup(containing: id) {
             moveSplit(group.id, to: section, atRow: row)
             return
@@ -455,7 +457,7 @@ extension Space {
     /// section (a split can span sections, e.g. a terminal opened in a split in a folder lands in
     /// Tabs). The split itself (`splits`) doesn't change. An unknown split or folder: nothing moves.
     public mutating func moveSplit(_ groupID: UUID, to section: SidebarSection, atRow row: Int) {
-        guard let group = splits.first(where: { $0.id == groupID }) else { return }
+        guard let group = splits.first(where: { $0.id == groupID }), section != .favorites else { return }
         if case .folder(let folderID) = section, !folders.contains(where: { $0.id == folderID }) { return }
 
         // The row the split goes in front of (nil: the end). Members may be scattered, so the

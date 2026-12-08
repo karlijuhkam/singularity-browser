@@ -40,6 +40,9 @@ public struct BrowserTab: Codable, Hashable, Identifiable, Sendable {
     /// Leaving the topic closes it (`AppState.dropOneOffs`) unless it is on screen; the strip shows
     /// it dashed, and "Keep" clears the mark.
     public var isOneOff: Bool = false
+    /// Set on a favorite: the site (registrable domain, `Favorites.site(of:)`) it was made a favorite
+    /// on. A favorite is a web tab in its own sidebar section: never in a folder, a split or pinned.
+    public var favoriteSite: String?
 
     public init(id: UUID = UUID(), kind: TabKind, title: String = "", isPinned: Bool = false, folderID: UUID? = nil,
                 openedByAgent: Bool = false) {
@@ -62,6 +65,15 @@ public struct BrowserTab: Codable, Hashable, Identifiable, Sendable {
         openedByAgent = try container.decodeIfPresent(Bool.self, forKey: .openedByAgent) ?? false
         projectID = try container.decodeIfPresent(UUID.self, forKey: .projectID)
         isOneOff = (try? container.decodeIfPresent(Bool.self, forKey: .isOneOff)) ?? false
+        // Only a web tab can be a favorite; an empty or unreadable value reads as "not a favorite".
+        let site = ((try? container.decodeIfPresent(String.self, forKey: .favoriteSite)) ?? nil)
+            .flatMap { $0.isEmpty ? nil : $0 }
+        if let site, case .web = kind {
+            favoriteSite = site
+            isPinned = false
+            folderID = nil
+            isOneOff = false
+        }
     }
 
     public static func web(_ url: URL, title: String = "") -> BrowserTab {
@@ -153,14 +165,18 @@ public struct BrowserTab: Codable, Hashable, Identifiable, Sendable {
         return url?.absoluteString ?? "New Tab"
     }
 
+    public var isFavorite: Bool { favoriteSite != nil }
+
     public var section: SidebarSection {
+        if isFavorite { return .favorites }
         if let folderID { return .folder(folderID) }
         return isPinned ? .pinned : .open
     }
 }
 
-/// The three places a tab can live in the sidebar, top to bottom.
+/// The places a tab can live in the sidebar, top to bottom.
 public enum SidebarSection: Hashable, Sendable {
+    case favorites
     case pinned
     case folder(UUID)
     case open

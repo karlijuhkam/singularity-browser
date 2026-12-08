@@ -135,12 +135,16 @@ public enum WindowLayout {
     public static func freeTab(in space: Space, preferring: UUID?, taken: Set<UUID>) -> UUID? {
         func isFree(_ id: UUID) -> Bool { shownTabIDs(in: space, selected: id).isDisjoint(with: taken) }
         let order = space.tabsInSidebarOrder.map(\.id)
+        // A favorite is kept while free (windows remember it as their selection), but is never
+        // the replacement for a tab that isn't free.
+        let listed = Set(space.tabsInListOrder.map(\.id))
+        func isFreeListed(_ id: UUID) -> Bool { listed.contains(id) && isFree(id) }
         guard let preferring, let position = order.firstIndex(of: preferring) else {
-            return order.first(where: isFree)
+            return order.first(where: isFreeListed)
         }
         if isFree(preferring) { return preferring }
-        if let after = order[(position + 1)...].first(where: isFree) { return after }
-        return order[..<position].reversed().first(where: isFree)
+        if let after = order[(position + 1)...].first(where: isFreeListed) { return after }
+        return order[..<position].reversed().first(where: isFreeListed)
     }
 
     /// Fixes every window except the front one: a Space that is gone becomes the first Space; a
