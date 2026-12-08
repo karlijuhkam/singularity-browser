@@ -276,7 +276,8 @@ extension Space {
 
     /// Whether one more pane fits beside `target` (a tab not in a split always has room).
     public func hasRoomInSplit(beside target: UUID) -> Bool {
-        guard tab(target) != nil else { return false }
+        // A favorite is never in a split (the split commands refuse it), so no room beside one.
+        guard let targetTab = tab(target), !targetTab.isFavorite else { return false }
         return (splitGroup(containing: target)?.root.tabIDs.count ?? 1) < Self.maxPanesPerSplit
     }
 

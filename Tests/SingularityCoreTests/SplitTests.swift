@@ -362,6 +362,13 @@ import Testing
         #expect(space == before)
     }
 
+    @Test func noSplitRoomBesideAFavorite() {
+        var (space, t) = makeSpace()
+        #expect(space.hasRoomInSplit(beside: t[0]))
+        do { let made = space.makeFavorite(t[0]); #expect(made) }
+        #expect(!space.hasRoomInSplit(beside: t[0]))
+    }
+
     @Test func addInSplitRefusesAnUnknownTargetOrATabTwice() {
         var (space, t) = makeSpace()
         let before = space

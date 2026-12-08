@@ -188,18 +188,54 @@ struct TabContextMenu: View {
     let tab: BrowserTab
     let space: Space
 
+    /// Which items the menu shows. A favorite is never pinned, in a folder, in a split or closed
+    /// (Core and `closeTab` refuse all four), so its menu doesn't offer them either.
+    struct Offers: Equatable {
+        var pin: Bool
+        var moveToFolder: Bool
+        var split: Bool
+        /// "Open in Split View" beside the selected tab (also off when that one is a favorite).
+        var openInSplitBesideSelected: Bool
+        var close: Bool
+        var addToFavorites: Bool
+        var removeFromFavorites: Bool
+    }
+
+    static func offers(for tab: BrowserTab, in space: Space) -> Offers {
+        let plain = !tab.isFavorite
+        let selectedIsPlain = space.selectedTab.map { !$0.isFavorite } ?? true
+        return Offers(pin: plain && tab.folderID == nil,
+                      moveToFolder: plain,
+                      split: plain,
+                      openInSplitBesideSelected: plain && selectedIsPlain && space.selectedTabID != nil && space.selectedTabID != tab.id,
+                      close: plain,
+                      addToFavorites: plain && tab.url != nil,
+                      removeFromFavorites: tab.isFavorite)
+    }
+
     var body: some View {
-        if tab.folderID == nil {
+        let offers = Self.offers(for: tab, in: space)
+        if offers.pin {
             Button(tab.isPinned ? "Unpin Tab" : "Pin Tab") { state.togglePin(tab.id) }
         }
 
-        Menu("Move to Folder") {
-            ForEach(space.foldersInTreeOrder, id: \.folder.id) { entry in
-                Button(space.folderPath(entry.folder.id)) { state.moveTab(tab.id, to: .folder(entry.folder.id)) }
-                    .disabled(tab.folderID == entry.folder.id)
+        if offers.addToFavorites {
+            Button("Add to Favorites") { state.addFavorite(tab.id) }
+                .disabled(!space.canAddFavorite(tab.id))
+        }
+        if offers.removeFromFavorites {
+            Button("Remove from Favorites") { state.removeFavorite(tab.id) }
+        }
+
+        if offers.moveToFolder {
+            Menu("Move to Folder") {
+                ForEach(space.foldersInTreeOrder, id: \.folder.id) { entry in
+                    Button(space.folderPath(entry.folder.id)) { state.moveTab(tab.id, to: .folder(entry.folder.id)) }
+                        .disabled(tab.folderID == entry.folder.id)
+                }
+                if !space.folders.isEmpty { Divider() }
+                Button("New Folder…") { state.promptNewFolder(moving: tab.id) }
             }
-            if !space.folders.isEmpty { Divider() }
-            Button("New Folder…") { state.promptNewFolder(moving: tab.id) }
         }
 
         if tab.folderID != nil {
@@ -208,7 +244,7 @@ struct TabContextMenu: View {
 
         Divider()
 
-        if let current = space.selectedTabID, current != tab.id {
+        if offers.openInSplitBesideSelected, let current = space.selectedTabID {
             Menu("Open in Split View") {
                 Button("Right of Current Tab") { state.splitTab(tab.id, beside: current, edge: .right) }
                 Button("Left of Current Tab") { state.splitTab(tab.id, beside: current, edge: .left) }
@@ -217,7 +253,9 @@ struct TabContextMenu: View {
             }
         }
         // A new tab, terminal or note straight into a split beside this tab.
-        NewInSplitMenus(target: tab.id, space: space)
+        if offers.split {
+            NewInSplitMenus(target: tab.id, space: space)
+        }
         if space.splitGroup(containing: tab.id) != nil {
             Button("Remove from Split") { state.removeFromSplit(tab.id) }
         }
@@ -253,6 +291,8 @@ struct TabContextMenu: View {
             }
         }
 
-        Button("Close Tab") { state.closeTab(tab.id) }
+        if offers.close {
+            Button("Close Tab") { state.closeTab(tab.id) }
+        }
     }
 }
