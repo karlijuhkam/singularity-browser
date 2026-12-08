@@ -45,11 +45,13 @@ expect_not "invalid: empty"           valid_version ""
 expect_not "invalid: 0.2.0 + newline" valid_version $'0.2.0\n'
 
 # set_plist_version changes the two values and nothing else in the file (comments stay).
-cp "$ROOT/Resources/Info.plist" "$TMP/Info.plist"
-set_plist_version "$TMP/Info.plist" 7.8.9 42
+# The build number is one the plist can't hold yet (current + 1000), so exactly two lines change.
 PB=/usr/libexec/PlistBuddy
+cp "$ROOT/Resources/Info.plist" "$TMP/Info.plist"
+build=$(( $($PB -c 'Print CFBundleVersion' "$ROOT/Resources/Info.plist") + 1000 ))
+set_plist_version "$TMP/Info.plist" 7.8.9 "$build"
 expect "plist: short version set" [ "$($PB -c 'Print CFBundleShortVersionString' "$TMP/Info.plist")" = 7.8.9 ]
-expect "plist: build set"         [ "$($PB -c 'Print CFBundleVersion' "$TMP/Info.plist")" = 42 ]
+expect "plist: build set"         [ "$($PB -c 'Print CFBundleVersion' "$TMP/Info.plist")" = "$build" ]
 changed="$(diff "$ROOT/Resources/Info.plist" "$TMP/Info.plist" | grep -c '^[<>]' || true)"
 expect "plist: only two lines changed" [ "$changed" = 4 ]
 
