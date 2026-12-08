@@ -86,6 +86,19 @@ pose as Singularity or an agent (the banner always leads with the site and the S
   undocumented and fragile. Rejected.
 - C. Title/favicon count only: no banner text. Kept as the number's source, not enough alone.
 
+## Owner's answers after the builder check (2026-12-08)
+- **owner: a favorite keeps its site (1a).** When made, a favorite remembers its site: the
+  registrable domain of its address then (e.g. `slack.com`), which covers that domain and its
+  subdomains (`app.slack.com`), because sign-in moves between them. Only a page on that site gets
+  the stand-in script and "granted", and the relay checks the sender's origin against it at every
+  message. Anywhere else (a link, a typed address, a redirect) the favorite is an ordinary page
+  that can't notify. "Remove from Favorites" then "Add to Favorites" re-takes the site.
+- **owner: agents treat a favorite like any tab, but can't close or make one (2a).** Agents see
+  and use a favorite under the Space's agent switch and policy, as any web tab (in `list_tabs`
+  its section is `favorites`). No tool closes a favorite (`close_tab` answers "Favorites can't be
+  closed by an agent.") or makes or removes one; a favorite's page an agent opens elsewhere is an
+  ordinary tab.
+
 ## Builder's calls after the builder check (open to the owner's correction)
 - **Windows.** Selecting the favorite in any window clears its number and its inbox entry (as
   "went to" for a terminal). A banner click works like an inbox Go (`showTab`): the front window
