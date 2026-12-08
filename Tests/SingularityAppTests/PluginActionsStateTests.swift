@@ -183,7 +183,7 @@ extension AppTests {
     @Test func aPluginsBannerIsPostedAndNotWithdrawnWithTheInbox() async throws {
         MainRunLoopGuard.start
         let backend = InboxNotifierTests.FakeBackend()
-        let notifier = InboxNotifier(onOpen: {}, backend: backend)
+        let notifier = InboxNotifier(onOpen: { _ in }, backend: backend)
         // macOS has not been asked yet: a plugin never brings the question up, and shows nothing.
         notifier.post(title: "Plugin “Bots”", body: "too early")
         await notifier.settle()
@@ -194,7 +194,7 @@ extension AppTests {
         #expect(backend.posted.count == 1)
         #expect(backend.posted[0].title == "Plugin “Bots”" && backend.posted[0].body == "Pilot: PLAT-9 waits for you")
         #expect(backend.posted[0].id.hasPrefix("plugin-"))
-        notifier.sync(with: [])
+        notifier.sync(with: [], badgeCount: [].count)
         await notifier.settle()
         #expect(backend.removed.isEmpty)
         // Denied in System Settings: nothing is posted, and nothing is asked again.

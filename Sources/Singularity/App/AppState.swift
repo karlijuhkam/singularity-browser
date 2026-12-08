@@ -404,15 +404,9 @@ final class AppState {
         sidebarPeek.state = self
         // The notifier sets itself as the notification centre's delegate here, in init, so a click
         // on a banner that launched the app is delivered. It does nothing without a bundle id.
-        let notifier = InboxNotifier(onOpen: { [weak self] in self?.inbox.showPanel(takingFocus: true) })
-        inboxNotifier = notifier
-        inbox.onArrival = { [weak self] entry in
-            let spaceName = self?.space(entry.spaceID)?.name ?? ""
-            notifier.post(entry, spaceName: spaceName)
-        }
-        inbox.onChange = { [weak self] in
-            guard let self else { return }
-            notifier.sync(with: inbox.inbox.visible)
+        installNotifier(InboxNotifier(onOpen: { [weak self] identifier in self?.inbox.bannerClicked(identifier: identifier) }))
+        favoriteBridge.onNotice = { [weak self] tabID, spaceID, notice, host in
+            self?.favoriteNotified(tabID: tabID, spaceID: spaceID, notice: notice, host: host)
         }
 
         approvals.timeoutSeconds = { [weak self] in self?.settings.agentApprovalTimeoutSeconds ?? 120 }
@@ -539,6 +533,26 @@ final class AppState {
     }
 
     /// The tab is on screen in the window: the selected tab of the selected Space, or in its split.
+    /// Hands the inbox its notifier (init does it; a test hands in one with a fake backend).
+    func installNotifier(_ notifier: InboxNotifier) {
+        inboxNotifier = notifier
+        inbox.onArrival = { [weak self, weak notifier] entry in
+            guard let self, let notifier else { return }
+            let spaceName = self.space(entry.spaceID)?.name ?? ""
+            // A favorite's banner never brings up macOS's permission question.
+            if case .site = entry.kind {
+                notifier.post(entry, spaceName: spaceName, mayAsk: false)
+            } else {
+                notifier.post(entry, spaceName: spaceName)
+            }
+        }
+        inbox.onChange = { [weak self, weak notifier] in
+            guard let self, let notifier else { return }
+            // Banners follow everything the panel lists; the Dock badge only the agent entries.
+            notifier.sync(with: self.inbox.inbox.panelEntries, badgeCount: self.inbox.inbox.visible.count)
+        }
+    }
+
     func isTabOnScreen(_ tabID: UUID) -> Bool {
         // A terminal tab whose pane shows one of its child terminals is not itself on screen:
         // what its own program asks must still reach the inbox.

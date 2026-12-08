@@ -306,12 +306,12 @@ extension AppTests {
         let f = try makeFixture()
         defer { tearDown(f) }
         let backend = InboxNotifierTests.FakeBackend()
-        let notifier = InboxNotifier(onOpen: {}, backend: backend)
+        let notifier = InboxNotifier(onOpen: { _ in }, backend: backend)
         f.center.onArrival = { entry in
             f.recorder.arrivals.append(entry)
             notifier.post(entry, spaceName: "two")
         }
-        f.center.onChange = { notifier.sync(with: f.center.inbox.visible) }
+        f.center.onChange = { notifier.sync(with: f.center.inbox.panelEntries, badgeCount: f.center.inbox.visible.count) }
 
         f.center.terminalSignal(.status([StatusRecord(id: "", state: .blocked, kind: .permission, app: "claude-code",
                                                       message: "Claude needs your permission")]),

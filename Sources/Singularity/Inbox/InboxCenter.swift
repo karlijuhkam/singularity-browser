@@ -20,6 +20,14 @@ final class InboxCenter {
     /// `terminals` tool. Fed by every signal, whether or not the owner looks at the tab. Not
     /// observed: no view draws it, and status records arrive often.
     @ObservationIgnored private(set) var board = TerminalBoard()
+    /// A favorite's notices since the owner last went there, per tab: the number on its tile.
+    /// Observed (the sidebar grid draws it), so it is written only when a value really changes:
+    /// `wentToTerminal` runs on every terminal keystroke.
+    private(set) var favoriteUnseen: [UUID: Int] = [:]
+    /// One banner per 5 s and 30 an hour per favorite; past it the entry and the number still update.
+    @ObservationIgnored private var bannerLimiter = FavoriteBannerLimiter()
+    /// Site banners by identifier (the entry's id), for a click: which favorite it came from.
+    @ObservationIgnored private var siteTargets: [String: (tabID: UUID, spaceID: UUID)] = [:]
     /// Moves on only when a tab's row on `board` really changed (state, reason, message or since),
     /// so the Space's home can redraw its Terminals section without the whole board being
     /// observed.
@@ -165,6 +173,7 @@ final class InboxCenter {
     /// or clicked or typed in it. Its waiting/done entry and held requests go; approvals stay.
     /// Called on every keystroke in a terminal, so it returns at once when there is nothing.
     func wentToTerminal(_ tabID: UUID) {
+        if favoriteUnseen[tabID] != nil { favoriteUnseen[tabID] = nil }
         guard inbox.entries.contains(where: { $0.tabID == tabID && !Self.isApproval($0) }) else { return }
         let held = inbox.wentToTerminal(tabID)
         logChange("went to terminal", tabID: tabID)
@@ -172,13 +181,53 @@ final class InboxCenter {
         releaseHeld(held)
     }
 
-    /// The tab is no longer a favorite: what its page sent as a site entry goes (Task 7 fills it in).
-    func removeSite(tabID: UUID) {}
+    /// A favorite's page raised a web notification (`FavoriteBridge`, through `AppState.favoriteNotified`).
+    /// Looked at (on screen, key window, app active): nothing. Else the favorite's site entry is
+    /// made or updated and its number goes up (not for a notice with the entry's own tag: that
+    /// replaces the text only). A banner is announced only when the limiter allows. The notice's
+    /// text is untrusted: nothing here logs it.
+    func siteNotice(_ notice: FavoriteNotice, tabID: UUID, spaceID: UUID, siteName: String) {
+        let tab = facts(tabID: tabID, spaceID: spaceID, foregroundProgram: nil)
+        if tab.isLookedAt { return }
+        let change = inbox.noteSite(notice, siteName: siteName, tab: tab, now: now())
+        if change != .changed { favoriteUnseen[tabID, default: 0] += 1 }
+        logChange("site notice", tabID: tabID)
+        listDidChange()
+        if case .added(let entry) = change {
+            siteTargets[entry.id.uuidString] = (tabID, spaceID)
+            if bannerLimiter.allows(tabID, now: now()) { onArrival(entry) }
+        }
+    }
+
+    /// The tab is no longer a favorite (or its Space is gone): its site entry, number and banner go.
+    func removeSite(tabID: UUID) {
+        if favoriteUnseen[tabID] != nil { favoriteUnseen[tabID] = nil }
+        siteTargets = siteTargets.filter { $0.value.tabID != tabID }
+        guard inbox.siteEntries.contains(where: { $0.tabID == tabID }) else { return }
+        inbox.removeSite(tabID: tabID)
+        listDidChange()
+    }
+
+    /// The owner clicked a banner. A site banner whose favorite still exists does what Go does;
+    /// anything else (an agent's banner, a favorite that is gone) opens the panel.
+    func bannerClicked(identifier: String) {
+        guard let target = siteTargets[identifier],
+              state?.space(target.spaceID)?.tab(target.tabID)?.isFavorite == true else {
+            showPanel(takingFocus: true)
+            return
+        }
+        if let entry = inbox.siteEntries.first(where: { $0.id.uuidString == identifier }) {
+            goTo(entry)
+        } else {
+            goToTerminal(tabID: target.tabID, spaceID: target.spaceID)
+        }
+    }
 
     /// The tab is gone: everything for it goes, approvals too.
     func tabClosed(_ tabID: UUID) {
         if board.row(tabID) != nil { boardRevision &+= 1 }
         board.remove(tabID)
+        if favoriteUnseen[tabID] != nil { favoriteUnseen[tabID] = nil }
         var updated = inbox
         let gone = updated.tabClosed(tabID)
         if store(updated) {
@@ -197,7 +246,13 @@ final class InboxCenter {
             return
         }
         guard let tabID = entry.tabID else { closePanel(); return }
+        // A favorite's entry also fires the page's `onclick` for the notice the card shows.
+        var clickID: Int?
+        if case .site(let notice) = entry.kind { clickID = notice.pageID }
         goToTerminal(tabID: tabID, spaceID: entry.spaceID)
+        if let clickID, let webView = state?.web.existingController(tabID)?.webView {
+            Task { await FavoriteNotificationScript.fireClick(pageID: clickID, in: webView) }
+        }
     }
 
     /// Shows a terminal tab and closes the panel (a card's "Go to terminal", a Running row).
@@ -210,6 +265,8 @@ final class InboxCenter {
 
     func dismiss(_ id: UUID) {
         guard let removed = inbox.remove(id) else { return }
+        // Dismissing a favorite's card is reading it: its number goes too.
+        if case .site = removed.kind, let tabID = removed.tabID, favoriteUnseen[tabID] != nil { favoriteUnseen[tabID] = nil }
         logChange("dismissed", tabID: removed.tabID)
         listDidChange()
         if removed.isHeld || Self.isApproval(removed) { releaseHeld([removed]) }
@@ -427,6 +484,8 @@ final class InboxCenter {
     /// cards changed (added, removed, moved; not a text updated in place), then tell the
     /// notifier (`onChange`).
     private func listDidChange() {
+        // The lock follows agent cards only, on purpose: site cards sit below every answer card,
+        // so a page notifying in a loop can't keep Allow / Deny locked.
         let ids = inbox.visible.map(\.id)
         if ids != lastVisibleIDs {
             lastVisibleIDs = ids

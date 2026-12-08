@@ -85,7 +85,8 @@ private final class SystemNotificationBackend: InboxNotificationBackend {
 @MainActor
 final class InboxNotifier: NSObject, UNUserNotificationCenterDelegate {
     private let backend: (any InboxNotificationBackend)?
-    private let onOpen: @MainActor () -> Void
+    /// Gets the clicked banner's identifier (an entry's id, for a site banner the favorite it came from).
+    private let onOpen: @MainActor (String) -> Void
     /// Ids of the banners this process posted (or queued) and has not withdrawn yet, oldest first.
     private var postedIDs: [String] = []
     /// The end of the queue of macOS calls.
@@ -94,7 +95,7 @@ final class InboxNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// - Parameters:
     ///   - backend: tests pass a fake. Otherwise the real centre is used, but only when the app
     ///     has a bundle identifier.
-    init(onOpen: @escaping @MainActor () -> Void,
+    init(onOpen: @escaping @MainActor (String) -> Void,
          backend: (any InboxNotificationBackend)? = nil,
          bundleIdentifier: String? = Bundle.main.bundleIdentifier) {
         self.onOpen = onOpen
@@ -103,8 +104,10 @@ final class InboxNotifier: NSObject, UNUserNotificationCenterDelegate {
         self.backend?.setDelegate(self)
     }
 
-    /// `identifier` is the entry's id, so `sync` can match them up.
-    func post(_ entry: InboxEntry, spaceName: String) {
+    /// `identifier` is the entry's id, so `sync` can match them up. With `mayAsk` false (a favorite's
+    /// site entry) macOS's permission question is never brought up: a page, loaded at launch, must
+    /// not pick that moment; the banner is shown only when macOS already allows them.
+    func post(_ entry: InboxEntry, spaceName: String, mayAsk: Bool = true) {
         guard let backend else { return }
         let text = InboxNotificationText.make(entry, spaceName: spaceName)
         let id = entry.id.uuidString
@@ -116,7 +119,7 @@ final class InboxNotifier: NSObject, UNUserNotificationCenterDelegate {
             switch await backend.authorisationStatus() {
             case .allowed: allowed = true
             case .denied: allowed = false
-            case .notDetermined: allowed = await backend.requestAuthorisation()
+            case .notDetermined: allowed = mayAsk ? await backend.requestAuthorisation() : false
             }
             guard allowed else { return }
             await backend.post(id: id, title: text.title, body: text.body)
@@ -141,12 +144,14 @@ final class InboxNotifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// Call after every change of the list: withdraws the banners this process posted whose
-    /// entry is gone (then forgets them), and sets the Dock badge to the number of entries (none
-    /// at 0).
-    func sync(with entries: [InboxEntry]) {
+    /// entry is gone (then forgets them), and sets the Dock badge to `badgeCount` (none at 0).
+    /// `entries` is everything the panel lists, site entries too (or their banners would be
+    /// withdrawn at the next change); `badgeCount` is the agent entries only (the Dock badge
+    /// never counts a favorite's).
+    func sync(with entries: [InboxEntry], badgeCount: Int) {
         guard let backend else { return }
         // The badge does not depend on notification permission.
-        backend.setBadge(entries.isEmpty ? nil : String(entries.count))
+        backend.setBadge(badgeCount == 0 ? nil : String(badgeCount))
         let live = Set(entries.map { $0.id.uuidString })
         let stale = postedIDs.filter { !live.contains($0) }
         guard !stale.isEmpty else { return }
@@ -175,14 +180,17 @@ final class InboxNotifier: NSObject, UNUserNotificationCenterDelegate {
         [.banner]
     }
 
-    /// The owner clicked a notification: bring the app forward and open the inbox.
+    /// The owner clicked a notification.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse) async {
-        await open()
+        let identifier = response.notification.request.identifier
+        await opened(identifier: identifier)
     }
 
-    private func open() {
-        NSApp.activate()
-        onOpen()
+    /// What a click does: bring the app forward and tell the owner of the banner. (The test seam:
+    /// the app is not activated when the backend is a fake.)
+    func opened(identifier: String) {
+        if backend is SystemNotificationBackend { NSApp.activate() }
+        onOpen(identifier)
     }
 }

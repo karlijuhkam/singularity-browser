@@ -51,7 +51,7 @@ extension AppTests {
         MainRunLoopGuard.start
         let backend = FakeBackend()
         backend.allow = allow
-        return (InboxNotifier(onOpen: {}, backend: backend), backend)
+        return (InboxNotifier(onOpen: { _ in }, backend: backend), backend)
     }
 
     @Test func postUsesTheEntryIDAndTheNotificationText() async {
@@ -83,7 +83,7 @@ extension AppTests {
         let (notifier, backend) = make(allow: false)
         let item = entry()
         notifier.post(item, spaceName: "Work")
-        notifier.sync(with: [item])
+        notifier.sync(with: [item], badgeCount: [item].count)
         await notifier.settle()
         #expect(backend.posted.isEmpty)
         #expect(backend.authorisationRequests == 1)
@@ -131,13 +131,13 @@ extension AppTests {
         let (notifier, backend) = make()
         let kept = entry(), gone1 = entry(), gone2 = entry()
         for item in [gone1, kept, gone2] { notifier.post(item, spaceName: "Work") }
-        notifier.sync(with: [kept])
+        notifier.sync(with: [kept], badgeCount: [kept].count)
         await notifier.settle()
         #expect(backend.removed == [gone1.id.uuidString, gone2.id.uuidString])
         #expect(backend.delivered == [kept.id.uuidString])
         #expect(backend.badges == ["1"])
         // Withdrawn once, then forgotten: nothing is withdrawn twice.
-        notifier.sync(with: [kept])
+        notifier.sync(with: [kept], badgeCount: [kept].count)
         await notifier.settle()
         #expect(backend.removed == [gone1.id.uuidString, gone2.id.uuidString])
     }
@@ -150,7 +150,7 @@ extension AppTests {
         backend.delivered = [foreign]
         let gone = entry()
         notifier.post(gone, spaceName: "Work")
-        notifier.sync(with: [])
+        notifier.sync(with: [], badgeCount: [].count)
         await notifier.settle()
         #expect(backend.removed == [gone.id.uuidString])
         #expect(backend.delivered == [foreign])
@@ -158,8 +158,8 @@ extension AppTests {
 
     @Test func badgeIsTheCountAndNilAtZero() async {
         let (notifier, backend) = make()
-        notifier.sync(with: [entry(), entry(), entry()])
-        notifier.sync(with: [])
+        notifier.sync(with: [entry(), entry(), entry()], badgeCount: [entry(), entry(), entry()].count)
+        notifier.sync(with: [], badgeCount: [].count)
         await notifier.settle()
         #expect(backend.badges == ["3", nil])
         #expect(backend.removed.isEmpty)
@@ -169,11 +169,11 @@ extension AppTests {
         MainRunLoopGuard.start
         // The way the app builds it, with the bundle id a bare binary has: none, so no backend
         // and `UNUserNotificationCenter.current()` is never reached.
-        let notifier = InboxNotifier(onOpen: {}, bundleIdentifier: nil)
+        let notifier = InboxNotifier(onOpen: { _ in }, bundleIdentifier: nil)
         let item = entry()
         notifier.post(item, spaceName: "Work")
-        notifier.sync(with: [item])
-        notifier.sync(with: [])
+        notifier.sync(with: [item], badgeCount: [item].count)
+        notifier.sync(with: [], badgeCount: [].count)
         await notifier.settle()
     }
 

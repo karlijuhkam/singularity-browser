@@ -143,7 +143,7 @@ struct InboxListView: View {
     let onAction: (InboxCardAction) -> Void
 
     var body: some View {
-        let entries = center?.inbox.visible ?? []
+        let entries = center?.inbox.panelEntries ?? []
         let running = center?.state?.runningAgents ?? []
         VStack(alignment: .leading, spacing: 6) {
             if entries.isEmpty && running.isEmpty {
@@ -255,9 +255,11 @@ private struct InboxRunningRow: View {
 struct InboxPlace {
     var colour: Color
     var text: String
+    weak var state: AppState?
 
     @MainActor
     init(_ entry: InboxEntry, state: AppState?) {
+        self.state = state
         let space = state?.space(entry.spaceID)
         colour = Color(hex: space?.colorHex ?? "#8A8F98")
         let spaceName = space?.name ?? ""
@@ -292,9 +294,15 @@ struct InboxCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Circle()
-                    .fill(place.colour)
-                    .frame(width: 8, height: 8)
+                if let tab = siteTab {
+                    // A favorite's card: its favicon instead of the Space's colour dot.
+                    TabIcon(tab: tab.tab, space: tab.space)
+                        .frame(width: 12, height: 12)
+                } else {
+                    Circle()
+                        .fill(place.colour)
+                        .frame(width: 8, height: 8)
+                }
                 Text(verbatim: InboxText.clean(entry.agent, limit: 40))
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
@@ -317,6 +325,13 @@ struct InboxCard: View {
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
+    /// The favorite behind a site card (nil for every other card, and once the favorite is gone).
+    private var siteTab: (tab: BrowserTab, space: Space)? {
+        guard case .site = entry.kind, let tabID = entry.tabID,
+              let space = place.state?.space(entry.spaceID), let tab = space.tab(tabID) else { return nil }
+        return (tab, space)
+    }
+
     // The seam for later tasks: each kind has its own small view.
     @ViewBuilder private var cardBody: some View {
         switch entry.kind {
@@ -326,12 +341,34 @@ struct InboxCard: View {
         case .permission:
             if let shown = InboxPermissionText(entry) { InboxPermissionBody(shown: shown) }
         case .approval(let approval): InboxApprovalBody(approval: approval)
-        case .site: EmptyView()   // the site card comes with the panel's site section
+        case .site(let notice): InboxSiteBody(notice: notice)
         }
     }
 }
 
 // MARK: Bodies by kind
+
+/// A favorite's notice: the page's title (semibold) and body, untrusted, drawn verbatim.
+private struct InboxSiteBody: View {
+    let notice: SiteNotice
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if !notice.title.isEmpty {
+                Text(verbatim: notice.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !notice.body.isEmpty {
+                Text(verbatim: notice.body)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
 
 private struct InboxWaitingBody: View {
     let message: String?
@@ -714,6 +751,17 @@ private struct InboxCardButtons: View {
         // prominent): Return typed elsewhere must never press one.
         if case .approval = entry.kind {
             InboxApprovalButtons(entry: entry, onAction: onAction)
+        } else if case .site = entry.kind {
+            HStack(spacing: 6) {
+                Button("Go") { onAction(.goTo(entry)) }
+                    .inboxCardLinkButton()
+                    .font(.system(size: 11))
+                Spacer(minLength: 0)
+                Button { onAction(.dismiss(entry.id)) } label: { Image(systemName: "xmark") }
+                    .controlSize(.small)
+                    .accessibilityLabel("Dismiss")
+                    .inboxCardButtonFocus()
+            }
         } else {
             let isDone = entry.kind == .done
             let permission = InboxPermissionButtons.choices(for: entry)
@@ -820,8 +868,8 @@ private struct InboxStateChip: View {
             InboxChip(text: "permission", tint: .orange)
         case .waiting:
             InboxChip(text: "waiting", tint: .orange)
-        case .site:
-            EmptyView()   // the site card's chip comes with the panel's site section
+        case .site(let notice):
+            if notice.count > 1 { InboxChip(text: "\(notice.count) new", tint: .secondary) }
         }
     }
 }

@@ -60,4 +60,15 @@ extension AppState {
         guard Favorites.loadsAtLaunch(environment: environment) else { return }
         loadFavorites()
     }
+
+    /// A favorite's page raised a notification (`FavoriteBridge.onNotice`).
+    func favoriteNotified(tabID: UUID, spaceID: UUID, notice: FavoriteNotice, host: String) {
+        inbox.siteNotice(notice, tabID: tabID, spaceID: spaceID, siteName: Favorites.siteName(host: host))
+    }
+
+    /// The number or dot on a favorite's tile.
+    func favoriteBadge(_ tabID: UUID) -> FavoriteBadge? {
+        let title = spaces.lazy.compactMap { $0.tab(tabID) }.first?.title ?? ""
+        return Favorites.badge(title: title, unseen: inbox.favoriteUnseen[tabID] ?? 0)
+    }
 }
