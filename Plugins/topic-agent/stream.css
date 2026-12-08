@@ -421,3 +421,23 @@ textarea:focus {
   display: flex;
   margin-top: 4px;
 }
+
+.news {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 12px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.news-text {
+  flex: 1;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.news-dismiss {
+  flex: none;
+}

@@ -46,10 +46,25 @@
 // stopping a run (Stop, idle, making room, the app ending the program, New Chat) denies its cards.
 //
 // Kept: in singularity.storage `session:<id>`, `draft:<id>`, `scroll:<id>`; the visible messages in
-// <data folder>/topics/<id>/conversation.json (conversation.ts, the Assistant's format and limits).
+// <data folder>/topics/<id>/conversation.json (conversation.ts, the Assistant's format and limits),
+// with `lastLook` (when the owner last left the topic).
+//
+// Quiet turns (plan 3; the lift is for these two only, and only for the topic left or entered):
+// singularity.topic.onEvent({ topicID, kind: "left" | "entered", lastLook }) sends LEAVE_PROMPT or
+// REFRESH_PROMPT (provider-topic.ts) in that topic's conversation, only when the topic has a stored
+// session, no turn is being answered, no card waits, and there is a program slot without stopping a
+// busy run (the app already decided dwell, spacing, the Space's switch and read-only). A quiet turn's
+// prompt, text and tool lines are never put in the messages; its cards do show (a connector write
+// still asks the owner). Its reply goes to the page as the news line (entered; nothing for "-" or
+// an empty reply) or is dropped (left):
+//   { type: "news", text, at }   a line of news since the owner last looked (cleaned, untrusted)
+//   { type: "news", text: null } clears it (at a `left` event and New Chat)
+// The owner comes first: a message sent during a quiet turn shows at once, the quiet turn is
+// interrupted and the message goes as soon as it ended (after 5 s without an end, the run is
+// stopped and the message goes in a new one). Idle stop counts a quiet turn like any turn.
 // Nothing here is secret: the claude program keeps its own sign-in.
 import { singularity } from "singularity";
-import { ConversationFile, FAILED_SUFFIX, markStale, type Message, type ToolLine } from "./conversation.ts";
+import { ConversationFile, FAILED_SUFFIX, LAST_LOOK, markStale, type Message, type ToolLine } from "./conversation.ts";
 import {
   type BrowserServer,
   claudeSDKVersion,
@@ -58,6 +73,8 @@ import {
   type RunEvent,
   chosenServerNames,
   discoverConnectors,
+  LEAVE_PROMPT,
+  REFRESH_PROMPT,
   TopicRun,
   type TopicSpawn,
 } from "./provider-topic.ts";
@@ -106,6 +123,8 @@ type Dependencies = {
       resolvePath?(topicID: string, path: string): Promise<{ inside: boolean } | unknown>;
       reportConnectors(topicID: string, list: { name: string; url: string }[]): Promise<Answer>;
       onChange?(handler: (change: { topicID: string; items: unknown[] }) => void): void;
+      /** The owner left a topic or came back to it (a hint; nothing is answered). */
+      onEvent?(handler: (event: { topicID: string; kind: "left" | "entered"; lastLook: string | null }) => void): void;
     };
   };
   spawn: TopicSpawn;
@@ -146,6 +165,21 @@ type Topic = {
   pending: string | null;
   cards: Map<string, Card>;
   runningTools: Map<string, ToolLine>;
+  /** A quiet turn (left or entered) is starting or being answered; null otherwise. */
+  quiet: "left" | "entered" | null;
+  /** Its prompt went to the run (before that, its run is still starting). */
+  quietSent: boolean;
+  /** The owner sent while the quiet turn's run was starting: it gives way and sends nothing. */
+  quietCancelled: boolean;
+  /** The quiet turn's start (its run, then its prompt), for a send that must wait for it. */
+  quietStart: Promise<void> | null;
+  /** What the quiet turn answered so far (never shown as a message). */
+  quietText: string;
+  /** The owner's message interrupted it: its reply is dropped. */
+  quietInterrupted: boolean;
+  /** The owner's message, shown already, waiting for the interrupted quiet turn to end. */
+  queued: string | null;
+  quietTimer: unknown;
 };
 
 /** The newest messages that fit in `budget` bytes of JSON (at least the last one, cut if it must be). */
@@ -222,6 +256,14 @@ export function createTopicAgent(deps: Dependencies) {
         pending: null,
         cards: new Map(),
         runningTools: new Map(),
+        quiet: null,
+        quietSent: false,
+        quietCancelled: false,
+        quietStart: null,
+        quietText: "",
+        quietInterrupted: false,
+        queued: null,
+        quietTimer: null,
       };
       topics.set(id, topic);
     }
@@ -287,7 +329,7 @@ export function createTopicAgent(deps: Dependencies) {
   // ---- Activity and the idle timer ----
 
   function isIdle(topic: Topic): boolean {
-    return topic.status !== "answering" && topic.cards.size === 0;
+    return topic.status !== "answering" && topic.cards.size === 0 && topic.quiet === null;
   }
 
   /** Something happened in this topic: the 600 s start again (and only run while it is idle). */
@@ -364,6 +406,11 @@ export function createTopicAgent(deps: Dependencies) {
     topic.stopTimer = null;
     if (topic.idleTimer !== null) clock.clearTimeout(topic.idleTimer);
     topic.idleTimer = null;
+    if (topic.quietTimer !== null) clock.clearTimeout(topic.quietTimer);
+    topic.quietTimer = null;
+    topic.quiet = null;
+    topic.quietSent = false;
+    topic.queued = null;
     if (!run) return;
     runs.delete(topic.id);
     run.end();
@@ -522,6 +569,7 @@ export function createTopicAgent(deps: Dependencies) {
 
   function onEvent(topic: Topic, run: TopicRun, event: RunEvent): void {
     topic.lastActivity = clock.now();
+    if (topic.quiet !== null && event.type !== "session") return onQuietEvent(topic, event);
     switch (event.type) {
       case "text": {
         const last = topic.messages.at(-1);
@@ -593,6 +641,161 @@ export function createTopicAgent(deps: Dependencies) {
     }
     changed(topic);
     postState(topic);
+  }
+
+  // ---- Quiet turns ----
+
+  const isoNow = () => new Date(clock.now()).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+  /** A quiet turn's text, tools, end and errors: nothing of it goes into the messages. */
+  function onQuietEvent(topic: Topic, event: RunEvent): void {
+    switch (event.type) {
+      case "text":
+        if (topic.quietText.length < 4000) topic.quietText += event.delta;
+        return;
+      case "tool":
+        return;
+      case "done":
+        endQuiet(topic);
+        return;
+      case "error": {
+        const queued = topic.queued;
+        // The run ended itself (stopRun also ends the quiet turn). The owner asked nothing, so no
+        // error is shown; a session that can't be continued shows at the owner's next message.
+        stopRun(topic);
+        log("a quiet turn ended with an error: " + event.kind);
+        if (queued !== null) void sendQueued(topic, queued);
+        else {
+          changed(topic);
+          postState(topic);
+        }
+        return;
+      }
+    }
+  }
+
+  /** The quiet turn ended: its news line goes to the page, and a waiting message of the owner's goes. */
+  function endQuiet(topic: Topic): void {
+    const kind = topic.quiet;
+    const text = topic.quietText;
+    const interrupted = topic.quietInterrupted;
+    const queued = topic.queued;
+    if (topic.quietTimer !== null) clock.clearTimeout(topic.quietTimer);
+    topic.quietTimer = null;
+    topic.quiet = null;
+    topic.quietSent = false;
+    topic.quietText = "";
+    topic.quietInterrupted = false;
+    topic.queued = null;
+    if (kind === "entered" && !interrupted) {
+      const line = cleanLine(text, 300);
+      if (line !== "" && line !== "-") post(topic, { type: "news", text: line, at: isoNow() });
+    }
+    if (queued !== null) runs.get(topic.id)?.send(queued);
+    touch(topic);
+  }
+
+  /** The owner's message, already in the list, goes now (in a new run when it must). */
+  async function sendQueued(topic: Topic, text: string): Promise<void> {
+    const refused = await sendNow(topic, text);
+    if (refused !== null) {
+      topic.status = "error";
+      topic.error = refused;
+      changed(topic);
+      postState(topic);
+    }
+  }
+
+  /** The owner sent while a quiet turn runs: it is interrupted, and the message goes when it ended. */
+  function interruptQuiet(topic: Topic, text: string): void {
+    topic.status = "answering";
+    topic.error = null;
+    topic.pending = text;
+    topic.turn += 1;
+    const mine = topic.turn;
+    topic.queued = text;
+    topic.quietInterrupted = true;
+    touch(topic);
+    denyCards(topic);
+    runs.get(topic.id)?.interrupt();
+    if (topic.quietTimer !== null) clock.clearTimeout(topic.quietTimer);
+    topic.quietTimer = clock.setTimeout(() => {
+      topic.quietTimer = null;
+      if (topic.turn !== mine || topic.queued === null) return;
+      log("no end of a quiet turn after its interrupt; stopping the run");
+      const queued = topic.queued;
+      stopRun(topic);
+      void sendQueued(topic, queued);
+    }, STOP_WAIT_MS);
+  }
+
+  /** Starts a quiet turn: the run (resuming the topic's session) when there is none, then `prompt`. */
+  function quietTurn(topic: Topic, kind: "left" | "entered", prompt: string): void {
+    topic.quiet = kind;
+    topic.quietSent = false;
+    topic.quietCancelled = false;
+    topic.quietText = "";
+    topic.quietInterrupted = false;
+    topic.queued = null;
+    topic.turn += 1;
+    const mine = topic.turn;
+    touch(topic);
+    const start = (async () => {
+      if (!runs.has(topic.id)) {
+        const refused = await startRun(topic, topic.session);
+        if (topic.turn !== mine) {
+          // New Chat came while the run was starting.
+          if (topic.status !== "answering") stopRun(topic);
+          return;
+        }
+        if (refused !== null) {
+          log("a quiet turn couldn't start");
+          topic.quiet = null;
+          touch(topic);
+          return;
+        }
+      }
+      if (topic.quietCancelled || topic.quiet !== kind || !runs.has(topic.id)) {
+        // The owner's message goes instead (it waits for this start).
+        topic.quiet = null;
+        touch(topic);
+        return;
+      }
+      topic.quietSent = true;
+      runs.get(topic.id)!.send(prompt);
+    })();
+    topic.quietStart = start;
+    void start.finally(() => {
+      if (topic.quietStart === start) topic.quietStart = null;
+    });
+  }
+
+  /** The app's event: the owner left the topic or came back to it. */
+  async function topicEvent(event: unknown): Promise<void> {
+    if (event === null || typeof event !== "object") return;
+    const { topicID, kind, lastLook } = event as Record<string, unknown>;
+    if (typeof topicID !== "string" || !TOPIC_TAB.test("topic:" + topicID)) return;
+    if (kind !== "left" && kind !== "entered") return;
+    const topic = topicFor(topicID.toLowerCase());
+    try {
+      await load(topic);
+    } catch (e) {
+      log("couldn't read a topic for its event: " + errorText(e));
+      return;
+    }
+    // When the owner last looked: the app's, else the one kept from an earlier left.
+    const look = typeof lastLook === "string" && LAST_LOOK.test(lastLook) ? lastLook : (topic.conversation.lastLook ?? null);
+    if (kind === "left") {
+      topic.conversation.setLastLook(isoNow(), topic.messages);
+      flush(topic);
+      post(topic, { type: "news", text: null });
+    }
+    // Only a topic with a conversation to continue, nothing going on, and a slot that stops no busy run.
+    if (topic.session === undefined) return;
+    if (topic.status === "answering" || topic.quiet !== null || topic.cards.size > 0) return;
+    if (discovering.has(topic.id) || starting.has(topic.id)) return;
+    if (!runs.has(topic.id) && runs.size + discovering.size >= MAX_RUNS && leastRecentlyUsedIdle() === null) return;
+    quietTurn(topic, kind, kind === "left" ? LEAVE_PROMPT : REFRESH_PROMPT(look));
   }
 
   /** Sends `text` in the topic's run, starting one (resuming its session) when it has none. */
@@ -687,6 +890,11 @@ export function createTopicAgent(deps: Dependencies) {
         const text = message.text.trim();
         if (text === "") return { error: "There's nothing to send." };
         if (text.length > MAX_TEXT_LENGTH) return { error: "That message is too long." };
+        // A quiet turn whose run is still starting gives way; this message then goes as usual.
+        if (topic.quiet !== null && !topic.quietSent && topic.quietStart !== null) {
+          topic.quietCancelled = true;
+          await topic.quietStart;
+        }
         if (topic.status === "answering") return { error: "Wait for the answer, or press Stop." };
         // A page's discover{} is using this topic's program slot (M-2).
         if (discovering.has(topic.id)) return { error: "Looking for the account's connectors; send again in a moment." };
@@ -695,6 +903,11 @@ export function createTopicAgent(deps: Dependencies) {
         // Saved now: a quit right after sending must not lose it (Claude's session has it).
         flush(topic);
         changed(topic);
+        if (topic.quiet !== null && runs.has(topic.id)) {
+          // The owner comes first: the quiet turn is interrupted, then this goes.
+          interruptQuiet(topic, text);
+          return state(topic);
+        }
         const refused = await sendNow(topic, text);
         if (refused !== null) return { error: refused };
         return state(topic);
@@ -703,6 +916,14 @@ export function createTopicAgent(deps: Dependencies) {
       case "stop": {
         const run = runs.get(topic.id);
         denyCards(topic);
+        if (topic.queued !== null) {
+          // The owner's message hadn't gone yet (a quiet turn was ending): it doesn't go.
+          topic.queued = null;
+          topic.pending = null;
+          topic.status = run ? "ready" : "stopped";
+          changed(topic);
+          return state(topic);
+        }
         if (run && topic.status === "answering") {
           run.interrupt();
           // The turn normally ends at once; if it doesn't, the run is stopped (the session stays).
@@ -728,6 +949,7 @@ export function createTopicAgent(deps: Dependencies) {
         topic.error = null;
         topic.messages = [];
         topic.session = undefined;
+        post(topic, { type: "news", text: null });
         try {
           await topic.conversation.delete();
           await storage.delete("session:" + topic.id);
@@ -810,7 +1032,10 @@ export function createTopicAgent(deps: Dependencies) {
     });
   });
 
-  return { handle, runs };
+  // The owner left a topic or came back to it: a quiet turn, when one may run.
+  api.onEvent?.((event) => void topicEvent(event));
+
+  return { handle, runs, topicEvent };
 }
 
 // ---- Wiring (the real thing) ------------------------------------------------------------------

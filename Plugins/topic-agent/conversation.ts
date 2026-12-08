@@ -4,7 +4,9 @@
 // Claude itself remembers is the program's own session file, in the Space account's config folder;
 // the plugin only keeps that session's id, in storage as session:<topic id>.)
 //
-// One file, <topic folder>/conversation.json:  { "version": 1, "messages": [ { role, text, stale?, tools? } ] }
+// One file, <topic folder>/conversation.json:  { "version": 1, "messages": [ { role, text, stale?, tools? } ], "lastLook"? }
+// `lastLook` is when the owner last left the topic (ISO-8601, whole seconds, UTC), written at a
+// `left` event so the on-entry refresh knows it after a restart too (background.ts, quiet turns).
 // `tools` are the lines shown for the tools that message used, { text, status, tabID? }, in order.
 // They are built from the tool's name only (provider-topic.ts, toolLine); of what a tool answered
 // only the id of the topic item it showed, started or opened is kept (tabNamedBy), for its card.
@@ -57,6 +59,19 @@ function parseTools(value: unknown): ToolLine[] {
   return lines;
 }
 
+/** An ISO-8601 UTC time in whole seconds, as the app sends and `lastLook` keeps ("2027-01-15T08:00:00Z"). */
+export const LAST_LOOK = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+/** `lastLook` in a conversation.json's text, when it is one. */
+export function parseLastLook(text: string): string | undefined {
+  try {
+    const value = (JSON.parse(text) as { lastLook?: unknown } | null)?.lastLook;
+    return typeof value === "string" && LAST_LOOK.test(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The messages in a conversation.json's text; [] for anything that isn't one. */
 export function parseConversation(text: string): Message[] {
   let parsed: unknown;
@@ -83,6 +98,8 @@ export class ConversationFile {
   readonly #folder: string;
   readonly #delayMs: number;
   #pending: Message[] | null = null;
+  /** Written with every save once known (read by `load`, set by `setLastLook`). */
+  #lastLook: string | undefined = undefined;
   #timer: ReturnType<typeof setTimeout> | null = null;
   /** Writes and deletes happen one after another, in order. */
   #queue: Promise<void> = Promise.resolve();
@@ -97,10 +114,23 @@ export class ConversationFile {
   async load(): Promise<Message[]> {
     await this.#queue;
     try {
-      return parseConversation(await readFile(this.#path, "utf8"));
+      const text = await readFile(this.#path, "utf8");
+      this.#lastLook = parseLastLook(text);
+      return parseConversation(text);
     } catch {
       return [];
     }
+  }
+
+  /** When the owner last left the topic, as the file has it (after `load`). */
+  get lastLook(): string | undefined {
+    return this.#lastLook;
+  }
+
+  /** Keeps `lastLook` and saves it soon, with `messages` (the file is always written whole). */
+  setLastLook(lastLook: string, messages: Message[]): void {
+    this.#lastLook = LAST_LOOK.test(lastLook) ? lastLook : undefined;
+    this.update(messages);
   }
 
   /** Saves `messages` soon: at most once per second, the latest version wins. */
@@ -138,7 +168,7 @@ export class ConversationFile {
     const messages = this.#pending;
     this.#pending = null;
     if (messages === null) return this.#queue;
-    const text = JSON.stringify({ version: 1, messages });
+    const text = JSON.stringify(this.#lastLook === undefined ? { version: 1, messages } : { version: 1, messages, lastLook: this.#lastLook });
     return this.#enqueue(async () => {
       await mkdir(this.#folder, { recursive: true });
       const temporary = this.#path + ".tmp";

@@ -10,6 +10,10 @@
 // keystroke (`draft{text}`, kept in the plugin's storage per topic) and comes back in the first
 // `hello` answer; plan 1's TopicPlace.draft is not used.
 //
+// The news line (`news{text, at}` from the on-entry refresh) is a banner at the top of the stream:
+// "Since you last looked: …", dismissed by its ✕ (in the page only), replaced by the next one and
+// cleared by `news{text: null}`. It is never a chat message.
+//
 // Everything Claude, a page, a terminal or a connector says is shown as text: answers go through
 // markdown.ts (DOM nodes, never HTML), everything else is a Preact text child, which is escaped.
 // The page runs under a strict policy (no network, no inline scripts, only its own files) and talks
@@ -83,6 +87,8 @@ function App({ bridge }: { bridge: Bridge }) {
   const [draft, setDraft] = useState("");
   /** A short line under the stream: a refused click or request. */
   const [problem, setProblem] = useState<string | null>(null);
+  /** The news line since the owner last looked (untrusted text), until dismissed or replaced. */
+  const [news, setNews] = useState<string | null>(null);
   const problemTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Until when the permission cards' buttons ignore clicks (they just changed). */
@@ -221,6 +227,10 @@ function App({ bridge }: { bridge: Bridge }) {
         case "permissionEnded":
           if (typeof m.id === "string" && isOutcome(m.outcome)) ended(m.id, m.outcome);
           break;
+        case "news":
+          if (typeof m.text === "string" && m.text.trim() !== "") setNews(m.text.slice(0, 1000));
+          else if (m.text === null) setNews(null);
+          break;
         case "focus":
           // The app's New Chat: the keyboard goes to the chat box (the app made this page's web
           // view the window's first responder; it carries nothing else).
@@ -308,9 +318,20 @@ function App({ bridge }: { bridge: Bridge }) {
   const view: CardsView = { items, cards, stage: (tabID) => void stage(tabID) };
   return (
     <div class="app">
+      {news !== null && <News text={news} dismiss={() => setNews(null)} />}
       <Conversation messages={state.messages} view={view} permissions={permissions} answer={(id, allow) => void answer(id, allow)} />
       <Footer state={state} draft={draft} edit={edit} send={() => void send()} problem={problem}
         stop={() => void request({ type: "stop" })} newChat={() => void newChat()} />
+    </div>
+  );
+}
+
+/** The news line: drawn as a text child (escaped), with a ✕ that hides it. */
+function News({ text, dismiss }: { text: string; dismiss: () => void }) {
+  return (
+    <div class="news" role="status">
+      <p class="news-text">{"Since you last looked: " + text}</p>
+      <button type="button" class="plain news-dismiss" aria-label="Dismiss" onClick={dismiss}>✕</button>
     </div>
   );
 }

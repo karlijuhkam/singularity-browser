@@ -416,3 +416,34 @@ test("focusMessagePutsKeyboardInChatBox: the app's New Chat asks the page to foc
   // It sends nothing to the background.
   expect(page.sent.filter((p) => p.type !== "hello" && p.type !== "draft")).toEqual([]);
 });
+
+test("newsBannerShowsAndDismisses: drawn as text, ✕ clears it, a later news replaces it", async () => {
+  const hostile = '<img src=x onerror="alert(1)">';
+  const page = new FakePage({ messages: [{ role: "user", text: "hi" }, { role: "assistant", text: "Hello." }] });
+  await mount(page);
+  expect(all(".news").length).toBe(0);
+
+  page.post({ type: "news", text: "2 new comments on PR 3004 " + hostile, at: "2027-01-15T08:00:00Z" });
+  await settle();
+  expect(all(".news").length).toBe(1);
+  expect(text(".news-text")).toBe("Since you last looked: 2 new comments on PR 3004 " + hostile);
+  expect(all("img").length).toBe(0);
+  expect(textNodes(root!).some((n) => n.data.includes(hostile))).toBe(true);
+  // It is not a chat message.
+  expect(all(".message").length).toBe(2);
+
+  one("button.news-dismiss")!.click();
+  await settle();
+  expect(all(".news").length).toBe(0);
+
+  page.post({ type: "news", text: "CI is green", at: "2027-01-15T09:00:00Z" });
+  await settle();
+  page.post({ type: "news", text: "PR 3004 merged", at: "2027-01-15T09:10:00Z" });
+  await settle();
+  expect(all(".news").length).toBe(1);
+  expect(text(".news-text")).toBe("Since you last looked: PR 3004 merged");
+
+  page.post({ type: "news", text: null });
+  await settle();
+  expect(all(".news").length).toBe(0);
+});
