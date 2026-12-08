@@ -15,8 +15,8 @@ extension AppTests {
 /// - Windowless, `inactiveSchedulingPolicy = .none` (`windowlessWithSchedulingNoneKeepsRunning`),
 ///   12 s, six runs alike: ticks 9, messages 12, largest gap between messages ~1090-1180 ms, between
 ///   ticks ~2000-2110 ms. Socket messages arrive on time; the 1 s timer is held back to ~2 s after a few
-///   seconds (deltas e.g. 1001, 1098, 1097, 1040, 1096, 1464, 2000, 1999), so "ticks ≥ 9" is met
-///   with no room to spare.
+///   seconds (deltas e.g. 1001, 1098, 1097, 1040, 1096, 1464, 2000, 1999). "Ticks ≥ 9" was met
+///   with no room to spare, so the test judges timers by their largest gap (≤ 3000 ms) instead.
 /// - The same for 600 s (`keepsRunningForTenMinutes`, `SG_LONG_KEEPALIVE=1`), two runs: the
 ///   window really lasted 639 s (the test's own sleep overran); messages 636 / 637, largest gap
 ///   between messages 1234 / 1141 ms, ticks 322 / 323, largest gap between ticks 2103 / 2100 ms.
@@ -111,7 +111,9 @@ extension AppTests {
     }
 
     func expectRunning(_ sample: Sample) {
-        #expect(sample.ticks >= 9, "\(sample)")
+        // Timers are judged by their largest gap, not their count: under `.none` a 1 s timer is
+        // held back to ~2 s, which gives exactly 9 ticks in 12 s, so a count would flake at 8.
+        #expect(sample.largestTickGap <= 3000, "\(sample)")
         #expect(sample.messages >= 9, "\(sample)")
         #expect(sample.largestMessageGap <= 3000, "\(sample)")
     }
