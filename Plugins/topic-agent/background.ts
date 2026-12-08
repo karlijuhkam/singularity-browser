@@ -6,7 +6,8 @@
 //   program), resuming the topic's stored session (storage key `session:<topic id>`).
 // - It stops after 600 s without activity (a message, a piece of the answer, a card) while no turn
 //   is answered and no card waits. Before a 7th run starts, the least recently used idle run is
-//   stopped (the app runs at most six topic programs); when all six are busy, the message is refused.
+//   stopped (the app runs at most six topic programs); for an owner's message a run only in a quiet
+//   turn counts as idle too; when all six are busy, the message is refused.
 // - The first run for a Space (by slug) since the plugin started is preceded by a connector
 //   discovery (provider-topic.ts, discoverConnectors; R-32) in the same topic's program slot; its
 //   list goes to singularity.topic.reportConnectors. A run never starts without the door.
@@ -434,31 +435,42 @@ export function createTopicAgent(deps: Dependencies) {
     return best;
   }
 
+  /** The least recently used run in a quiet turn with no message of the owner's waiting on it. */
+  function leastRecentlyUsedQuiet(): Topic | null {
+    let best: Topic | null = null;
+    for (const id of runs.keys()) {
+      const topic = topics.get(id);
+      if (topic && topic.quiet !== null && topic.queued === null && topic.status !== "answering"
+          && (best === null || topic.lastActivity < best.lastActivity)) best = topic;
+    }
+    return best;
+  }
+
   /**
    * Starts the topic's run (it has none). Asks the app for the topic's context and the door first;
    * returns an error text when it can't start.
    */
-  async function startRun(topic: Topic, resume: string | undefined): Promise<string | null> {
+  async function startRun(topic: Topic, resume: string | undefined, forOwner = true): Promise<string | null> {
     starting.add(topic.id);
     try {
-      return await startRunNow(topic, resume);
+      return await startRunNow(topic, resume, forOwner);
     } finally {
       starting.delete(topic.id);
     }
   }
 
-  async function startRunNow(topic: Topic, resume: string | undefined): Promise<string | null> {
+  async function startRunNow(topic: Topic, resume: string | undefined, forOwner: boolean): Promise<string | null> {
     const ready = await prepare(topic);
     if (typeof ready === "string") return ready;
     if (runs.has(topic.id)) return null; // started meanwhile
-    const room = makeRoom();
+    const room = makeRoom(forOwner);
     if (room !== null) return room;
     // The first run for a Space finds the account's connectors first, in this topic's program slot.
     const slug = typeof ready.context.spaceSlug === "string" ? ready.context.spaceSlug : "";
     if (slug !== "" && !discoveredSpaces.has(slug)) {
       await discover(topic, ready.context, ready.browser);
       if (runs.has(topic.id)) return null;
-      const again = makeRoom();
+      const again = makeRoom(forOwner);
       if (again !== null) return again;
     }
     const context = ready.context;
@@ -520,10 +532,14 @@ export function createTopicAgent(deps: Dependencies) {
     return { context: context.context, browser };
   }
 
-  /** Room for one more program: the least recently used idle run is stopped, or the text of a refusal. */
-  function makeRoom(): string | null {
+  /**
+   * Room for one more program: the least recently used idle run is stopped, or the text of a refusal.
+   * For the owner's message (`forOwner`), a run that is only in a quiet turn counts as idle too: the
+   * owner comes first. A quiet turn never stops another one.
+   */
+  function makeRoom(forOwner = false): string | null {
     if (runs.size + discovering.size < MAX_RUNS) return null;
-    const oldest = leastRecentlyUsedIdle();
+    const oldest = leastRecentlyUsedIdle() ?? (forOwner ? leastRecentlyUsedQuiet() : null);
     if (!oldest) return "Six topic agents are busy. Try again when one of them is done.";
     stopRun(oldest);
     changed(oldest);
@@ -654,6 +670,8 @@ export function createTopicAgent(deps: Dependencies) {
         if (topic.quietText.length < 4000) topic.quietText += event.delta;
         return;
       case "tool":
+        // Only the text after the last tool call is the reply ("Let me check…" before one isn't).
+        topic.quietText = "";
         return;
       case "done":
         endQuiet(topic);
@@ -742,7 +760,7 @@ export function createTopicAgent(deps: Dependencies) {
     touch(topic);
     const start = (async () => {
       if (!runs.has(topic.id)) {
-        const refused = await startRun(topic, topic.session);
+        const refused = await startRun(topic, topic.session, false);
         if (topic.turn !== mine) {
           // New Chat came while the run was starting.
           if (topic.status !== "answering") stopRun(topic);

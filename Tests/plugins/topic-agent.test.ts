@@ -1448,3 +1448,60 @@ test("lastLookStoredOnLeft: kept in conversation.json, and the next refresh uses
   await waitFor(() => u.programs.length === 2 && userTexts(u.programs[1]).length === 1, "the second refresh");
   expect(userTexts(u.programs[1])).toEqual([REFRESH_PROMPT("1970-01-01T00:16:40Z")]);
 });
+
+/** A quiet turn that writes, uses a tool, then ends with `last` (only that is its reply). */
+function toolThenReply(program: FakeProgram, last: string) {
+  const delta = (text: string) => ({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } }, parent_tool_use_id: null, session_id: "sess-new" });
+  program.say(
+    delta("Let me check the PR."),
+    { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id: "tu-9", name: "mcp__singularity__topic_info", input: {} }] }, parent_tool_use_id: null, session_id: "sess-new" },
+    { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu-9", content: "{}" }] }, parent_tool_use_id: null, session_id: "sess-new" },
+    delta(last),
+    result("sess-new", { subtype: "success", is_error: false, result: last }),
+  );
+}
+
+test("a quiet turn's reply is its text after the last tool; its tool lines are never shown", async () => {
+  const replies = ["-", "CI failed on PR 3004"];
+  let n = 0;
+  const t = make({ storage: withSession(), script: chat({ turn: (program) => toolThenReply(program, replies[n++]) }) });
+  t.event()({ topicID: TOPIC_A, kind: "entered", lastLook: null });
+  await waitFor(() => t.programs.length === 1 && userTexts(t.programs[0]).length === 1, "the first refresh");
+  await sleep(60);
+  expect(newsPosts(t.posts)).toEqual([]);
+  t.event()({ topicID: TOPIC_A, kind: "entered", lastLook: null });
+  await waitFor(() => newsPosts(t.posts).length === 1, "the news line");
+  expect(newsPosts(t.posts)[0].payload.text).toBe("CI failed on PR 3004");
+  const state = await t.page(TOPIC_A)({ type: "hello" });
+  expect(state.messages).toEqual([]);
+  expect(t.posts.filter((p) => p.payload?.type === "state" && p.payload.messages.length > 0)).toEqual([]);
+});
+
+test("a quiet turn's connector write still asks the owner on a card; Deny denies it", async () => {
+  const t = make({ storage: withSession(), script: chat({ turn: askingTurn("mcp__claude_ai_Slack__slack_send_message") }) });
+  t.event()({ topicID: TOPIC_A, kind: "entered", lastLook: null });
+  await waitFor(() => t.posts.some((p) => p.payload?.type === "permission"), "the card");
+  const card = t.posts.find((p) => p.payload?.type === "permission")!;
+  expect(card.topicID).toBe(TOPIC_A);
+  expect(permissionAnswer(t.programs[0])).toBeUndefined();
+  await t.page(TOPIC_A)({ type: "permit", id: card.payload.id, allow: false });
+  await waitFor(() => permissionAnswer(t.programs[0]) !== undefined, "the answer");
+  expect(permissionAnswer(t.programs[0])!.behavior).toBe("deny");
+  expect((await t.page(TOPIC_A)({ type: "hello" })).messages).toEqual([]);
+});
+
+test("the owner comes first for a slot too: a quiet turn's run makes way for an owner's seventh topic", async () => {
+  const quiet = topicN(6);
+  // Nothing ever ends by itself: five owner turns and one quiet turn keep all six slots.
+  const t = make({ storage: withSession(quiet), script: chat({ turn: () => {} }) });
+  for (let n = 1; n <= 5; n++) await t.page(topicN(n))({ type: "send", text: "hi " + n });
+  t.event()({ topicID: quiet, kind: "entered", lastLook: null });
+  await waitFor(() => t.programs.length === 6 && t.programs.every((p) => userTexts(p).length === 1), "six turns");
+  const reply = await t.page(topicN(7))({ type: "send", text: "seventh" });
+  expect(reply.error).toBeNull();
+  await waitFor(() => t.programs.length === 7 && userTexts(t.programs[6]).length === 1, "the seventh's turn");
+  expect(t.agent.runs.has(quiet)).toBe(false);
+  expect(t.programs.find((p) => p.topic === quiet)!.killed).toBe(true);
+  expect(t.programs.filter((p) => p.killed).length).toBe(1);
+  expect(t.refused).toEqual([]);
+});
