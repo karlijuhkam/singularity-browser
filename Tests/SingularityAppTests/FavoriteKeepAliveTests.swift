@@ -13,8 +13,8 @@ extension AppTests {
 ///
 /// Results (2026-12-08, macOS 27 SDK, run from `swift test`; the chosen path is the first):
 /// - Windowless, `inactiveSchedulingPolicy = .none` (`windowlessWithSchedulingNoneKeepsRunning`),
-///   12 s, four runs alike: ticks 9, messages 12, largest gap between messages ~1090 ms, between
-///   ticks ~2000 ms. Socket messages arrive on time; the 1 s timer is held back to ~2 s after a few
+///   12 s, six runs alike: ticks 9, messages 12, largest gap between messages ~1090-1180 ms, between
+///   ticks ~2000-2110 ms. Socket messages arrive on time; the 1 s timer is held back to ~2 s after a few
 ///   seconds (deltas e.g. 1001, 1098, 1097, 1040, 1096, 1464, 2000, 1999), so "ticks ≥ 9" is met
 ///   with no room to spare.
 /// - The same for 600 s (`keepsRunningForTenMinutes`, `SG_LONG_KEEPALIVE=1`), two runs: the
@@ -104,10 +104,9 @@ extension AppTests {
                       windowLength: end - start)
     }
 
-    static func configuration(_ policy: WKPreferences.InactiveSchedulingPolicy? = nil) -> WKWebViewConfiguration {
+    static func configuration() -> WKWebViewConfiguration {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
-        if let policy { configuration.preferences.inactiveSchedulingPolicy = policy }
         return configuration
     }
 
