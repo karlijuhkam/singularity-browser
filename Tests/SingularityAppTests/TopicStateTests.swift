@@ -1255,7 +1255,8 @@ extension AppTests {
         try await Task.sleep(for: .milliseconds(100))
         #expect(loaded.isEmpty)
 
-        // herdr-core on: the topic's terminals, after entering.
+        // herdr-core on: the topic's terminals whose own herdr terminal is alive, after entering.
+        f.state.herdrLookup = { _, _ in true }
         f.state.updateSettings { $0.terminalUsesHerdrCore = true }
         #expect(f.state.enterTopic(topics.beta, in: nil) == .entered)
         try await waitUntil("beta's terminal warmed") { loaded.contains(betaTerminal.id) }
@@ -1269,8 +1270,50 @@ extension AppTests {
         // herdr-core on but no `hc`: nothing (the built-in terminal would start login shells).
         f.state.herdrLocator = { nil }
         loaded = []
-        f.state.warmTopicTerminals(topics.alpha)
+        await f.state.warmTopicTerminals(topics.alpha)
         #expect(loaded.isEmpty)
+    }
+
+    /// Warming only attaches: a terminal tab whose own herdr terminal (`sg-<tab id>`) is gone gets
+    /// no session (a shell would be started for it), a live one does. Liveness comes from the
+    /// listener's picture when it has one, else from `herdrLookup` (a fake: never `hc`).
+    @Test func warmingSkipsTerminalsWhoseShellIsGone() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let other = BrowserTab.terminal(workingDirectory: "~")
+        f.state.mutateSpace(f.workID) {
+            $0.append(other)
+            $0.moveTab(other.id, to: .folder(f.alphaID))
+        }
+        let topics = try await writeTopics(f, alphaStage: f.a1)
+        var loaded: Set<UUID> = []
+        f.state.terminalLoadedForTest = { loaded.insert($0) }
+        f.state.herdrLocator = { "/private/tmp/sg-no-hc/hc" }
+        f.state.updateSettings { $0.terminalUsesHerdrCore = true }
+
+        // No picture from the listener: asked per terminal; aTerminal's is alive, the other's gone.
+        let aliveName = HerdrCore.terminalName(tabID: f.aTerminal)
+        var asked: [String] = []
+        f.state.herdrLookup = { _, name in asked.append(name); return name == aliveName }
+        await f.state.warmTopicTerminals(topics.alpha)
+        #expect(loaded == [f.aTerminal])
+        #expect(Set(asked) == [aliveName, HerdrCore.terminalName(tabID: other.id)])
+
+        // With a picture: it decides, nothing is asked. Now only the other one is alive.
+        loaded = []
+        asked = []
+        func json(_ object: Any) -> String {
+            String(decoding: try! JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        }
+        f.state.herdr.feed(line: json(["seq": 1, "terminals": [
+            ["address": "t1", "name": HerdrCore.terminalName(tabID: other.id), "state": "live", "labels": [:], "created_ms": 0],
+            ["address": "t2", "name": aliveName, "state": "live", "labels": [:], "created_ms": 0],
+        ]]))
+        f.state.herdr.feed(line: json(["jsonrpc": "2.0", "method": "event",
+                                       "params": ["type": "finished", "terminal": "t2", "data": [:]]]))
+        await f.state.warmTopicTerminals(topics.alpha)
+        #expect(loaded == [other.id])
+        #expect(asked.isEmpty)
     }
 
     /// A note's link inside a topic opens a one-off page; from a note in no topic, a kept one.

@@ -249,25 +249,43 @@ extension AppState {
         // Being in the topic counts from here, also for a topic with no tab (no selection to load).
         if front { feedThreadLeaves() }
         // Its herdr-core terminals attach after the view is drawn: entering never waits on them.
-        Task { @MainActor [weak self] in self?.warmTopicTerminals(id) }
+        Task { @MainActor [weak self] in await self?.warmTopicTerminals(id) }
         return .entered
     }
 
     // MARK: - Terminals that stay (herdr-core)
 
-    /// Every terminal tab of the topic goes through the path a terminal coming on screen takes
-    /// (`loadTab`), so its live view is ready when the owner puts it on the stage. Only with
-    /// herdr-core terminals on and `hc` installed: the session then only runs `hc attach` for the
-    /// tab's own `sg-<tab id>` (or what that path already does for a shell that is gone). With the
-    /// built-in terminal it would start login shells the owner didn't open: nothing then. With
-    /// fakes in place (`terminalHandleOverride`) it starts nothing, as `loadTab` does.
-    func warmTopicTerminals(_ id: ThreadSummary.ID) {
-        guard settings.terminalUsesHerdrCore, herdrLocator() != nil,
+    /// Attaches the topic's herdr-core terminals, so their live views are ready when the owner puts
+    /// one on the stage. Attach only, nothing is restarted: a terminal tab is warmed only while its
+    /// own herdr terminal (`sg-<tab id>`) is alive (`herdrTerminalIsLive`); one whose shell is gone
+    /// is skipped and gets a shell only when the owner shows it, as before. A live one goes through
+    /// the path a terminal coming on screen takes (`loadTab`), which for a live terminal runs only
+    /// `hc attach`. Only with herdr-core terminals on and `hc` installed: with the built-in terminal
+    /// it would start login shells the owner didn't open. With fakes in place
+    /// (`terminalHandleOverride`) it starts nothing, as `loadTab` does.
+    func warmTopicTerminals(_ id: ThreadSummary.ID) async {
+        guard settings.terminalUsesHerdrCore, let hc = herdrLocator(),
               let topic = threads.threads.first(where: { $0.id == id }), let (space, items) = topicItems(topic) else { return }
-        for item in items {
-            guard let tab = space.tab(item.tabID), tab.isTerminal else { continue }
-            loadTab(tab, in: space)
+        let candidates = items.map(\.tabID).filter { tabID in
+            space.tab(tabID)?.isTerminal == true && terminals.existingSession(tabID) == nil
         }
+        for tabID in candidates {
+            guard await herdrTerminalIsLive(tabID, hc: hc) else { continue }
+            // Things may have moved while `hc get` ran: read the tab and the setting again.
+            guard settings.terminalUsesHerdrCore, let current = self.space(space.id),
+                  let tab = current.tab(tabID), tab.isTerminal, terminals.existingSession(tabID) == nil else { continue }
+            loadTab(tab, in: current)
+        }
+    }
+
+    /// Is tab `tabID`'s own herdr terminal alive? From the listener's picture when it has one
+    /// (`HerdrWatcher.facts`: no process), else one `hc get` off the main actor (`herdrLookup`).
+    func herdrTerminalIsLive(_ tabID: UUID, hc: String) async -> Bool {
+        let name = HerdrCore.terminalName(tabID: tabID)
+        if !herdr.facts.terminals.isEmpty {
+            return herdr.facts.terminals.values.contains { $0.name == name && $0.isLive }
+        }
+        return await herdrLookup(hc, name)
     }
 
     /// The topic view's note (`TopicTerminalNote`): herdr-core terminals are off and the topic has

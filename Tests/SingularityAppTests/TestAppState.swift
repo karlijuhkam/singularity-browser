@@ -33,6 +33,7 @@ enum TestAppState {
         state.leaveTimer = nil
         // Never look for (or run) the owner's `hc`: a test that needs one hands in a fake path.
         state.herdrLocator = { nil }
+        state.herdrLookup = { _, _ in false }
         return state
     }
 

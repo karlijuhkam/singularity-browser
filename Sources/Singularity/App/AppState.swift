@@ -2370,6 +2370,14 @@ final class AppState {
     /// test looks for or runs the real `hc`: terminals, the child-terminal listener and the
     /// topic offer (`topicTerminalOffer`) all ask here.
     @ObservationIgnored var herdrLocator: () -> String? = { HerdrCore.locate() }
+    /// Is herdr terminal `name` alive? One read-only `hc get <name> --json` (path `hc`); anything
+    /// unexpected counts as not alive. Tests replace it, so no test runs `hc`.
+    @ObservationIgnored var herdrLookup: (_ hc: String, _ name: String) async -> Bool = { hc, name in
+        let result = await CommandBroker.run(path: hc, arguments: ["get", name, "--json"], timeout: .seconds(5))
+        guard !result.timedOut else { return false }
+        guard case .found(let terminal) = HerdrCore.parseGet(result.stdout.isEmpty ? result.stderr : result.stdout) else { return false }
+        return terminal.state == .live
+    }
     /// Tests only: called where a terminal tab put on screen would make its session (and take its
     /// launcher command), while `terminalHandleOverride` keeps that session from being made.
     @ObservationIgnored var terminalLoadedForTest: ((UUID) -> Void)?
