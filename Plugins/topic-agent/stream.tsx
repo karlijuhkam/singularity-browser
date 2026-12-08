@@ -246,19 +246,32 @@ function App({ bridge }: { bridge: Bridge }) {
     }, DRAFT_DELAY_MS);
   }
 
+  /**
+   * Sends the draft. The input and the kept draft are cleared at once: the reply can take a while
+   * (the first message for a Space waits for connector discovery), and what the owner types
+   * meanwhile is a new draft, kept as usual. A refused send puts the text back if the input is
+   * still empty (the background keeps nothing of it).
+   */
   async function send() {
     const text = draft.trim();
     if (text === "" || state === null || !canSend(state.status)) return;
-    const reply = await request({ type: "send", text });
-    if (!isState(reply)) {
-      say(errorOf(reply) ?? "The topic agent didn't answer.");
-      return;
-    }
-    say(null);
     setDraft("");
     if (draftTimer.current !== null) clearTimeout(draftTimer.current);
     draftTimer.current = null;
     void request({ type: "draft", text: "" });
+    const reply = await request({ type: "send", text });
+    if (!isState(reply)) {
+      say(errorOf(reply) ?? "The topic agent didn't answer.");
+      setDraft((typed) => {
+        if (typed !== "") return typed;
+        void request({ type: "draft", text });
+        return text;
+      });
+      return;
+    }
+    say(null);
+    // Only the sent text itself goes; anything typed since stays.
+    setDraft((typed) => (typed.trim() === text ? "" : typed));
   }
 
   async function newChat() {

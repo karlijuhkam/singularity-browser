@@ -219,6 +219,42 @@ test("draftSurvivesReload: kept 300 ms after typing, restored at the next hello,
   expect(one("textarea")!.value).toBe("");
 });
 
+test("typingDuringWaitIsKept: the input clears at send; what is typed while the reply waits stays", async () => {
+  const storage = new Map<string, string>();
+  let release: (reply: unknown) => void = () => {};
+  const page = new FakePage({}, storage, (payload) => (payload.type === "send" ? new Promise((resolve) => (release = resolve)) : undefined));
+  await mount(page);
+  typeInto("first message");
+  await settle();
+  all("button").find((b) => b.textContent === "Send")!.click();
+  await settle();
+  // Cleared at once, the kept draft too.
+  expect(one("textarea")!.value).toBe("");
+  expect(page.sent.filter((p) => p.type === "draft")).toEqual([{ type: "draft", text: "" }]);
+  // The reply waits (connector discovery); the owner goes on typing.
+  typeInto("next thought");
+  await new Promise((resolve) => setTimeout(resolve, view.DRAFT_DELAY_MS + 50));
+  expect(storage.get("draft")).toBe("next thought");
+  release({ ...page.state, status: "answering", version: 2, messages: [{ role: "user", text: "first message" }] });
+  await settle();
+  expect(one("textarea")!.value).toBe("next thought");
+  expect(page.sent.filter((p) => p.type === "draft").at(-1)).toEqual({ type: "draft", text: "next thought" });
+  expect(storage.get("draft")).toBe("next thought");
+
+  // A refused send with nothing typed since puts the text back, kept.
+  await unmount();
+  const refusing = new FakePage({}, storage, (payload) => (payload.type === "send" ? { error: "Six topic agents are busy." } : undefined));
+  storage.delete("draft");
+  await mount(refusing);
+  typeInto("try this");
+  await settle();
+  all("button").find((b) => b.textContent === "Send")!.click();
+  await settle();
+  expect(one("textarea")!.value).toBe("try this");
+  expect(storage.get("draft")).toBe("try this");
+  expect(text(".problem")).toBe("Six topic agents are busy.");
+});
+
 test("untrustedTextIsEscaped: titles, hosts, rows, answers and the owner's text become text nodes only", async () => {
   const hostile = '<img src=x onerror="alert(1)">';
   const page = new FakePage({
