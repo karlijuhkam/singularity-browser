@@ -381,9 +381,13 @@ struct TopicProgramTests {
         #expect(rig.state.enterTopic(rig.alpha, in: nil) == .entered)
         log.move(to: 10)
         rig.state.enterTopic(rig.beta, in: nil)          // alpha left at +10
+        let note = rig.appRoot.appending(path: "threads/alpha.md")
+        let before = try String(contentsOf: note, encoding: .utf8)
+        // `threadsWillQuit`'s write, called directly (the leave machine's dwell isn't driven here).
         rig.state.writeLeaveNotes([rig.alpha], synchronously: true)
         // Written before the call returned: no await.
-        let text = try String(contentsOf: rig.appRoot.appending(path: "threads/alpha.md"), encoding: .utf8)
+        let text = try String(contentsOf: note, encoding: .utf8)
+        #expect(text != before)
         #expect(text.lowercased().contains("left off"))
         #expect(log.events.isEmpty)
     }

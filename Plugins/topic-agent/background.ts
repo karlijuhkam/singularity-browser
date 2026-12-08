@@ -56,7 +56,8 @@
 // session, no turn is being answered, no card waits, and there is a program slot without stopping a
 // busy run (the app already decided dwell, spacing, the Space's switch and read-only). A quiet turn's
 // prompt, text and tool lines are never put in the messages; its cards do show (a connector write
-// still asks the owner). Its reply goes to the page as the news line (entered; nothing for "-" or
+// still asks the owner). Its door tools are narrowed to the reads and topic_update (the run's scope
+// carries `quiet`; provider-topic.ts, quietMayUse). Its reply goes to the page as the news line (entered; nothing for "-" or
 // an empty reply) or is dropped (left):
 //   { type: "news", text, at }   a line of news since the owner last looked (cleaned, untrusted)
 //   { type: "news", text: null } clears it (at a `left` event and New Chat)
