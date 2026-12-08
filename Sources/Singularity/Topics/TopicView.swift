@@ -73,12 +73,17 @@ struct TopicView: View {
                     Divider().frame(maxWidth: 420).padding(.vertical, 8)
                     Text(verbatim: InboxText.clean(outside.displayTitle, limit: 120) + " is not in a topic")
                         .foregroundStyle(.secondary)
-                    Button("Back to Classic") { state.leaveFocus(in: windowID) }
                 }
+                // Focus with no topic (it was closed, "New Topic…", a Space switch): the way out
+                // is always here, as the header's button is with a topic.
+                Button("Back to Classic") { state.leaveFocus(in: windowID) }
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(.background)
+            .focusable()
+            .focusEffectDisabled()
+            .onExitCommand { state.escapeInFocus(in: windowID) }
         }
     }
 }

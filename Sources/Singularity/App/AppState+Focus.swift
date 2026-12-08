@@ -94,6 +94,8 @@ extension AppState {
         let topic = windowMode(in: id) == .topics ? selectedTopic(in: id) : nil
         let outside = outsideTab(in: id)
         let stage = stageTabID(in: id)
+        // A chat box that hasn't taken the keyboard yet doesn't take it in classic.
+        chatFocusTopic = nil
         setWindowMode(.classic, in: id)
         guard let topic, case .resolved(let spaceID, let folderID) = topic.pointer else { return }
         mutateSpace(spaceID) { space in
@@ -194,10 +196,15 @@ extension AppState {
     /// The stream column of `topicID` is in a window with its page: the chat box takes the keyboard
     /// when New Chat asked for it. The web view becomes the window's first responder (the window is
     /// not made key), and the page is asked to focus its box (it also does so by itself on load).
-    func takeChatFocus(_ topicID: UUID, host: PluginPageHost) {
-        guard chatFocusTopic == topicID, let window = host.webView.window else { return }
+    /// True once done (or when there is nothing to do for this topic); false while the page's web
+    /// view is not in a window yet (the caller tries again for a moment).
+    @discardableResult
+    func takeChatFocus(_ topicID: UUID, host: PluginPageHost) -> Bool {
+        guard chatFocusTopic == topicID else { return true }
+        guard let window = host.webView.window else { return false }
         chatFocusTopic = nil
         window.makeFirstResponder(host.webView)
         host.post(.object(["type": .string("focus")]))
+        return true
     }
 }

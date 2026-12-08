@@ -126,6 +126,8 @@ extension AppState {
               space.folder(folderID) != nil else { return .noFolder }
         guard let windowID = windowID ?? frontWindowID, windows.contains(where: { $0.id == windowID }) else { return .notATopic }
         let front = isFront(windowID)
+        // New Chat's request for the keyboard belongs to its topic only.
+        if chatFocusTopic != id { chatFocusTopic = nil }
 
         // The topic being left keeps the tab its window had on the stage.
         if let leaving = selectedTopic(in: windowID), leaving.id != id, let shown = shownSpace(in: windowID),

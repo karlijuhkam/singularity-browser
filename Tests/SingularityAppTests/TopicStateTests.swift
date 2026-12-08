@@ -206,6 +206,22 @@ extension AppTests {
         #expect(f.state.selectedSpace?.selectedTabID == f.loose)
     }
 
+    /// A topic closed while focused leaves focus with no topic: Back to Classic (always shown then)
+    /// still gives classic with the sidebar as it was.
+    @Test func leavingFocusAfterTopicClosed() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f)
+        f.state.enterFocus(topics.beta, in: nil)
+        #expect(f.state.sidebarHidden(in: nil))
+        await f.state.closeTopic(topics.beta)?.value
+        #expect(f.state.selectedTopic(in: nil) == nil)
+        #expect(f.state.windowMode(in: nil) == .topics)
+        f.state.leaveFocus(in: nil)
+        #expect(f.state.windowMode(in: nil) == .classic)
+        #expect(!f.state.sidebarHidden(in: nil))
+    }
+
     /// ⌃⌘T in classic: the topic of the selected tab's folder, with that tab on the stage; else
     /// the window's last topic; else nothing. In focus: back to classic.
     @Test func ctrlCmdTFromClassicFocusesSelectedFoldersTopic() async throws {

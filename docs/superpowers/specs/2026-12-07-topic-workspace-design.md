@@ -529,7 +529,9 @@ The correction above is built (`AppState+Focus`). It overrides the design where 
   web view becomes the window's first responder (the window is never made key by this) and the app
   posts `{type: "focus"}` through the page's existing bridge (`PluginPageHost.post`, the same path
   as the background's messages); `stream.tsx` focuses its textarea on it, and still focuses it by
-  itself on load. Only New Chat asks for it (`AppState.chatFocusTopic`), once.
+  itself on load. Only New Chat asks for it (`AppState.chatFocusTopic`), once; the stream column
+  tries for up to 1 s while the web view isn't in the window yet, and leaving focus or entering
+  another topic drops the request.
 - **The sidebar before focus** is kept in the window's record (`sidebarHiddenBeforeFocus`, saved
   with the window), so a relaunch in focus still restores it. A window that went into topics before
   this change has none remembered and gets its sidebar shown when it leaves focus. While in focus the
@@ -548,6 +550,11 @@ The correction above is built (`AppState+Focus`). It overrides the design where 
 - **⌃⌘T in classic** focuses the topic of the selected tab's folder, else the topic the window
   showed last in its Space, else nothing (the menu item is then off; its title is "Focus on Topic"
   in classic and "Back to Classic" in focus).
+- **Focus with no topic** (the topic was closed while focused, "New Topic…", a Space switch) shows
+  the "New topic" line with a Back to Classic button under it, and Esc works there too.
+- **Folder names can now come from the agent** (cleaned, one line, 80 characters): they reach the
+  classic sidebar (drawn verbatim), menus and `list_tabs` (whose whole answer is wrapped as
+  untrusted), as folder names typed by the owner always did.
 - **"New Topic…"** (palette) still exists: it goes into focus and shows the topic list, whose
   "New topic" line takes the keyboard.
 - **The classic folder mark** is the topic sidebar's group: orange dot waiting on you, accent agent

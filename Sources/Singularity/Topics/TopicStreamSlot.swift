@@ -41,11 +41,14 @@ struct TopicStreamSlot: View {
                     // Another topic's page (or this topic's page made again) is another web view:
                     // a container of its own, as for a restarted plugin.
                     .id(ObjectIdentifier(host))
-                    // New Chat: the chat box takes the keyboard once the page is in the window
-                    // (next turn: the hosted view is put in place during this update).
-                    .onAppear { DispatchQueue.main.async { state.takeChatFocus(topicID, host: host) } }
-                    .onChange(of: state.chatFocusTopic) {
-                        DispatchQueue.main.async { state.takeChatFocus(topicID, host: host) }
+                    // New Chat: the chat box takes the keyboard once the page's web view is in
+                    // the window (`HostedView` puts it there during the update, so tried for a
+                    // moment, at most 1 s).
+                    .task(id: state.chatFocusTopic) {
+                        for _ in 0..<20 {
+                            if state.takeChatFocus(topicID, host: host) { return }
+                            try? await Task.sleep(for: .milliseconds(50))
+                        }
                     }
             }
         case .starting(let title, let pluginID):

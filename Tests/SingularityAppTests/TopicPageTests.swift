@@ -293,6 +293,36 @@ struct TopicPageTests {
         #expect(try await got(pageB) == #"["B"]"#)
     }
 
+    /// New Chat's keyboard request: once its topic's page is in a window, the page's web view
+    /// becomes the window's first responder (the window is not made key) and the page is posted
+    /// `{type: "focus"}`; taken once, and only by that topic's page.
+    @Test(.timeLimit(.minutes(2))) func chatFocusGoesToTheTopicsPage() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let (a, b) = (rig.topics[0], rig.topics[1])
+        let pageA = try enter(rig, a)
+        try await waitForHello(pageA, a)
+        rig.state.chatFocusTopic = b
+        // Another topic's page: nothing taken.
+        #expect(rig.state.takeChatFocus(a, host: pageA))
+        #expect(rig.window.firstResponder !== pageA.webView)
+        #expect(rig.state.chatFocusTopic == b)
+        // Its own page, but not in a window yet: not taken, tried again later.
+        rig.state.chatFocusTopic = a
+        pageA.webView.removeFromSuperview()
+        #expect(!rig.state.takeChatFocus(a, host: pageA))
+        #expect(rig.state.chatFocusTopic == a)
+        rig.window.contentView!.addSubview(pageA.webView)
+        #expect(rig.state.takeChatFocus(a, host: pageA))
+        #expect(rig.window.firstResponder === pageA.webView)
+        #expect(rig.state.chatFocusTopic == nil)
+        try await waitUntilPage(pageA, "the focus message", "JSON.stringify(window.__got)", equals: #"[{"type":"focus"}]"#)
+        // Entering another topic drops a request for this one.
+        rig.state.chatFocusTopic = a
+        try enter(rig, b)
+        #expect(rig.state.chatFocusTopic == nil)
+    }
+
     @Test(.timeLimit(.minutes(2))) func switchingKeptTopicsDoesNotReload() async throws {
         let rig = try await makeRig()
         defer { finish(rig) }
