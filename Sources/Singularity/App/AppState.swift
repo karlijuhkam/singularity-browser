@@ -2048,7 +2048,12 @@ final class AppState {
         // A click in another window's pane makes that window the front one first, so the click
         // selects there and never pulls the tab into the window that was in front.
         if let windowID = windowIDShowing(tabID), windowID != frontWindowID { activateWindow(windowID) }
-        guard selectedSpace?.selectedTabID != tabID else { return }
+        guard selectedSpace?.selectedTabID != tabID else {
+            // A click in a favorite that is already selected counts as going there: its entry and
+            // number clear (notices that came while the app was in the background made them).
+            if selectedSpace?.tab(tabID)?.isFavorite == true { inbox.wentToTerminal(tabID) }
+            return
+        }
         selectTab(tabID)
     }
 

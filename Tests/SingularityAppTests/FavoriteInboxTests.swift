@@ -170,6 +170,23 @@ extension AppTests {
         #expect((f.state.inbox.favoriteUnseen[f.favoriteID] ?? 0) == 0)
     }
 
+    /// The favorite is already selected, notices came while the app was in the background; a click
+    /// in its page counts as going there.
+    @Test func clickInTheSelectedFavoriteClearsEntryAndNumber() async throws {
+        let f = try make()
+        defer { finish(f) }
+        f.state.selectSpace(f.workID)
+        f.state.selectTab(f.favoriteID)
+        notice(f)
+        await f.notifier.settle()
+        #expect(panelEntries(f).count == 1)
+        #expect(f.state.inbox.favoriteUnseen[f.favoriteID] == 1)
+        f.state.focusPane(f.favoriteID)
+        await f.notifier.settle()
+        #expect(panelEntries(f).isEmpty)
+        #expect((f.state.inbox.favoriteUnseen[f.favoriteID] ?? 0) == 0)
+    }
+
     @Test func goAndBannerClickShowTheFavorite() async throws {
         let f = try make()
         defer { finish(f) }
