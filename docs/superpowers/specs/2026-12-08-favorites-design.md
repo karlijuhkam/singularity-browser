@@ -167,6 +167,9 @@ A pop-up a favorite opens shares its content controller, so on the same site it 
 - **The agent tool refuses before any approval card** (see above).
 - **`InboxNotifier.sync`** withdraws banners by `panelEntries` and badges the Dock by `visible.count`, so a site banner is not withdrawn by an unrelated sync and the Dock stays agent-only.
 
+### After the final review
+A favorite's notices are written to the list at most once per 250 ms per favorite (its number counts every notice at once; a trailing write carries the latest text and how many counted; banners still go through the limiter), so a page notifying in a loop can't flood the main thread or the log. A click in a favorite that is already selected counts as going there: entry and number clear. A favorite whose load failed (offline at launch) loads its stored address again after 30 s, 60 s, … at most 5 minutes, while it is still a favorite on the error page; a page that loads, a rebuild or a close stops it. The stand-in answers `navigator.permissions.query({name: "notifications"})` with "granted" on the site only, keeps at most 100 clickable notices, and numbers them from a random start per document.
+
 ### Not tried by hand (owner)
 Headless tests could not do these:
 - Drags onto the grid: a web row, a pinned row, a split row (refused), a terminal (refused); reordering a tile; a tile dropped on the tab list or a pane.
