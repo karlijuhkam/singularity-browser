@@ -19,7 +19,9 @@
 //     else from the account's MCP list. No `strictMcpConfig`: it drops every claude.ai connector.
 //   - `permissionMode: "default"`: left out, the program would take the account's
 //     `permissions.defaultMode`, or auto mode, and a connector write could run without our card.
-//   - `canUseTool` (toolDecision below): Skill and the door pass (the door does its own checks);
+//   - `canUseTool` (toolDecision below): Skill and the door pass (the door does its own checks;
+//     during a quiet turn only its reads, topic_info, topic_terminals, topic_read_terminal and
+//     topic_update: `quietMayUse`, final review #5);
 //     Read/Grep/Glob pass only when the app says the path is inside the topic's read roots
 //     (`singularity.topic.resolvePath` → `{ inside }`, R-36, R-37, R-40, R-41: its cwd, its own thread
 //     file, the account's CLAUDE.md, skills, commands, agents and plugins; the app resolves the path,
@@ -70,7 +72,7 @@ export const TOPIC_SYSTEM_PROMPT = [
 
 /** Sent when the owner left the topic: the agent writes its leave note with topic_update and stops. */
 export const LEAVE_PROMPT =
-  "[Singularity: the owner has left this topic. Do not reply to them. Using topic_update only, write left_off (what was done and where things stand, a few lines), next (the one next step), and stage (the tab id the owner will need first on return). If a one-off page mattered, keep it with keep. Then stop.]";
+  "[Singularity: the owner has left this topic. Do not reply to them. Using topic_update only, write left_off (what was done and where things stand, a few lines), next (the one next step), and stage (the tab id the owner will need first on return). Then stop.]";
 
 /** Sent when the owner came back: the agent checks for news; its reply is the page's news line, "-" for none. */
 export function REFRESH_PROMPT(lastLook: string | null): string {
@@ -193,11 +195,38 @@ export async function fileCallInside(toolName: string, input: Record<string, unk
  * Grep or Glob without a path searches) and the app's answer whether a path is inside the topic's
  * read roots (`singularity.topic.resolvePath`; false for any failure).
  */
-export type ToolScope = { chosenServers: Set<string>; cwd?: string; inside: (path: string) => Promise<boolean> };
+export type ToolScope = {
+  chosenServers: Set<string>;
+  cwd?: string;
+  inside: (path: string) => Promise<boolean>;
+  /** A quiet turn (a leave note or a refresh) is running: only `quietMayUse` door tools pass. */
+  quiet?: boolean;
+};
+
+/** The door's own tools a quiet turn keeps: the topic's reads and topic_update. */
+const QUIET_TOPIC_TOOLS = new Set(["list_spaces", "topic_info", "topic_terminals", "topic_read_terminal", "topic_update"]);
+/** The browser's read tools (`<slug>_<tool>` in Claude's names) a quiet turn keeps. */
+const QUIET_BROWSER_READS = ["list_tabs", "read_page", "find", "screenshot", "wait_for", "read_console", "read_network"];
+
+/**
+ * Whether a quiet turn (nobody watching, final review #5) may use this door tool. An allow-list, so
+ * a new acting tool is refused until named here: topic_send, topic_key, topic_start_terminal,
+ * topic_show and the browser's acting tools (open, navigate, close, click, type, press_key, hover,
+ * drag, handle_dialog, file_upload) are refused. The reads, topic_info, topic_terminals,
+ * topic_read_terminal and topic_update stay.
+ */
+export function quietMayUse(toolName: string): boolean {
+  if (!toolName.startsWith(DOOR_PREFIX)) return false;
+  const name = toolName.slice(DOOR_PREFIX.length);
+  if (QUIET_TOPIC_TOOLS.has(name)) return true;
+  if (name.startsWith("topic_")) return false;
+  return QUIET_BROWSER_READS.some((read) => name.length > read.length + 1 && name.endsWith("_" + read));
+}
 
 /**
  * What canUseTool does with a call: run it, ask the owner on a card, or refuse it.
- * - Skill and the door run (the door does its own checks).
+ * - Skill and the door run (the door does its own checks); in a quiet turn only the door tools
+ *   `quietMayUse` names, the rest of the door is refused.
  * - Read, Grep and Glob run where the app says the path is inside the topic's roots, else ask (R-36, R-41).
  * - Any other MCP server's tool runs only when connectorCallNeedsCard says it is a read and its
  *   server is a chosen connector (R-35); else asks.
@@ -206,7 +235,9 @@ export type ToolScope = { chosenServers: Set<string>; cwd?: string; inside: (pat
 export async function toolDecision(toolName: string, input: Record<string, unknown> = {}, scope?: ToolScope): Promise<"allow" | "card" | "deny"> {
   if (toolName === "Skill") return "allow";
   if (PATH_TOOLS.includes(toolName)) return scope && (await fileCallInside(toolName, input, scope)) ? "allow" : "card";
-  if (toolName.startsWith(DOOR_PREFIX) && toolName.length > DOOR_PREFIX.length) return "allow";
+  if (toolName.startsWith(DOOR_PREFIX) && toolName.length > DOOR_PREFIX.length) {
+    return scope?.quiet && !quietMayUse(toolName) ? "deny" : "allow";
+  }
   const parts = mcpParts(toolName);
   if (!parts || parts.server === "singularity") return "deny";
   if (connectorCallNeedsCard(toolName)) return "card";

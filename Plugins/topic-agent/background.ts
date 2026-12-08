@@ -499,7 +499,8 @@ export function createTopicAgent(deps: Dependencies) {
         resume,
         askOwner: (card, signal) => askOwner(topic, current, card, signal),
         // Read when each call is judged: a discovery may finish later (discover{}).
-        scope: () => ({ chosenServers: chosenServerNames(discoveredSpaces.get(slug), context.connectors), cwd, inside }),
+        // `quiet`: a leave note or a refresh runs with nobody watching; its door tools are narrowed.
+        scope: () => ({ chosenServers: chosenServerNames(discoveredSpaces.get(slug), context.connectors), cwd, inside, quiet: topic.quiet !== null }),
       },
       (event) => {
         if (runs.get(topic.id) === run) onEvent(topic, run!, event);

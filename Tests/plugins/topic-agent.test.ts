@@ -29,6 +29,7 @@ import {
   sdkOptions,
   TOPIC_SYSTEM_PROMPT,
   toolDecision,
+  quietMayUse,
 } from "../../Plugins/topic-agent/provider-topic.ts";
 
 // background.ts imports the API as the module "singularity", which only the plugin host defines.
@@ -1504,4 +1505,122 @@ test("the owner comes first for a slot too: a quiet turn's run makes way for an 
   expect(t.programs.find((p) => p.topic === quiet)!.killed).toBe(true);
   expect(t.programs.filter((p) => p.killed).length).toBe(1);
   expect(t.refused).toEqual([]);
+});
+
+// ---- Final review #5: a quiet turn keeps only the door's reads and topic_update -------------------
+
+test("quietMayUse: a quiet turn's door tools are the reads, topic_info, topic_terminals, topic_read_terminal and topic_update", async () => {
+  const scope = { chosenServers: new Set<string>(), cwd: "/work/plat", inside: async () => true };
+  const quiet = { ...scope, quiet: true };
+  const kept = ["topic_info", "topic_terminals", "topic_read_terminal", "topic_update", "list_spaces",
+    "work_list_tabs", "work_read_page", "work_find", "work_screenshot", "work_wait_for", "work_read_console", "work_read_network",
+    "my_space_read_page"];
+  const refused = ["topic_send", "topic_key", "topic_start_terminal", "topic_show", "topic_anything_new",
+    "work_open", "work_navigate", "work_close", "work_click", "work_type", "work_press_key", "work_hover", "work_drag",
+    "work_handle_dialog", "work_file_upload", "read_page", "_read_page", "work_read_page_and_click"];
+  for (const name of kept) expect([name, await toolDecision("mcp__singularity__" + name, {}, quiet)]).toEqual([name, "allow"]);
+  for (const name of refused) expect([name, await toolDecision("mcp__singularity__" + name, {}, quiet)]).toEqual([name, "deny"]);
+  // An owner's turn: the whole door, as before.
+  for (const name of [...kept, ...refused]) expect([name, await toolDecision("mcp__singularity__" + name, {}, scope)]).toEqual([name, "allow"]);
+  // Quiet or not, the rest is judged as before: file reads in scope run, connector writes ask.
+  expect(await toolDecision("Read", { file_path: "/work/plat/a.md" }, quiet)).toBe("allow");
+  expect(await toolDecision("mcp__claude_ai_Slack__slack_send_message", {}, quiet)).toBe("card");
+  expect(quietMayUse("topic_info")).toBe(false);
+});
+
+test("a quiet turn's topic_send is denied without a card; an owner turn's topic_send still runs", async () => {
+  const send = askingTurn("mcp__singularity__topic_send", { tab_id: "x", text: "ls" });
+  const quiet = make({ storage: withSession(), script: chat({ turn: send }) });
+  quiet.event()({ topicID: TOPIC_A, kind: "entered", lastLook: null });
+  await waitFor(() => quiet.programs.length === 1 && permissionAnswer(quiet.programs[0]) !== undefined, "the quiet turn's answer");
+  expect(permissionAnswer(quiet.programs[0])!.behavior).toBe("deny");
+  expect(quiet.posts.some((p) => p.payload?.type === "permission")).toBe(false);
+
+  const owner = make({ script: chat({ turn: send }) });
+  await owner.page(TOPIC_A)({ type: "send", text: "run ls" });
+  await waitFor(() => owner.programs.length === 1 && permissionAnswer(owner.programs[0]) !== undefined, "the owner turn's answer");
+  expect(permissionAnswer(owner.programs[0])!.behavior).toBe("allow");
+});
+
+test("LEAVE_PROMPT asks for left_off, next and stage only (final review #2: one-offs are gone by then)", () => {
+  expect(LEAVE_PROMPT).toContain("left_off");
+  expect(LEAVE_PROMPT).toContain("stage");
+  expect(LEAVE_PROMPT).not.toContain("keep");
+});
+
+// ---- Final review #6: the quiet-turn paths the fake's at-once interrupt never reached ----------
+
+/** A program whose quiet turn never ends, not even when interrupted (`onInterrupt` may end it otherwise). */
+function stubbornQuiet(onInterrupt: (program: FakeProgram) => void = () => {}): Script {
+  const base = chat({ turn: (program) => (isQuiet(program) ? undefined : program.say(...helloTurn("sess-new"))) });
+  return (program, line) => {
+    if (line.type === "control_request" && line.request?.subtype === "interrupt") {
+      program.answer(line);
+      onInterrupt(program);
+      return;
+    }
+    base(program, line);
+  };
+}
+/** background.ts's STOP_WAIT_MS: how long an interrupted turn may take to end. */
+const QUIET_STOP_WAIT_MS = 5000;
+const interrupted = (program: FakeProgram) => program.received.some((l) => l.type === "control_request" && l.request?.subtype === "interrupt");
+
+test("quietInterruptFallback: a quiet turn that doesn't end 5 s after its interrupt is stopped, and the owner's message resumes the session in a new run", async () => {
+  const t = make({ storage: withSession(), script: stubbornQuiet() });
+  const a = t.page(TOPIC_A);
+  t.event()({ topicID: TOPIC_A, kind: "entered", lastLook: null });
+  await waitFor(() => t.programs.length === 1 && userTexts(t.programs[0]).length === 1, "the quiet prompt");
+  expect((await a({ type: "send", text: "Anything?" })).status).toBe("answering");
+  await waitFor(() => interrupted(t.programs[0]), "the interrupt");
+  await sleep(60);
+  // Before the 5 s: still the one run, the message not sent.
+  expect(t.programs.length).toBe(1);
+  expect(t.programs[0].killed).toBe(false);
+  t.clock.advance(QUIET_STOP_WAIT_MS);
+  await waitFor(() => t.programs.length === 2 && userTexts(t.programs[1]).length === 1, "the message in a new run");
+  expect(t.programs[0].killed).toBe(true);
+  expect(userTexts(t.programs[1])).toEqual(["Anything?"]);
+  expect(seenOptions.at(-1)!.resume).toBe("sess-old");
+  expect(t.logs.some((l) => l.includes("no end of a quiet turn after its interrupt"))).toBe(true);
+  expect(t.logs.some((l) => l.includes("no end of a quiet turn after its interrupt"))).toBe(true);
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready" && lastState(t.posts, TOPIC_A)?.messages.length === 2, "the answer");
+  expect(lastState(t.posts, TOPIC_A)!.messages.map((m: any) => m.text)).toEqual(["Anything?", "Hello there."]);
+  expect(newsPosts(t.posts)).toEqual([]);
+});
+
+test("quietErrorWithQueuedMessage: a quiet turn that ends with an error sends the owner's waiting message in a new run", async () => {
+  // The interrupt makes the program die: the quiet turn ends with an error, not a result.
+  const t = make({ storage: withSession(), script: stubbornQuiet((program) => setTimeout(() => program.exit(1), 5)) });
+  const a = t.page(TOPIC_A);
+  t.event()({ topicID: TOPIC_A, kind: "entered", lastLook: null });
+  await waitFor(() => t.programs.length === 1 && userTexts(t.programs[0]).length === 1, "the quiet prompt");
+  await a({ type: "send", text: "Anything?" });
+  await waitFor(() => t.programs.length === 2 && userTexts(t.programs[1]).length === 1, "the message in a new run");
+  expect(userTexts(t.programs[1])).toEqual(["Anything?"]);
+  expect(t.logs.some((l) => l.includes("a quiet turn ended with an error"))).toBe(true);
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready" && lastState(t.posts, TOPIC_A)?.messages.length === 2, "the answer");
+  // No error shown for the quiet turn; the fallback timer sends nothing a second time.
+  expect(lastState(t.posts, TOPIC_A)!.error ?? null).toBeNull();
+  t.clock.advance(QUIET_STOP_WAIT_MS);
+  await sleep(60);
+  expect(t.programs.length).toBe(2);
+  expect(userTexts(t.programs[1])).toEqual(["Anything?"]);
+});
+
+test("stopWithQueuedMessage: Stop while the owner's message waits on a quiet turn drops it; nothing is sent, also after 5 s", async () => {
+  const t = make({ storage: withSession(), script: stubbornQuiet() });
+  const a = t.page(TOPIC_A);
+  t.event()({ topicID: TOPIC_A, kind: "entered", lastLook: null });
+  await waitFor(() => t.programs.length === 1 && userTexts(t.programs[0]).length === 1, "the quiet prompt");
+  await a({ type: "send", text: "Anything?" });
+  await waitFor(() => interrupted(t.programs[0]), "the interrupt");
+  const stopped = await a({ type: "stop" });
+  expect(stopped.status).toBe("ready");
+  t.clock.advance(QUIET_STOP_WAIT_MS);
+  await sleep(60);
+  expect(t.programs.length).toBe(1);
+  expect(userTexts(t.programs[0])).toEqual([REFRESH_PROMPT(null)]);
+  // Known limit (spec): the message stays shown, unsent.
+  expect((await a({ type: "hello" })).messages.map((m: any) => m.text)).toEqual(["Anything?"]);
 });
