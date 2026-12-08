@@ -95,9 +95,13 @@ enum FavoriteNotificationScript {
           const RealEvent = Event;
           const RealEventTarget = EventTarget;
           const stringify = JSON.stringify;
+          // Notices that may still be clicked, oldest first; at most 100 (an app that never calls
+          // close() would otherwise keep every notice and its onclick for as long as it is loaded).
           const live = new Map();
           const ids = new WeakMap();
-          let counter = 0;
+          // Ids start at a random point per document, so an id the inbox kept from before a reload
+          // can't name another notice of the new document.
+          let counter = Math.floor(Math.random() * 2 ** 40);
           const cut = (value, limit) => {
             try { return String(value === undefined || value === null ? "" : value).slice(0, limit); } catch (_) { return ""; }
           };
@@ -111,6 +115,7 @@ enum FavoriteNotificationScript {
               this.tag = cut(o.tag, 200);
               this.onclick = null; this.onclose = null; this.onshow = null; this.onerror = null;
               live.set(id, this);
+              if (live.size > 100) live.delete(live.keys().next().value);
               ids.set(this, id);
               try {
                 dispatch(new RealCustomEvent(__NOTICE__, { detail: stringify({ title: this.title, body: this.body, tag: this.tag, id }) }));
@@ -132,6 +137,25 @@ enum FavoriteNotificationScript {
             if (typeof note.onclick === "function") { try { note.onclick.call(note, click); } catch (_) {} }
           });
           Object.defineProperty(window, "Notification", { value: Notification, writable: true, configurable: true });
+          // Some apps ask the Permissions API instead of `Notification.permission`. On the site only
+          // (we are past the site check), "notifications" answers "granted"; every other name goes
+          // to the original.
+          const permissions = navigator.permissions;
+          const realQuery = permissions && typeof permissions.query === "function" ? permissions.query.bind(permissions) : null;
+          if (realQuery) {
+            class PermissionStatus extends RealEventTarget {
+              constructor() { super(); this.onchange = null; }
+              get state() { return "granted"; }
+              get name() { return "notifications"; }
+            }
+            const query = function query(descriptor) {
+              let name;
+              try { name = descriptor && descriptor.name; } catch (_) { name = undefined; }
+              if (name === "notifications") return Promise.resolve(new PermissionStatus());
+              return realQuery(descriptor);
+            };
+            try { Object.defineProperty(permissions, "query", { value: query, writable: true, configurable: true }); } catch (_) {}
+          }
         })();
         """
     }

@@ -80,7 +80,7 @@ extension AppTests {
         try await waitUntil("the notice") { !f.sink.notices.isEmpty }
         let n = try #require(f.sink.notices.first)
         #expect(n.notice.title == "Hi" && n.notice.body == "there" && n.notice.tag == "t")
-        #expect(n.notice.pageID == 1 && n.host == "127.0.0.1")
+        #expect(n.notice.pageID != nil && n.host == "127.0.0.1")
         #expect(n.tabID == f.favoriteID && n.spaceID == f.spaceID)
     }
 
@@ -93,6 +93,50 @@ extension AppTests {
         #expect(try await js(wv, "return await Notification.requestPermission()") as? String == "granted")
         #expect(try await js(wv, "return await new Promise(r => Notification.requestPermission(r))") as? String == "granted")
         #expect(try await js(wv, "return Notification.maxActions") as? Int == 0)
+        // The Permissions API answers "granted" for notifications, with a status apps can listen on.
+        #expect(try await js(wv, "return typeof navigator.permissions") as? String == "object")
+        #expect(try await js(wv, #"return (await navigator.permissions.query({name: "notifications"})).state"#) as? String == "granted")
+        #expect(try await js(wv, #"const s = await navigator.permissions.query({name: "notifications"}); s.addEventListener("change", () => {}); return s.name + " " + (s.onchange === null)"#) as? String == "notifications true")
+        // Other names still go to WebKit's own answer.
+        let geo = try await js(wv, #"try { return (await navigator.permissions.query({name: "geolocation"})).state } catch (e) { return "threw" }"#) as? String
+        #expect(geo != nil && geo != "granted")
+    }
+
+    @Test func permissionsQueryIsUntouchedOffTheSite() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let plain = try webView(f, f.plainID)
+        try await loaded(plain, titled: "Plain")
+        let state = try await js(plain, #"try { return (await navigator.permissions.query({name: "notifications"})).state } catch (e) { return "threw" }"#) as? String
+        #expect(state != nil && state != "granted")
+    }
+
+    /// Ids start at a random point per document, and at most 100 notices stay clickable.
+    @Test func pageIDsStartRandomAndLiveNoticesAreCapped() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let wv = try webView(f, f.favoriteID)
+        try await loaded(wv, titled: "Fav")
+        _ = try await js(wv, #"new Notification("a"); return 1"#)
+        try await waitUntil("the first notice") { f.sink.notices.count == 1 }
+        let first = try #require(f.sink.notices[0].notice.pageID)
+        wv.reload()
+        try await loaded(wv, titled: "Fav")
+        _ = try await js(wv, #"new Notification("b"); return 1"#)
+        try await waitUntil("the second notice") { f.sink.notices.count == 2 }
+        let second = try #require(f.sink.notices[1].notice.pageID)
+        #expect(first != 1 && second != 1 && first != second)
+
+        // 101 more notices: the oldest no longer fires its onclick, the newest still does.
+        _ = try await js(wv, #"window.notes = []; for (let i = 0; i < 101; i++) { const n = new Notification("n" + i); n.onclick = () => { document.title = "clicked " + i }; window.notes.push(n) } return 1"#)
+        try await waitUntil("the 101 notices") { f.sink.notices.count == 103 }
+        let oldest = try #require(f.sink.notices[2].notice.pageID)
+        let newest = try #require(f.sink.notices[102].notice.pageID)
+        await FavoriteNotificationScript.fireClick(pageID: oldest, in: wv)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(wv.title == "Fav")
+        await FavoriteNotificationScript.fireClick(pageID: newest, in: wv)
+        try await waitUntil("the newest onclick") { wv.title == "clicked 100" }
     }
 
     @Test func signInDetourAndBack() async throws {
@@ -154,7 +198,8 @@ extension AppTests {
         try await loaded(wv, titled: "Fav")
         _ = try await js(wv, #"window.n = new Notification("x"); window.n.onclick = () => { document.title = "clicked" }; return 1"#)
         try await waitUntil("the notice") { !f.sink.notices.isEmpty }
-        await FavoriteNotificationScript.fireClick(pageID: 1, in: wv)
+        let pageID = try #require(f.sink.notices.first?.notice.pageID)
+        await FavoriteNotificationScript.fireClick(pageID: pageID, in: wv)
         try await waitUntil("onclick to run") { wv.title == "clicked" }
     }
 
