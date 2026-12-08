@@ -986,17 +986,18 @@ private func environment(of text: String) -> (pwd: String, env: [String: String]
         #expect(first.env["CLAUDE_CONFIG_DIR"] == "/private/tmp/sg-fixture-home/claude-work")
         #expect(first.pwd == project)
 
-        // The default account: no CLAUDE_CONFIG_DIR at all, even though the plugin asked; in the data folder.
+        // The default account: no CLAUDE_CONFIG_DIR at all, even though the plugin asked; no project,
+        // so in the topic's own work folder, never the data folder (R-39).
         start(process, 2, mode: "env", topic: defaultAccount, environment: asked)
         let second = environment(of: try await waitFor("env 2") { sent.output(2) })
         #expect(second.env["CLAUDE_CONFIG_DIR"] == nil)
-        #expect(second.pwd == ws.data.path)
+        #expect(second.pwd == ProgramTopicContext.workFolder(dataFolder: ws.data.path, topicID: defaultAccount))
 
-        // A project folder that is gone: the data folder instead.
+        // A project folder that is gone: the topic's work folder instead.
         start(process, 3, mode: "env", topic: missingProject)
         let third = environment(of: try await waitFor("env 3") { sent.output(3) })
         #expect(third.env["CLAUDE_CONFIG_DIR"] == "/Users/x/.claude-y")
-        #expect(third.pwd == ws.data.path)
+        #expect(third.pwd == ProgramTopicContext.workFolder(dataFolder: ws.data.path, topicID: missingProject))
 
         // The untagged program keeps what the plugin asked for (the Assistant is unchanged).
         start(process, 4, mode: "env", environment: asked)
