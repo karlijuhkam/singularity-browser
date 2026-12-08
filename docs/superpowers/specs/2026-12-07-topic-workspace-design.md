@@ -487,3 +487,30 @@ only in the spike and the R-31 check):
   its sends must be refused while it waits;
 - switching between topics with agents running (pages kept, cards answered in the right topic);
 - the approval sheet for `topics` (its line, and Add from welcome step 4 and Settings).
+
+## Owner correction: topics are a focus mode entered from classic (2026-12-08, after 0.23.1)
+
+**owner:** "every chat is its own topic"; "topics can be brought into the classic view; topics is a
+focus mode, entered from there". The 0.23.1 Classic | Topics switch treated them as two parallel
+browsing modes; this replaces it. Owner's choices: each chat is its own topic (thread + folder);
+in focus the sidebar is hidden by default and can be brought back as the topic list (B by default,
+A on demand).
+
+- **Classic is home.** A topic's folder in classic shows that it is a topic (a chat glyph and the
+  topic's state dot: agent working / waiting on you / waiting on others) and a **Focus** button in
+  its header; Return on the folder row (or ⌃⌘T with a tab of that folder selected) does the same.
+- **Entering focus**: the window shows that topic's view (stream, strip, stage), **sidebar hidden**.
+  The existing sidebar key (and its menu item) shows the sidebar in focus as the Space's topic list
+  (the 0.23.0 topic sidebar), so ⌃⌘↑/↓ and clicks move between topics without leaving focus.
+- **Leaving focus**: Esc (when no text field, page or terminal holds the keyboard for it — the header
+  button always works), a **Back to Classic** button in the topic header, or ⌃⌘T. The window is
+  classic again with the sidebar as it was before focus, the topic's folder expanded and the stage
+  item selected.
+- **New Chat** (sidebar bottom row, palette, ⌥⌘N): makes an untitled topic at once ("New chat"
+  plus a short time stamp as its title and folder name, in the selected Space, which needs Topics
+  on), enters focus on it, and puts the keyboard in the chat box. The agent names the topic from the
+  first message: `topic_update` gains `title`, which renames the thread's `# heading` and the
+  topic's folder (cleaned, max 80 chars, logged like the other fields).
+- The 0.23.1 sidebar switch is removed. Kept from 0.23.1: in focus, new tabs / ⌘T / links stay in
+  the topic; a tab in no topic shows "Not in this topic" on the stage (its classic button now says
+  Back to Classic); the agent offer in the stream column.
