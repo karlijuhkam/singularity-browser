@@ -129,6 +129,71 @@ extension AppTests {
         #expect(f.backend.posted[1].id == f.backend.posted[0].id)
     }
 
+    /// Captures the inbox's delayed site writes so a test runs them by hand.
+    final class Scheduled {
+        var works: [(delay: TimeInterval, work: @MainActor () -> Void)] = []
+    }
+
+    func captureWrites(_ f: Fixture) -> (Scheduled, () -> Int) {
+        let scheduled = Scheduled()
+        f.state.inbox.scheduleSiteWrite = { delay, work in scheduled.works.append((delay, work)) }
+        final class Counter { var n = 0 }
+        let counter = Counter()
+        let previous = f.state.inbox.onChange
+        f.state.inbox.onChange = { counter.n += 1; previous() }
+        return (scheduled, { counter.n })
+    }
+
+    func shown(_ f: Fixture) -> SiteNotice? {
+        if case .site(let n) = f.state.inbox.inbox.siteEntries.first?.kind { return n }
+        return nil
+    }
+
+    /// A page notifying in a loop: the number counts every notice, but the list is written at most
+    /// once per 250 ms per favorite (one write now, one trailing write with the latest text).
+    @Test func aBurstIsWrittenAtMostEvery250ms() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let (scheduled, writes) = captureWrites(f)
+        for i in 0..<50 {
+            notice(f, "n\(i)")
+            f.clock.now += 0.002
+        }
+        #expect(f.state.inbox.favoriteUnseen[f.favoriteID] == 50)
+        #expect(writes() == 1)
+        #expect(shown(f)?.title == "n0" && shown(f)?.count == 1)
+        #expect(scheduled.works.count == 1)
+        // Due 250 ms after the first write; the second notice came 2 ms after it.
+        #expect(abs((scheduled.works.first?.delay ?? 0) - 0.248) < 0.0001)
+        scheduled.works.first?.work()
+        #expect(writes() == 2)
+        #expect(shown(f)?.title == "n49" && shown(f)?.count == 50)
+        await f.notifier.settle()
+        #expect(f.backend.posted.count == 1)
+        // A quiet favorite is written at once again.
+        f.clock.now += 1
+        notice(f, "late")
+        #expect(writes() == 3 && scheduled.works.count == 1)
+        #expect(shown(f)?.title == "late" && shown(f)?.count == 51)
+        #expect(f.state.inbox.favoriteUnseen[f.favoriteID] == 51)
+    }
+
+    /// Going to the favorite drops what waits to be written: the trailing write makes nothing.
+    @Test func goingThereDropsTheWaitingWrite() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let (scheduled, _) = captureWrites(f)
+        notice(f, "a")
+        notice(f, "b")
+        #expect(scheduled.works.count == 1)
+        f.state.selectSpace(f.workID)
+        f.state.selectTab(f.favoriteID)
+        #expect(panelEntries(f).isEmpty)
+        scheduled.works.first?.work()
+        #expect(panelEntries(f).isEmpty)
+        #expect((f.state.inbox.favoriteUnseen[f.favoriteID] ?? 0) == 0)
+    }
+
     @Test func siteBannersNeverAsk() async throws {
         let f = try make(allowBanners: false)
         defer { finish(f) }

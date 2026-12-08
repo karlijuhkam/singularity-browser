@@ -56,6 +56,30 @@ import Testing
         #expect(inbox.count == 1)
     }
 
+    /// A coalesced write (`counting`) stands for that many notices; 0 means they all replaced the
+    /// entry's tagged text.
+    @Test func aCoalescedWriteCountsEveryNotice() {
+        var inbox = Inbox()
+        guard case .added(let first) = inbox.noteSite(notice("Hi", "there", tag: "t"), siteName: "slack.com",
+                                                      tab: facts(favorite), now: t0, counting: 3) else { Issue.record(); return }
+        #expect(siteNotice(first)?.count == 3)
+        // The same tag, but standing for 5 notices that counted: it counts and moves up.
+        let change = inbox.noteSite(notice("Last", "x", tag: "t", id: 9), siteName: "slack.com",
+                                    tab: facts(favorite), now: t0.addingTimeInterval(1), counting: 5)
+        guard case .added(let second) = change else { Issue.record("expected .added, got \(change)"); return }
+        #expect(second.id == first.id)
+        #expect(siteNotice(second) == SiteNotice(title: "Last", body: "x", count: 8, tag: "t", pageID: 9))
+        // Standing for none that counted (all replaced the text): text only.
+        let replace = inbox.noteSite(notice("Other", "y", tag: "t", id: 10), siteName: "slack.com",
+                                     tab: facts(favorite), now: t0.addingTimeInterval(2), counting: 0)
+        #expect(replace == .changed)
+        #expect(siteNotice(inbox.siteEntries.first) == SiteNotice(title: "Other", body: "y", count: 8, tag: "t", pageID: 10))
+        // A new entry never starts below 1.
+        var empty = Inbox()
+        _ = empty.noteSite(notice("A", "b"), siteName: "slack.com", tab: facts(favorite), now: t0, counting: 0)
+        #expect(siteNotice(empty.siteEntries.first)?.count == 1)
+    }
+
     @Test func sameTagReplacesWithoutCounting() {
         var inbox = Inbox()
         guard case .added(let first) = inbox.noteSite(notice("Hi", "there", tag: "t"), siteName: "slack.com",

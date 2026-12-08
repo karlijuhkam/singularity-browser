@@ -28,6 +28,21 @@ final class InboxCenter {
     @ObservationIgnored private var bannerLimiter = FavoriteBannerLimiter()
     /// Site banners by identifier (the entry's id), for a click: which favorite it came from.
     @ObservationIgnored private var siteTargets: [String: (tabID: UUID, spaceID: UUID)] = [:]
+    /// A favorite's notices are written to the list at most once per this many seconds: a page
+    /// notifying in a loop must not flood the main thread, the log and the notifier.
+    static let siteWriteGap: TimeInterval = 0.25
+    /// Per favorite: when its site entry was last written.
+    @ObservationIgnored private var lastSiteWrite: [UUID: Date] = [:]
+    /// Notices that came within `siteWriteGap` of the last write, waiting for the trailing write:
+    /// the latest one (its text wins), how many of them counted, and the facts at their arrival.
+    private struct WaitingSiteWrite {
+        var notice: FavoriteNotice
+        var counting: Int
+        let tab: TabFacts
+        let spaceID: UUID
+        var siteName: String
+    }
+    @ObservationIgnored private var waitingSiteWrites: [UUID: WaitingSiteWrite] = [:]
     /// Moves on only when a tab's row on `board` really changed (state, reason, message or since),
     /// so the Space's home can redraw its Terminals section without the whole board being
     /// observed.
@@ -38,6 +53,13 @@ final class InboxCenter {
     @ObservationIgnored weak var state: AppState?
     /// Tests replace these.
     @ObservationIgnored var now: () -> Date = { Date() }
+    /// Runs a favorite's trailing site write after `delay` seconds (see `siteNotice`).
+    @ObservationIgnored var scheduleSiteWrite: (_ delay: TimeInterval, _ work: @escaping @MainActor () -> Void) -> Void = { delay, work in
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            work()
+        }
+    }
     /// `NSApp` is nil until `NSApplication.shared` was first asked for (a test run that shows no
     /// window): then the app is not active. The leave machine asks on every change of selection.
     @ObservationIgnored var appIsActive: () -> Bool = { NSApp?.isActive ?? false }
@@ -174,6 +196,7 @@ final class InboxCenter {
     /// Called on every keystroke in a terminal, so it returns at once when there is nothing.
     func wentToTerminal(_ tabID: UUID) {
         if favoriteUnseen[tabID] != nil { favoriteUnseen[tabID] = nil }
+        dropWaitingSiteWrite(tabID)
         guard inbox.entries.contains(where: { $0.tabID == tabID && !Self.isApproval($0) }) else { return }
         let held = inbox.wentToTerminal(tabID)
         logChange("went to terminal", tabID: tabID)
@@ -186,22 +209,76 @@ final class InboxCenter {
     /// made or updated and its number goes up (not for a notice with the entry's own tag: that
     /// replaces the text only). A banner is announced only when the limiter allows. The notice's
     /// text is untrusted: nothing here logs it.
+    ///
+    /// The number counts every notice at once, but the list is written (with its log line, the
+    /// notifier's sync and a possible banner) at most once per `siteWriteGap` per favorite: a
+    /// notice within the gap waits, and one trailing write carries the latest notice's text and
+    /// how many counted (`Inbox.noteSite`'s `counting`).
     func siteNotice(_ notice: FavoriteNotice, tabID: UUID, spaceID: UUID, siteName: String) {
         let tab = facts(tabID: tabID, spaceID: spaceID, foregroundProgram: nil)
         if tab.isLookedAt { return }
-        let change = inbox.noteSite(notice, siteName: siteName, tab: tab, now: now())
-        if change != .changed { favoriteUnseen[tabID, default: 0] += 1 }
-        logChange("site notice", tabID: tabID)
+        // A notice with the tag of the text shown (the waiting one's, else the entry's) only
+        // replaces that text.
+        let shownTag: String?
+        if let waiting = waitingSiteWrites[tabID] {
+            shownTag = waiting.notice.tag
+        } else if case .site(let shown) = inbox.siteEntries.first(where: { $0.tabID == tabID })?.kind {
+            shownTag = shown.tag
+        } else {
+            shownTag = nil
+        }
+        let counts = notice.tag == nil || notice.tag != shownTag
+        if counts { favoriteUnseen[tabID, default: 0] += 1 }
+
+        let arrived = now()
+        if let last = lastSiteWrite[tabID], arrived.timeIntervalSince(last) < Self.siteWriteGap {
+            if var waiting = waitingSiteWrites[tabID] {
+                waiting.notice = notice
+                waiting.siteName = siteName
+                waiting.counting += counts ? 1 : 0
+                waitingSiteWrites[tabID] = waiting
+            } else {
+                waitingSiteWrites[tabID] = WaitingSiteWrite(notice: notice, counting: counts ? 1 : 0, tab: tab,
+                                                            spaceID: spaceID, siteName: siteName)
+                // One trailing write per gap, never moved by later notices.
+                let delay = Self.siteWriteGap - arrived.timeIntervalSince(last)
+                scheduleSiteWrite(delay) { [weak self] in self?.writeWaitingSite(tabID) }
+            }
+            return
+        }
+        writeSite(notice, counting: counts ? 1 : 0, tab: tab, spaceID: spaceID, siteName: siteName)
+    }
+
+    /// The trailing write of `siteNotice`, if anything still waits (going to the favorite,
+    /// removing it or closing it drops what waits).
+    private func writeWaitingSite(_ tabID: UUID) {
+        guard let waiting = waitingSiteWrites.removeValue(forKey: tabID) else { return }
+        writeSite(waiting.notice, counting: waiting.counting, tab: waiting.tab, spaceID: waiting.spaceID,
+                  siteName: waiting.siteName)
+    }
+
+    /// Writes a favorite's notice(s) to the list: log line, notifier, and a banner when the entry
+    /// was added or moved up and the limiter allows.
+    private func writeSite(_ notice: FavoriteNotice, counting: Int, tab: TabFacts, spaceID: UUID, siteName: String) {
+        lastSiteWrite[tab.tabID] = now()
+        let change = inbox.noteSite(notice, siteName: siteName, tab: tab, now: now(), counting: counting)
+        logChange("site notice", tabID: tab.tabID)
         listDidChange()
         if case .added(let entry) = change {
-            siteTargets[entry.id.uuidString] = (tabID, spaceID)
-            if bannerLimiter.allows(tabID, now: now()) { onArrival(entry) }
+            siteTargets[entry.id.uuidString] = (tab.tabID, spaceID)
+            if bannerLimiter.allows(tab.tabID, now: now()) { onArrival(entry) }
         }
+    }
+
+    private func dropWaitingSiteWrite(_ tabID: UUID) {
+        if waitingSiteWrites[tabID] != nil { waitingSiteWrites[tabID] = nil }
+        if lastSiteWrite[tabID] != nil { lastSiteWrite[tabID] = nil }
     }
 
     /// The tab is no longer a favorite (or its Space is gone): its site entry, number and banner go.
     func removeSite(tabID: UUID) {
         if favoriteUnseen[tabID] != nil { favoriteUnseen[tabID] = nil }
+        dropWaitingSiteWrite(tabID)
         siteTargets = siteTargets.filter { $0.value.tabID != tabID }
         guard inbox.siteEntries.contains(where: { $0.tabID == tabID }) else { return }
         inbox.removeSite(tabID: tabID)
@@ -228,6 +305,7 @@ final class InboxCenter {
         if board.row(tabID) != nil { boardRevision &+= 1 }
         board.remove(tabID)
         if favoriteUnseen[tabID] != nil { favoriteUnseen[tabID] = nil }
+        dropWaitingSiteWrite(tabID)
         var updated = inbox
         let gone = updated.tabClosed(tabID)
         if store(updated) {

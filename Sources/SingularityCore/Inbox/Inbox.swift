@@ -257,17 +257,25 @@ public struct Inbox: Equatable, Sendable {
     /// - Its entry otherwise: text replaced, count + 1, `arrived` = now, moved to the top of the
     ///   site entries, `.added` (same id).
     /// - No entry yet: a new one with count 1, `.added`.
-    public mutating func noteSite(_ notice: FavoriteNotice, siteName: String, tab: TabFacts, now: Date) -> Change {
+    ///
+    /// `counting`: the app writes a burst of notices as one (`InboxCenter.siteNotice`, at most one
+    /// write per 250 ms per favorite) and says how many of them counted; the latest notice's text
+    /// wins. 0 means every one of them only replaced the entry's tagged text. Nil: this notice
+    /// alone, and its tag decides.
+    public mutating func noteSite(_ notice: FavoriteNotice, siteName: String, tab: TabFacts, now: Date,
+                                  counting: Int? = nil) -> Change {
         guard !tab.isLookedAt else { return .none }
         guard let i = entries.firstIndex(where: { $0.tabID == tab.tabID && Inbox.isSite($0) }),
               case .site(var shown) = entries[i].kind else {
-            let entry = InboxEntry(kind: .site(SiteNotice(title: notice.title, body: notice.body, count: 1,
+            let entry = InboxEntry(kind: .site(SiteNotice(title: notice.title, body: notice.body,
+                                                          count: max(counting ?? 1, 1),
                                                           tag: notice.tag, pageID: notice.pageID)),
                                    spaceID: tab.spaceID, tabID: tab.tabID, agent: siteName, message: nil, arrived: now)
             entries.append(entry)
             return .added(entry)
         }
-        if let tag = notice.tag, tag == shown.tag {
+        let replacesText = counting.map { $0 == 0 } ?? (notice.tag != nil && notice.tag == shown.tag)
+        if replacesText {
             shown.title = notice.title
             shown.body = notice.body
             shown.pageID = notice.pageID   // onclick fires for the notice the entry shows
@@ -275,7 +283,7 @@ public struct Inbox: Equatable, Sendable {
             return .changed
         }
         var updated = entries.remove(at: i)
-        updated.kind = .site(SiteNotice(title: notice.title, body: notice.body, count: shown.count + 1,
+        updated.kind = .site(SiteNotice(title: notice.title, body: notice.body, count: shown.count + (counting ?? 1),
                                         tag: notice.tag, pageID: notice.pageID))
         updated.arrived = now
         updated.agent = siteName
