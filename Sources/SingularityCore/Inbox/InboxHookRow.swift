@@ -14,6 +14,8 @@ public struct InboxHookRow: Equatable, Sendable {
         case helperMissing
         /// The app runs from a translocated, read-only copy whose path changes on every launch.
         case translocated
+        /// A Space's Claude account folder that isn't there. Never created from here.
+        case folderMissing
         case status(ClaudeHookSettings.Status)
     }
 
@@ -34,6 +36,9 @@ public struct InboxHookRow: Equatable, Sendable {
 
     public static let title = "Show questions in the inbox"
 
+    /// The row's title: `title`, with the account folder (as shown, `~` allowed) when it is a
+    /// Space's account rather than the default one.
+    public let heading: String
     public let caption: String
     /// The other copy's helper path, for `.otherCopy`. Read from the file, so cleaned like any
     /// untrusted text and shown as plain text.
@@ -43,7 +48,8 @@ public struct InboxHookRow: Equatable, Sendable {
     public let error: String?
 
     /// `settingsPath`: the file in use, as shown to the owner (`~/.claude/settings.json`).
-    public init(state: State, error: String?, settingsPath: String) {
+    public init(state: State, error: String?, settingsPath: String, account: String? = nil) {
+        heading = account.map { "\(Self.title) (\($0))" } ?? Self.title
         let base = "Adds a hook to \(settingsPath) so Claude Code's questions and permission requests "
             + "can be answered in Singularity's inbox. Rewriting the file may reorder its keys."
         var otherPath: String?
@@ -57,6 +63,9 @@ public struct InboxHookRow: Equatable, Sendable {
             button = nil
         case .translocated:
             caption = "Move Singularity to the Applications folder and reopen it"
+            button = nil
+        case .folderMissing:
+            caption = "This folder doesn't exist."
             button = nil
         case .status(.notInstalled):
             caption = base

@@ -18,11 +18,16 @@ struct AgentConnectRows: View {
     /// Settings passes one: then the "Show questions in the inbox" row sits under Claude Code.
     /// The welcome flow passes none.
     let hookInstaller: HookInstaller?
+    /// One more "Show questions in the inbox" row per Space account folder, under the first:
+    /// the folder as shown (`~/.claude-gwb`) and its installer.
+    let accountInstallers: [(folder: String, installer: HookInstaller)]
 
-    init(connector: AgentConnector, style: Style = .compact, hookInstaller: HookInstaller? = nil) {
+    init(connector: AgentConnector, style: Style = .compact, hookInstaller: HookInstaller? = nil,
+         accountInstallers: [(folder: String, installer: HookInstaller)] = []) {
         self.connector = connector
         self.style = style
         self.hookInstaller = hookInstaller
+        self.accountInstallers = accountInstallers
     }
 
     var body: some View {
@@ -33,6 +38,10 @@ struct AgentConnectRows: View {
             row(agent, state: connector.rows[agent] ?? .checking)
             if agent == .claudeCode, let hookInstaller {
                 InboxHookRowView(installer: hookInstaller, captionFont: captionFont)
+                ForEach(accountInstallers, id: \.folder) { item in
+                    InboxHookRowView(installer: item.installer, captionFont: captionFont,
+                                     account: HomePath.abbreviate(item.folder))
+                }
             }
         }
     }

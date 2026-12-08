@@ -26,6 +26,8 @@ import SingularityCore
         case notAsIntended
         /// The file system said no; the system's own words.
         case io(String)
+        /// A Space's Claude account folder that isn't there; never created.
+        case folderMissing
 
         /// The text for the row. `file` is the path as shown to the owner.
         func message(file: String) -> String {
@@ -34,6 +36,7 @@ import SingularityCore
             case .helperMissing: return "This copy of Singularity runs without its app bundle, and the hook needs the app bundle."
             case .notAsIntended: return "\(file) was written, but reading it back didn't show the expected hooks."
             case .io(let text): return text
+            case .folderMissing: return "This folder doesn't exist."
             }
         }
     }
@@ -42,13 +45,18 @@ import SingularityCore
     /// The helper our hook entries run: `Contents/MacOS/singularity-hook` of this copy of the app.
     let helper: String
     let timeoutSeconds: Int
+    /// Set for a Space's Claude account: that folder must already exist (Install never creates it;
+    /// only the settings file inside it may be created).
+    let accountFolder: URL?
 
     /// The defaults are the real thing: this app's helper, and Claude Code's settings file unless
     /// `SINGULARITY_CLAUDE_SETTINGS` or `SINGULARITY_HOME` is set (see `ClaudeHookSettings.file`).
     /// Tests always pass a temp file.
     init(settingsFile: URL = HookInstaller.defaultSettingsFile,
          helper: String = HookInstaller.thisAppHelper,
-         timeoutSeconds: Int = ClaudeHookSettings.hookTimeoutSeconds) {
+         timeoutSeconds: Int = ClaudeHookSettings.hookTimeoutSeconds,
+         accountFolder: URL? = nil) {
+        self.accountFolder = accountFolder
         self.settingsFile = settingsFile
         self.helper = helper
         self.timeoutSeconds = timeoutSeconds
@@ -58,6 +66,20 @@ import SingularityCore
     static var defaultSettingsFile: URL {
         ClaudeHookSettings.file(environment: ProcessInfo.processInfo.environment,
                                 home: FileManager.default.homeDirectoryForCurrentUser)
+    }
+
+    /// The installer for one Space's Claude account folder (`~` already expanded).
+    static func account(folder: String) -> HookInstaller {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return HookInstaller(
+            settingsFile: ClaudeHookSettings.file(configFolder: folder, environment: ProcessInfo.processInfo.environment, home: home),
+            accountFolder: URL(fileURLWithPath: folder, isDirectory: true))
+    }
+
+    private var accountFolderMissing: Bool {
+        guard let accountFolder else { return false }
+        var isFolder: ObjCBool = false
+        return !(FileManager.default.fileExists(atPath: accountFolder.path, isDirectory: &isFolder) && isFolder.boolValue)
     }
 
     /// Same idea as `AgentConnector.thisAppLauncher`: inside the bundle. For the bare debug binary
@@ -87,6 +109,7 @@ import SingularityCore
     func rowState() -> InboxHookRow.State {
         if AgentConnect.isTranslocated(helper) { return .translocated }
         if !FileManager.default.isExecutableFile(atPath: helper) { return .helperMissing }
+        if accountFolderMissing { return .folderMissing }
         return .status(status())
     }
 
@@ -97,6 +120,7 @@ import SingularityCore
         guard !AgentConnect.isTranslocated(helper), FileManager.default.isExecutableFile(atPath: helper) else {
             throw Failure.helperMissing
         }
+        if accountFolderMissing { throw Failure.folderMissing }
         let current: String?
         switch read() {
         case .unreadable: throw Failure.unreadable

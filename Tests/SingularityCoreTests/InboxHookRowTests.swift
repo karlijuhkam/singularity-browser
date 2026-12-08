@@ -100,4 +100,13 @@ import Testing
     @Test func oneTimeoutForInstallAndStatus() {
         #expect(ClaudeHookSettings.hookTimeoutSeconds == 3600)
     }
+
+    @Test func rowTitleNamesAccount() {
+        #expect(row(.checking).heading == "Show questions in the inbox")
+        let account = InboxHookRow(state: .checking, error: nil, settingsPath: "~/.claude-gwb/settings.json", account: "~/.claude-gwb")
+        #expect(account.heading == "Show questions in the inbox (~/.claude-gwb)")
+        let missing = InboxHookRow(state: .folderMissing, error: nil, settingsPath: "~/.claude-gwb/settings.json", account: "~/.claude-gwb")
+        #expect(missing.caption == "This folder doesn't exist.")
+        #expect(missing.button == nil)
+    }
 }

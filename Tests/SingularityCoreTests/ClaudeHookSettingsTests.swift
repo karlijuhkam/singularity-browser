@@ -329,4 +329,41 @@ import Testing
     @Test func fileLocation() {
         #expect(ClaudeHookSettings.file(home: URL(fileURLWithPath: "/Users/x")).path == "/Users/x/.claude/settings.json")
     }
+
+    @Test func accountSettingsFileInTestCopy() {
+        let home = URL(fileURLWithPath: "/Users/o")
+        let env = ["SINGULARITY_HOME": "/tmp/sg-home", "SINGULARITY_CLAUDE_SETTINGS": "/tmp/default.json"]
+        #expect(ClaudeHookSettings.file(configFolder: "~/.claude-gwb", environment: env, home: home).path
+                == "/tmp/sg-home/claude-settings-claude-gwb.json")
+        #expect(ClaudeHookSettings.file(configFolder: "/Volumes/X/Work Acct", environment: env, home: home).path
+                == "/tmp/sg-home/claude-settings-work-acct.json")
+    }
+
+    @Test func accountSettingsFileReal() {
+        let home = URL(fileURLWithPath: "/Users/o")
+        // SINGULARITY_CLAUDE_SETTINGS names the default account's file; it does not apply here.
+        let env = ["SINGULARITY_CLAUDE_SETTINGS": "/tmp/default.json"]
+        #expect(ClaudeHookSettings.file(configFolder: "~/.claude-gwb", environment: env, home: home).path
+                == "/Users/o/.claude-gwb/settings.json")
+        #expect(ClaudeHookSettings.file(configFolder: "/Volumes/X/acct", environment: [:], home: home).path
+                == "/Volumes/X/acct/settings.json")
+    }
+
+    @Test func accountFoldersDistinctSortedWithoutDefault() {
+        func space(_ name: String, topics: Bool, folder: String?) -> Space {
+            var s = Space(name: name, slug: name.lowercased(), colorHex: "#000000")
+            s.topicsEnabled = topics
+            s.claudeConfigFolder = folder
+            return s
+        }
+        let home = URL(fileURLWithPath: "/Users/o")
+        let spaces = [space("A", topics: true, folder: "~/.claude-gwb"),
+                      space("B", topics: true, folder: "~/.claude-gwb/"),
+                      space("C", topics: true, folder: nil),
+                      space("D", topics: true, folder: "~/.claude"),
+                      space("E", topics: false, folder: "~/.claude-x")]
+        #expect(ClaudeHookSettings.accountFolders(spaces, home: home) == ["/Users/o/.claude-gwb"])
+        let more = spaces + [space("F", topics: true, folder: "/Users/o/.claude-a")]
+        #expect(ClaudeHookSettings.accountFolders(more, home: home) == ["/Users/o/.claude-a", "/Users/o/.claude-gwb"])
+    }
 }

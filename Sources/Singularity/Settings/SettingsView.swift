@@ -366,7 +366,7 @@ private struct AgentSettings: View {
             Section("Connect agents") {
                 Text("Gives these agents the Singularity tools in every project.")
                     .font(.callout)
-                AgentConnectRows(connector: connector, hookInstaller: hookInstaller)
+                AgentConnectRows(connector: connector, hookInstaller: hookInstaller, accountInstallers: accountInstallers)
                 if !connector.launcher.hasPrefix("/Applications/") {
                     Text("This copy of Singularity isn't in /Applications. If you move it, register again with the new path.")
                         .font(.caption)
@@ -379,6 +379,12 @@ private struct AgentSettings: View {
         .sheet(item: $activitySpace) { space in AgentActivitySheet(space: space) }
         // Runs each time the Agents pane appears, so a change made in a terminal shows up here.
         .task { await connector.refresh() }
+    }
+
+    /// One installer per Claude account folder of the Spaces that have Topics on.
+    private var accountInstallers: [(folder: String, installer: HookInstaller)] {
+        ClaudeHookSettings.accountFolders(state.spaces, home: FileManager.default.homeDirectoryForCurrentUser)
+            .map { (folder: $0, installer: HookInstaller.account(folder: $0)) }
     }
 
     private func enabledBinding(_ space: Space) -> Binding<Bool> {

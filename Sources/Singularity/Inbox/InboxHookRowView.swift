@@ -8,15 +8,17 @@ import SwiftUI
 struct InboxHookRowView: View {
     let installer: HookInstaller
     let captionFont: Font
+    /// A Space's Claude account folder as shown (`~/.claude-gwb`); nil for the default account.
+    var account: String?
 
     @State private var state: InboxHookRow.State = .checking
     @State private var error: String?
 
     var body: some View {
-        let row = InboxHookRow(state: state, error: error, settingsPath: installer.displayPath)
+        let row = InboxHookRow(state: state, error: error, settingsPath: installer.displayPath, account: account)
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(InboxHookRow.title)
+                Text(row.heading)
                 Spacer()
                 if let button = row.button {
                     Button(button.title) { run(button.action) }

@@ -60,6 +60,37 @@ public enum ClaudeHookSettings {
         return file(home: home)
     }
 
+    /// The settings file of one Space's Claude account (`Space.claudeConfigFolder`, `~` allowed):
+    /// `<folder>/settings.json`. In a test copy (`SINGULARITY_HOME` set) it is
+    /// `<SINGULARITY_HOME>/claude-settings-<slug of the folder's name>.json`, so a test copy never
+    /// writes an account's real file. `SINGULARITY_CLAUDE_SETTINGS` does not apply: it names the
+    /// default account's file.
+    public static func file(configFolder: String, environment: [String: String], home: URL) -> URL {
+        let folder = ProgramTopicContext.expand(configFolder.trimmingCharacters(in: .whitespacesAndNewlines), home: home.path)
+        let folderURL = URL(fileURLWithPath: folder, isDirectory: true)
+        if let testHome = environment["SINGULARITY_HOME"], !testHome.isEmpty {
+            let slug = Slug.make(from: folderURL.lastPathComponent)
+            return URL(fileURLWithPath: testHome, isDirectory: true)
+                .appendingPathComponent("claude-settings-\(slug).json")
+        }
+        return folderURL.appendingPathComponent("settings.json")
+    }
+
+    /// The Claude account folders of the Spaces that have Topics on: distinct, `~` expanded,
+    /// sorted. The default account (`~/.claude`, or none set) is left out: it is the existing row.
+    public static func accountFolders(_ spaces: [Space], home: URL) -> [String] {
+        let defaultFolder = home.path + "/.claude"
+        var found = Set<String>()
+        for space in spaces where space.topicsEnabled {
+            guard var folder = space.claudeConfigFolder?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !folder.isEmpty else { continue }
+            folder = ProgramTopicContext.expand(folder, home: home.path)
+            while folder.count > 1, folder.hasSuffix("/") { folder.removeLast() }
+            if folder != defaultFolder { found.insert(folder) }
+        }
+        return found.sorted()
+    }
+
     // MARK: - Public operations
 
     /// `settingsText` nil = no file. Empty text counts as no file.

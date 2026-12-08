@@ -206,5 +206,39 @@ extension AppTests {
         try installer(f).install()
         #expect(installer(f).rowState() == .status(.installed))
     }
+
+    @Test func installsIntoAccountFile() throws {
+        let f = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let account = f.root.appending(path: ".claude-gwb", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: account, withIntermediateDirectories: true)
+        let accountFile = account.appending(path: "settings.json")
+        let installer = HookInstaller(settingsFile: accountFile, helper: f.helper, accountFolder: account)
+        #expect(installer.rowState() == .status(.notInstalled))
+        try installer.install()
+        #expect(installer.status() == .installed)
+        #expect(try mode(accountFile) == 0o600)
+        let hooks = try #require(try object(accountFile)["hooks"] as? NSDictionary)
+        #expect(Set(hooks.allKeys as? [String] ?? []) == ["PreToolUse", "PermissionRequest", "Stop"])
+        // The default account's file is untouched (never created).
+        #expect(!FileManager.default.fileExists(atPath: f.file.path))
+        try installer.remove()
+        #expect(installer.status() == .notInstalled)
+        let after = try object(accountFile)
+        #expect((after["hooks"] as? NSDictionary)?.count ?? 0 == 0)
+    }
+
+    @Test func missingAccountFolderOffersNothing() throws {
+        let f = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let account = f.root.appending(path: ".claude-gwb", directoryHint: .isDirectory)
+        let installer = HookInstaller(settingsFile: account.appending(path: "settings.json"),
+                                      helper: f.helper, accountFolder: account)
+        #expect(installer.rowState() == .folderMissing)
+        #expect(throws: HookInstaller.Failure.folderMissing) { try installer.install() }
+        try installer.remove()
+        #expect(installer.status() == .notInstalled)
+        #expect(!FileManager.default.fileExists(atPath: account.path))
+    }
 }
 }
