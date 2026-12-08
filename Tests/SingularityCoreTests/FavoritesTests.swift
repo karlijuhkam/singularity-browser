@@ -73,6 +73,10 @@ import Testing
                     #"{"title":"\#(String(repeating: "a", count: 16_001))"}"#] {
             #expect(FavoriteNotice(json: bad) == nil)
         }
+        // Size is bytes, not characters: 20 000 combining marks count as one character.
+        let marks = "a" + String(repeating: "\u{0301}", count: 20_000)
+        #expect(marks.count == 1)
+        #expect(FavoriteNotice(json: #"{"title":"\#(marks)"}"#) == nil)
         #expect(FavoriteNotice(json: #"{"title":"a","id":-1}"#)?.pageID == nil)
         #expect(FavoriteNotice(json: #"{"title":"a","id":"4"}"#)?.pageID == nil)
         #expect(FavoriteNotice(json: #"{"title":"a"}"#)?.tag == nil)

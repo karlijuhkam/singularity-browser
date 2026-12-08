@@ -21,10 +21,10 @@ public struct FavoriteNotice: Equatable, Sendable {
     public let tag: String?
     public let pageID: Int?
 
-    /// Parses the relay's JSON. Nil for anything that isn't an object, is over 16 000 characters,
+    /// Parses the relay's JSON. Nil for anything that isn't an object, is over 16 000 bytes (UTF-8),
     /// or has neither a title nor a body once cleaned.
     public init?(json: String) {
-        guard json.count <= 16_000,
+        guard json.utf8.count <= 16_000,
               let data = json.data(using: .utf8),
               let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
         let title = InboxText.clean(dict["title"] as? String ?? "", limit: Favorites.titleLimit)
