@@ -49,6 +49,8 @@ final class AppState {
     /// Step 2's Continue was applied to the placeholder: the user named it, so it is theirs now and
     /// an Arc import keeps it. (The id stays set, so Back and Continue again can still re-slug it.)
     @ObservationIgnored private var placeholderCustomised = false
+    /// Receives a favorite's notices (`FavoriteNotificationScript`); Task 7 sets its `onNotice`.
+    @ObservationIgnored lazy var favoriteBridge = FavoriteBridge(state: self)
     /// The Settings window's selected tab (so a palette command can open it on Plugins).
     var settingsTab: SettingsTab = .general
     /// Opens the Settings window. SwiftUI only hands this out as a view environment value

@@ -78,6 +78,7 @@ public enum Favorites {
 
     private static func normalized(_ host: String) -> String {
         var h = host.lowercased()
+        if h.count > 1, h.hasPrefix("["), h.hasSuffix("]") { h = String(h.dropFirst().dropLast()) }  // `[::1]` and `::1` agree
         if h.hasSuffix(".") { h.removeLast() }
         return h
     }

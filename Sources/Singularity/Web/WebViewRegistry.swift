@@ -36,8 +36,13 @@ final class WebViewRegistry {
             configuration = Self.configuration(for: space)
             addExtensions(to: configuration, spaceID: space.id)
             // A favorite keeps running while no window shows it. Before the scripts attach: the
-            // favorites' own scripts (Task 6) install at this spot and become the base scripts.
-            if tab.isFavorite { FavoriteKeepAlive.prepare(configuration) }
+            // favorites' own scripts install at this spot and become the base scripts.
+            if tab.isFavorite {
+                FavoriteKeepAlive.prepare(configuration)
+                if let site = tab.favoriteSite, let bridge = state?.favoriteBridge {
+                    FavoriteNotificationScript.install(in: configuration, site: site, bridge: bridge)
+                }
+            }
             pluginScripts?.attach(configuration.userContentController, spaceID: space.id)
         }
         let controller = WebTabController(

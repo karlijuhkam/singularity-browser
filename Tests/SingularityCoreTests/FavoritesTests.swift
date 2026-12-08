@@ -28,6 +28,11 @@ import Testing
         #expect(!Favorites.isOnSite(scheme: "http", host: "app.slack.com", site: "slack.com"))
         #expect(Favorites.isOnSite(scheme: "http", host: "127.0.0.1", site: "127.0.0.1"))
         #expect(Favorites.isOnSite(scheme: "http", host: "localhost", site: "localhost"))
+        // IPv6 with or without brackets, and a trailing dot, agree (the page's script strips them the same way).
+        #expect(Favorites.isOnSite(scheme: "http", host: "[::1]", site: "::1"))
+        #expect(Favorites.isOnSite(scheme: "http", host: "::1", site: "[::1]"))
+        #expect(Favorites.isOnSite(scheme: "https", host: "Slack.com.", site: "slack.com"))
+        #expect(!Favorites.isOnSite(scheme: "http", host: "[::2]", site: "::1"))
     }
 
     @Test func siteNameIsTheHost() {
