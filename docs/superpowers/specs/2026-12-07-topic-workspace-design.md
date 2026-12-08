@@ -514,3 +514,56 @@ A on demand).
 - The 0.23.1 sidebar switch is removed. Kept from 0.23.1: in focus, new tabs / ⌘T / links stay in
   the topic; a tab in no topic shows "Not in this topic" on the stage (its classic button now says
   Back to Classic); the agent offer in the stream column.
+
+### As built (focus mode)
+
+The correction above is built (`AppState+Focus`). It overrides the design where they differ:
+
+- **⌥⌘N is Today's Note**, so New Chat is **⇧⌥⌘N** (File menu, next to Today's Note). The palette
+  has "New Chat" next to "New Topic…"; the sidebar's bottom row has a chat button after New
+  Terminal while the window's Space has Topics on. Off (menu, button, palette) without Topics.
+- **New Chat's title** is "New chat HH:mm" (24-hour, from the threads clock), as the topic's
+  `# heading` and its folder's name. Two in the same minute get the same name (the thread file
+  gets " 2" as captures do; folders may share a name).
+- **The chat box** gets the keyboard natively: once the topic's stream page is in the window, its
+  web view becomes the window's first responder (the window is never made key by this) and the app
+  posts `{type: "focus"}` through the page's existing bridge (`PluginPageHost.post`, the same path
+  as the background's messages); `stream.tsx` focuses its textarea on it, and still focuses it by
+  itself on load. Only New Chat asks for it (`AppState.chatFocusTopic`), once.
+- **The sidebar before focus** is kept in the window's record (`sidebarHiddenBeforeFocus`, saved
+  with the window), so a relaunch in focus still restores it. A window that went into topics before
+  this change has none remembered and gets its sidebar shown when it leaves focus. While in focus the
+  sidebar key (⌘S) shows and hides the topic list without touching that value.
+- **Leaving focus** selects the stage item, except when the stage was naming a tab in no topic
+  ("Not in this topic"): Back to Classic then selects that tab (it is what the owner went to look
+  at). A stage item live in another window is not taken from it. The topic's folder and every
+  folder around it are expanded.
+- **Esc** is `.onExitCommand` on the topic view (made focusable, with no focus ring), and it leaves
+  focus only when the window's first responder is not inside a web view, a terminal view or a text
+  field/view (`AppState.escapeLeavesFocus`): WebKit hands a key the page didn't use back up the
+  responder chain, so the sender is not checked, the responder is. No key monitor.
+- **Return on a folder row is not built**: folder rows in the classic list are not selectable
+  (CLAUDE.md, Sidebar), so there is no selected folder row to press Return on. The Focus button and
+  ⌃⌘T (with a tab of that folder selected, which then goes on the stage) do it.
+- **⌃⌘T in classic** focuses the topic of the selected tab's folder, else the topic the window
+  showed last in its Space, else nothing (the menu item is then off; its title is "Focus on Topic"
+  in classic and "Back to Classic" in focus).
+- **"New Topic…"** (palette) still exists: it goes into focus and shows the topic list, whose
+  "New topic" line takes the keyboard.
+- **The classic folder mark** is the topic sidebar's group: orange dot waiting on you, accent agent
+  working, grey waiting on others.
+- **`topic_update`'s `title`**: `TopicToolRules.cleanTitle` (`InboxText.clean`: newlines, tabs,
+  control, format and invisible characters gone, spaces collapsed, trimmed; at most 80 characters
+  with the ellipsis), empty → ignored ("Nothing to update." when it was the only field). It writes
+  the `# heading` and the file's `folder` key, then renames the topic folder in the Space (after a
+  successful write, also for a write merged within the 10 s window). Logged by field name only.
+  The tool's description, the door's instructions for a topic connection and the plugin's system
+  prompt tell the agent to name an untitled "New chat …" topic from the owner's first message and
+  to open the pages (`<space>.open`) and terminals (`topic_start_terminal`) the work needs. The
+  Topic Agent's version is 0.1.1, so installed copies are offered the update.
+
+**Not tried by hand** (only off-screen tests ran): clicking Back to Classic in the title-bar strip,
+the Focus button inside a folder row (a List row that also folds on click), Esc in the running app,
+the chat box taking the keyboard after New Chat, and how the classic folder marks look. A window
+in focus that switches to a Space with Topics off draws classic with its sidebar still hidden (the
+record stays in topics, as before); ⌘S shows it.

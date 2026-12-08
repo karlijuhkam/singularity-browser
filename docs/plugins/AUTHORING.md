@@ -345,7 +345,7 @@ singularity.onAsk(({ text, space }) => {
 
 ### Topics
 
-`topics` (needs `programs`, `browser` and a `panel`) is the topic workspace's agent permission; the bundled Topic Agent (`Plugins/topic-agent/`) is the plugin built on it. A topic is a thread with `topic: true` whose folder holds its tabs; a window in topic mode (⌃⌘T) shows one topic at a time, in a Space whose **Topics** switch (Edit Space) is on. Everything below is refused for a topic that is not open in such a Space (`not a topic`), and checked again by Singularity at every call: what the plugin believed counts for nothing.
+`topics` (needs `programs`, `browser` and a `panel`) is the topic workspace's agent permission; the bundled Topic Agent (`Plugins/topic-agent/`) is the plugin built on it. A topic is a thread with `topic: true` whose folder holds its tabs; a window in topic focus (a topic folder's Focus button, ⌃⌘T or New Chat) shows one topic at a time, in a Space whose **Topics** switch (Edit Space) is on. Everything below is refused for a topic that is not open in such a Space (`not a topic`), and checked again by Singularity at every call: what the plugin believed counts for nothing.
 
 **Programs: one per topic.** `singularity.spawn("claude", args, { env, topic })` starts the program of that topic.
 
