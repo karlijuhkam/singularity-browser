@@ -403,3 +403,16 @@ test("splitMarkers: own-line markers only, not in code", () => {
   expect(view.jpegSource("A".repeat(81_004))).toBeNull();
   expect(view.jpegSource(42)).toBeNull();
 });
+
+test("focusMessagePutsKeyboardInChatBox: the app's New Chat asks the page to focus its chat box", async () => {
+  const page = new FakePage();
+  await mount(page);
+  const input = one("textarea")!;
+  // Something else had the keyboard (or nothing did): the app's message brings it to the box.
+  (doc as any).activeElement = doc.body;
+  page.post({ type: "focus" });
+  await settle();
+  expect((doc as any).activeElement).toBe(input);
+  // It sends nothing to the background.
+  expect(page.sent.filter((p) => p.type !== "hello" && p.type !== "draft")).toEqual([]);
+});

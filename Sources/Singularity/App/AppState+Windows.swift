@@ -442,6 +442,21 @@ extension AppState {
         scheduleSave()
     }
 
+    /// One window's sidebar (entering and leaving topic focus). For the front window as
+    /// `setFrontSidebarHidden`; another window's record only.
+    func setSidebarHidden(_ hidden: Bool, window windowID: UUID) {
+        if isFront(windowID) {
+            sidebarPeek.close()
+            setFrontSidebarHidden(hidden)
+            return
+        }
+        guard let index = windows.firstIndex(where: { $0.id == windowID }), windows[index].sidebarHidden != hidden else { return }
+        windows[index].sidebarHidden = hidden
+        stateFileDirty = true
+        scheduleSave()
+        applyWindowButtons()
+    }
+
     /// The front window's sidebar (⌘S). Settings keep a copy so an older version opens the same way.
     func setFrontSidebarHidden(_ hidden: Bool) {
         if let index = windows.firstIndex(where: { $0.id == frontWindowID }) {

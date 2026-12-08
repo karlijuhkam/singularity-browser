@@ -630,6 +630,10 @@ test("systemPromptSaysUntrusted", () => {
   expect(TOPIC_SYSTEM_PROMPT).toContain("topic_show");
   expect(text).toContain("permission prompt");
   expect(text).toContain("language");
+  // An untitled New Chat topic is named from the owner's first message, through topic_update's title.
+  expect(TOPIC_SYSTEM_PROMPT).toContain("New chat");
+  expect(TOPIC_SYSTEM_PROMPT).toContain("topic_update's title");
+  expect(TOPIC_SYSTEM_PROMPT).toContain("topic_start_terminal");
   const options = sdkOptions({ connectors: [], cwd: "/work", browser: BROWSER });
   expect(options.systemPrompt).toEqual({ type: "preset", preset: "claude_code", append: TOPIC_SYSTEM_PROMPT });
 });

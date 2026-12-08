@@ -1,9 +1,10 @@
 import SingularityCore
 import SwiftUI
 
-/// The topic view (spec 2026-12-07-topic-workspace-design.md, "Topic view"): a per-window layout
-/// in the page's place, like the overview; not a tab type. From the top:
-/// - the header, `<Space> › <title>` and who it waits on;
+/// The topic view (spec 2026-12-07-topic-workspace-design.md, "Topic view"; since the owner's
+/// correction a focus mode entered from classic, `AppState+Focus`): a per-window layout in the
+/// page's place, like the overview; not a tab type. From the top:
+/// - the header, `<Space> › <title>`, who it waits on, and Back to Classic;
 /// - the strip, one pill per item of the topic (`TopicStrip`);
 /// - the body: the stream column (`TopicStreamSlot`) and, while the stage is open, the stage
 ///   beside it with the one live page or terminal.
@@ -52,6 +53,12 @@ struct TopicView: View {
             // fade (that would reload the page or flash blank).
             .animation(reduceMotion ? nil : Self.motion, value: stageOpen)
             .animation(reduceMotion ? nil : Self.motion, value: topic.id)
+            // Esc leaves focus, but only when no page, terminal or text field has the keyboard
+            // (`AppState.escapeInFocus` checks the window's first responder). No key monitor: a
+            // page or terminal that uses Esc keeps it.
+            .focusable()
+            .focusEffectDisabled()
+            .onExitCommand { state.escapeInFocus(in: windowID) }
         } else {
             // Topics on and no topic picked (or none made yet): the one line that makes one.
             VStack(spacing: 10) {
@@ -66,7 +73,7 @@ struct TopicView: View {
                     Divider().frame(maxWidth: 420).padding(.vertical, 8)
                     Text(verbatim: InboxText.clean(outside.displayTitle, limit: 120) + " is not in a topic")
                         .foregroundStyle(.secondary)
-                    Button("Show in Classic") { state.setWindowMode(.classic, in: windowID) }
+                    Button("Back to Classic") { state.leaveFocus(in: windowID) }
                 }
             }
             .padding(24)
@@ -88,10 +95,13 @@ enum TopicLayout {
     }
 }
 
-/// `<Space> › <title>` at the left, `waiting on: you / <name> / agent` at the right, from the
-/// thread file's holder and waiting-on. Text only (it is in the title-bar strip, where a click
-/// drags the window, which is fine for text).
+/// `<Space> › <title>` at the left, `waiting on: you / <name> / agent` and Back to Classic at the
+/// right, from the thread file's holder and waiting-on. It is in the title-bar strip, where a click
+/// on text drags the window; the button takes its click as the sidebar's navigation buttons do
+/// there (no `.help()`: its overlay would eat the click).
 private struct TopicHeader: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.browserWindowID) private var windowID
     let topic: ThreadSummary
     let space: Space
 
@@ -110,6 +120,9 @@ private struct TopicHeader: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+            // Out of focus: classic, the sidebar as it was, this topic's folder open (also Esc, ⌃⌘T).
+            Button("Back to Classic") { state.leaveFocus(in: windowID) }
+                .controlSize(.small)
         }
         .font(.system(size: 13))
         .padding(.horizontal, 14)
@@ -143,8 +156,8 @@ private struct TopicStage: View {
                 // in topics; the owner chooses to look at it in classic or bring it into this topic.
                 StageNote(title: visitor.displayTitle, line: "Not in this topic", button: "Move to This Topic",
                           action: { state.moveOutsideTabIntoTopic(in: windowID) },
-                          secondButton: "Show in Classic",
-                          secondAction: { state.setWindowMode(.classic, in: windowID) })
+                          secondButton: "Back to Classic",
+                          secondAction: { state.leaveFocus(in: windowID) })
             } else if let stageID, let tab = space.tab(stageID) {
                 if state.stageShownElsewhere(in: windowID) {
                     ShownElsewhere(tab: tab)

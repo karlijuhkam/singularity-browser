@@ -588,6 +588,55 @@ extension AppTests {
         #expect(rig.file("alpha.md") == before)
     }
 
+    /// `title` (owner correction, New Chat): renames the thread's `# heading`, its `folder` key and
+    /// the topic's folder; cleaned to one line of at most 80 characters; logged by field name only;
+    /// empty after cleaning is no change. The other topic's folder and file are untouched.
+    @Test func updateTitleRenamesHeadingAndFolder() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let betaBefore = rig.file("beta.md")
+        let betaName = rig.work.folder(rig.betaFolder)?.name
+        let long = String(repeating: "x", count: 120)
+        let result = await rig.call("topic_update", ["title": .string(" Fix the\n login\u{0007} bug \t" + long)])
+        #expect(result.isError != true && text(result) == "Saved.", "got \(text(result))")
+        let file = ThreadFile(text: rig.file("alpha.md"))
+        let title = try #require(file.title)
+        #expect(title.hasPrefix("Fix the login bug x"))
+        #expect(title.count == TopicToolRules.titleLimit)
+        #expect(!title.contains("\n") && !title.contains("\u{0007}"))
+        #expect(file.fields[.folder] == title)
+        #expect(file.fields[.folderID] == rig.alphaFolder.uuidString)
+        #expect(rig.work.folder(rig.alphaFolder)?.name == title)
+        #expect(rig.file("beta.md") == betaBefore)
+        #expect(rig.work.folder(rig.betaFolder)?.name == betaName)
+        // The topic is still the same topic on the same folder.
+        await rig.state.threads.rescan()
+        #expect(rig.state.threads.threads.first { $0.id == rig.alpha }?.title == title)
+        // Logged with the field name only.
+        let entry = try #require(rig.log().last)
+        #expect(entry.tool == "topic_update")
+        #expect(!rig.logText().contains("login bug"))
+        // Empty after cleaning: nothing to update, nothing written.
+        rig.state.topicTools.updateWindow = 0
+        let before = rig.file("alpha.md")
+        let empty = await rig.call("topic_update", ["title": " \n\t "])
+        #expect(text(empty) == "Nothing to update.")
+        #expect(rig.file("alpha.md") == before)
+        #expect(rig.work.folder(rig.alphaFolder)?.name == title)
+    }
+
+    /// A title merged within the 10 s window renames the folder when the merged write lands.
+    @Test func updateTitleMergedRenamesFolderOnFlush() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        rig.state.topicTools.updateWindow = 0.5
+        #expect(text(await rig.call("topic_update", ["next": "one"])) == "Saved.")
+        #expect(text(await rig.call("topic_update", ["title": "Renamed later"])) == AgentToolbox.updateMerged)
+        #expect(rig.work.folder(rig.alphaFolder)?.name != "Renamed later")
+        try await waitUntil("the merged write") { rig.work.folder(rig.alphaFolder)?.name == "Renamed later" }
+        #expect(ThreadFile(text: rig.file("alpha.md")).title == "Renamed later")
+    }
+
     @Test func updateMergesWithin10s() async throws {
         let rig = try await Rig()
         defer { rig.tearDown() }

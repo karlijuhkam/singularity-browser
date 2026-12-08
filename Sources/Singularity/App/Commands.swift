@@ -43,6 +43,11 @@ struct SingularityCommands: Commands {
             // The day's journal note (notes/Journal/<date>.md), made when it isn't there yet.
             Button("Today's Note") { inMainWindow { state.leaveOverview(); state.openTodayNote() } }
                 .keyboardShortcut("n", modifiers: [.command, .option])
+            // An untitled topic in focus, the keyboard in its chat box (needs the Space's Topics).
+            // ⇧⌥⌘N: the spec's ⌥⌘N is Today's Note.
+            Button("New Chat") { inMainWindow { state.leaveOverview(); state.newChat(in: nil) } }
+                .keyboardShortcut("n", modifiers: [.command, .option, .shift])
+                .disabled(covered || littleInFront || !state.newChatAvailable(in: nil))
             // From anywhere: also over a little window or the welcome flow.
             Button("New Private Window") { state.openPrivateWindow() }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
@@ -197,10 +202,11 @@ struct SingularityCommands: Commands {
             Button(state.pluginPanelCommandTitle) { inMainWindow { state.togglePluginPanel() } }
                 .keyboardShortcut("j", modifiers: [.control, .command])
                 .disabled(!state.pluginPanelCommandEnabled)
-            // Topics (needs the Space's Topics switch) or back to the classic sidebar and page.
+            // Focus on the topic of the selected tab's folder (else the window's last topic), or
+            // back to classic. Needs the Space's Topics switch.
             Button(state.windowModeToggleTitle(in: nil)) { inMainWindow { state.closeWelcome(); state.toggleWindowMode(in: nil) } }
                 .keyboardShortcut("t", modifiers: [.control, .command])
-                .disabled(covered || littleInFront || !state.topicsAvailable(in: nil))
+                .disabled(covered || littleInFront || !state.windowModeToggleEnabled(in: nil))
             Divider()
             Button("Split with Previous Tab") { state.splitWithPrevious() }
                 .keyboardShortcut("\\")

@@ -235,6 +235,9 @@ final class AppState {
     /// appears after the request (the mode was just switched) sees it too; the first line to
     /// `takeNewTopicFocus()` clears it.
     var newTopicFocusPending = false
+    /// New Chat asked for this topic's chat box to take the keyboard: the stream column takes it
+    /// (`takeChatFocus`) once the topic's page is in a window. In memory only.
+    var chatFocusTopic: UUID?
     /// Moves on whenever a Space's notes or artifact files may have changed, so a shown home reads
     /// its Recent list again. In memory only.
     private(set) var homeFilesRevision = 0

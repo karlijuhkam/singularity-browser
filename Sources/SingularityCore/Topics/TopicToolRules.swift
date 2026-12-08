@@ -9,6 +9,8 @@ public enum TopicToolRules {
     /// `next` and `waiting_on`, and each `sources` line.
     public static let textLimit = 1000
     public static let leftOffLimit = 4000
+    /// `title`: the thread's `# heading` and the topic folder's name.
+    public static let titleLimit = 80
     public static let maxSources = 50
     /// At most this many `topic_start_terminal`s a minute per topic.
     public static let startsPerMinute = 5
@@ -70,14 +72,30 @@ public enum TopicToolRules {
         public var leftOff: String?
         public var stage: UUID?
         public var sources: [String]?
+        /// The topic's new name (one line, 80 characters at most, never empty): the file's `# heading`,
+        /// its `folder` key, and (by the app) the topic folder's name.
+        public var title: String?
+
+        public init(next: String? = nil, holder: String? = nil, waitingOn: String? = nil, leftOff: String? = nil,
+                    stage: UUID? = nil, sources: [String]? = nil, title: String? = nil) {
+            self.next = next
+            self.holder = holder
+            self.waitingOn = waitingOn
+            self.leftOff = leftOff
+            self.stage = stage
+            self.sources = sources
+            self.title = title
+        }
 
         /// `later`'s values over this one's.
         public func merging(_ later: Update) -> Update {
             Update(next: later.next ?? next, holder: later.holder ?? holder, waitingOn: later.waitingOn ?? waitingOn,
-                   leftOff: later.leftOff ?? leftOff, stage: later.stage ?? stage, sources: later.sources ?? sources)
+                   leftOff: later.leftOff ?? leftOff, stage: later.stage ?? stage, sources: later.sources ?? sources,
+                   title: later.title ?? title)
         }
 
-        /// Only these keys and sections: never the title, status, topic, pointer or any other line.
+        /// Only these keys and sections: never the status, topic, the Space or folder id, or any
+        /// other line. A `title` renames the `# heading` and the `folder` key (the folder's name).
         public var patch: ThreadPatch {
             var patch = ThreadPatch()
             func put(_ key: ThreadKey, _ value: String?) {
@@ -90,17 +108,22 @@ public enum TopicToolRules {
             if let stage { patch.set[.stage] = stage.uuidString }
             patch.leftOff = leftOff
             patch.sources = sources
+            if let title {
+                patch.heading = title
+                patch.set[.folder] = title
+            }
             return patch
         }
     }
 
     /// The arguments of `topic_update`, cleaned: texts to one line (`InboxText.clean`; 1000
     /// characters, `left_off` 4000), `holder` one of me / agent / other (any case), sources as
-    /// `cleanSources`. `stage` is checked by the app (a tab of the topic). Fails with the text
-    /// for the agent.
+    /// `cleanSources`, `title` as `cleanTitle` (empty after cleaning: left out). `stage` is checked
+    /// by the app (a tab of the topic). Fails with the text for the agent.
     public static func update(next: String?, holder: String?, waitingOn: String?, leftOff: String?, stage: UUID?,
-                              sources: [String]?) -> Result<Update, Refusal> {
+                              sources: [String]?, title: String? = nil) -> Result<Update, Refusal> {
         var update = Update()
+        update.title = title.flatMap(cleanTitle)
         update.next = next.map { InboxText.clean($0, limit: textLimit) }
         update.waitingOn = waitingOn.map { InboxText.clean($0, limit: textLimit) }
         update.leftOff = leftOff.map { InboxText.clean($0, limit: leftOffLimit) }
@@ -113,6 +136,13 @@ public enum TopicToolRules {
         update.sources = sources.map(cleanSources)
         guard update != Update() else { return .failure("Nothing to update.") }
         return .success(update)
+    }
+
+    /// A topic's new name: newlines, tabs and other control or invisible characters gone
+    /// (`InboxText.clean`), spaces collapsed and trimmed, at most 80 characters; nil when nothing is left.
+    public static func cleanTitle(_ text: String) -> String? {
+        let clean = InboxText.clean(text, limit: titleLimit).trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? nil : clean
     }
 
     /// At most one write per `window` seconds for one topic. A write that comes sooner is merged

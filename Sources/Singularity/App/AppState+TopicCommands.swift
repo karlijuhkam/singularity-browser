@@ -12,16 +12,7 @@ extension AppState {
         shownSpace(in: windowID)?.topicsEnabled == true
     }
 
-    /// The View menu's title: what ⌃⌘T switches to.
-    func windowModeToggleTitle(in windowID: UUID?) -> String {
-        windowMode(in: windowID) == .topics ? "Classic" : "Topics"
-    }
-
-    /// ⌃⌘T. Does nothing while the Space has Topics off.
-    func toggleWindowMode(in windowID: UUID?) {
-        guard topicsAvailable(in: windowID) else { return }
-        setWindowMode(windowMode(in: windowID) == .topics ? .classic : .topics, in: windowID)
-    }
+    // ⌃⌘T (focus in and out) is in `AppState+Focus`.
 
     /// Topic commands (previous, next, above, below) act only in topic mode.
     func topicCommandsAvailable(in windowID: UUID?) -> Bool {
@@ -76,10 +67,12 @@ extension AppState {
         return topicGroups(in: windowID).flatMap(\.topics)
     }
 
-    /// "New Topic…": topic mode if it is not on yet, then the "New topic" line takes the keyboard.
+    /// "New Topic…": topic mode (focus) if it is not on yet, with the topic list shown (focus
+    /// hides the sidebar, and the "New topic" line is in it), then the line takes the keyboard.
     func startNewTopic(in windowID: UUID?) {
-        guard topicsAvailable(in: windowID) else { return }
+        guard topicsAvailable(in: windowID), let id = windowID ?? frontWindowID else { return }
         if windowMode(in: windowID) != .topics { setWindowMode(.topics, in: windowID) }
+        setSidebarHidden(false, window: id)
         newTopicFocusPending = true
     }
 

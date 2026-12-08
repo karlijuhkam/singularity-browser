@@ -29,13 +29,9 @@ struct SidebarView: View {
                         // buttons are never there together: one is for web pages, one for artifacts.
                         AppPanelButton()
                     }
-                    if state.topicsAvailable(in: windowID) {
-                        // Classic and topics are two ways to use the Space: the owner switches here
-                        // (or ⌃⌘T); nothing else changes the mode.
-                        WindowModeSwitch()
-                    }
                     if state.windowMode(in: windowID) == .topics {
-                        // Topic mode: the Space's topics in the tab list's place (the rail stays).
+                        // Focus on a topic hides the sidebar; shown again (the sidebar key), it is
+                        // the Space's topics in the tab list's place (the rail stays).
                         TopicSidebar()
                     } else if let space = state.shownSpace(in: windowID) {
                         TabList(space: space)
@@ -59,12 +55,16 @@ struct SidebarView: View {
 
 private struct BottomRow: View {
     @Environment(AppState.self) private var state
+    @Environment(\.browserWindowID) private var windowID
 
     var body: some View {
         let launchers = state.launchers
         HStack(spacing: 0) {
             NewTabButton()
             NewTerminalButton()
+            if state.newChatAvailable(in: windowID) {
+                NewChatButton()
+            }
             ForEach(launchers.prefix(LauncherRow.shown)) { launcher in
                 LauncherButton(launcher: launcher)
             }
@@ -256,10 +256,12 @@ private struct TabList: View {
             }
 
             if !space.folders.isEmpty {
+                // Which folders are topics (a chat glyph, the state dot and Focus), read once here.
+                let marks = state.topicFolderMarks(in: space)
                 Section("Folders") {
                     // Top-level folders; each FolderGroup lists the folders inside it itself.
                     ForEach(space.childFolders(of: nil)) { folder in
-                        FolderGroup(folder: folder, space: space)
+                        FolderGroup(folder: folder, space: space, topicMarks: marks)
                     }
                 }
             }
@@ -445,8 +447,10 @@ private struct SplitRow: View {
 
 private struct FolderGroup: View {
     @Environment(AppState.self) private var state
+    @Environment(\.browserWindowID) private var windowID
     let folder: Folder
     let space: Space
+    let topicMarks: [UUID: AppState.TopicFolderMark]
     @State private var isDropTargeted = false
 
     var body: some View {
@@ -457,7 +461,7 @@ private struct FolderGroup: View {
         DisclosureGroup(isExpanded: expanded) {
             // Folders inside this one first (the List indents them), then this folder's tabs.
             ForEach(space.childFolders(of: folder.id)) { child in
-                FolderGroup(folder: child, space: space)
+                FolderGroup(folder: child, space: space, topicMarks: topicMarks)
             }
             ForEach(space.sidebarItems(in: .folder(folder.id))) { item in
                 SidebarItemRow(item: item, space: space)
@@ -466,9 +470,22 @@ private struct FolderGroup: View {
                 TabDrop.handle(providers) { dragged in state.moveDropped(dragged, to: .folder(folder.id), atRow: row) }
             }
         } label: {
+            let mark = topicMarks[folder.id]
             HStack(spacing: 6) {
-                Label(folder.name, systemImage: folder.isExpanded ? "folder" : "folder.fill")
+                if let mark {
+                    // A topic's folder: a chat glyph, and the topic's state dot after its name.
+                    // (Its name may be the agent's: drawn verbatim.)
+                    Label {
+                        Text(verbatim: folder.name)
+                    } icon: {
+                        Image(systemName: "bubble.left")
+                    }
                     .lineLimit(1)
+                    TopicStateDot(kind: mark.kind)
+                } else {
+                    Label(folder.name, systemImage: folder.isExpanded ? "folder" : "folder.fill")
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 0)
                 // Folded away, the header says when a tab inside it has something in the inbox.
                 if !folder.isExpanded,
@@ -484,6 +501,15 @@ private struct FolderGroup: View {
                         // Keeps its width; the folder's name truncates instead.
                         .fixedSize()
                         .layoutPriority(1)
+                }
+                if mark != nil {
+                    // Focus on the topic (also ⌃⌘T with a tab of this folder selected).
+                    Button("Focus") { state.focusTopic(onFolder: folder.id, in: windowID) }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 11))
+                        .fixedSize()
+                        .layoutPriority(1)
+                        .help("Focus on this topic (⌃⌘T)")
                 }
             }
                 // A tab dropped on the folder itself goes to the end of it (also when collapsed or empty).
@@ -565,6 +591,27 @@ private struct NewTerminalButton: View {
     }
 }
 
+/// New Chat: an untitled topic in focus, the keyboard in its chat box (⇧⌥⌘N). Only while the
+/// window's Space has Topics on.
+private struct NewChatButton: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.browserWindowID) private var windowID
+
+    var body: some View {
+        Button {
+            state.newChat(in: windowID)
+        } label: {
+            Image(systemName: "bubble.left.and.bubble.right")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("New Chat (⇧⌥⌘N)")
+    }
+}
+
 private struct NewTabButton: View {
     @Environment(AppState.self) private var state
 
@@ -590,23 +637,23 @@ private struct NewTabButton: View {
     }
 }
 
-/// The sidebar's Classic | Topics switch, shown while the window's Space has Topics on. The same as
-/// View → Topics/Classic (⌃⌘T): the mode is saved with the window.
-struct WindowModeSwitch: View {
-    @Environment(AppState.self) private var state
-    @Environment(\.browserWindowID) private var windowID
+/// A topic's state, as the topic sidebar groups it: accent while its agent works, orange while it
+/// waits on the owner, grey while it waits on someone else.
+struct TopicStateDot: View {
+    let kind: TopicGroupKind
 
     var body: some View {
-        Picker("View", selection: Binding(
-            get: { state.windowMode(in: windowID) },
-            set: { state.setWindowMode($0, in: windowID) }
-        )) {
-            Text("Classic").tag(WindowMode.classic)
-            Text("Topics").tag(WindowMode.topics)
+        Circle()
+            .fill(color)
+            .frame(width: 7, height: 7)
+            .accessibilityLabel(Text(verbatim: TopicSidebar.label(kind)))
+    }
+
+    private var color: Color {
+        switch kind {
+        case .agentWorking: .accentColor
+        case .waitingOnYou: .orange
+        case .waitingOnOthers: .secondary
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .help("Classic or topics for this window (⌃⌘T)")
-        .padding(.horizontal, 4)
     }
 }

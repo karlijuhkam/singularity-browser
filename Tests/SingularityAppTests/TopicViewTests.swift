@@ -4,6 +4,7 @@ import Testing
 @testable import Singularity
 import SingularityCore
 import SwiftUI
+import WebKit
 
 extension AppTests {
 /// The topic view and the topic sidebar (spec 2026-12-07-topic-workspace-design.md, "Topic view",
@@ -129,6 +130,42 @@ extension AppTests {
         #expect(newTopicFields(host).isEmpty)
     }
 
+    /// Owner correction: the 0.23.1 Classic | Topics switch is gone from the sidebar; classic is
+    /// home and a topic folder's Focus button (or ⌃⌘T) enters focus.
+    @Test func sidebarHasNoModeSwitch() async throws {
+        let f = try make()
+        defer { finish(f) }
+        _ = try await enterTopic(f)
+        f.state.leaveFocus(in: nil)
+        #expect(f.state.browserLayout(in: nil) == .classic)
+        #expect(f.state.topicsAvailable(in: nil))
+        let (window, host) = try await render(f)
+        defer { close(window) }
+        #expect(hasTabList(host))
+        #expect(!all(host).contains { $0 is NSSegmentedControl })
+    }
+
+    /// Esc leaves focus only when no page, terminal or text field holds the keyboard.
+    @Test func escapeLeavesFocusOnlyWithoutAKeyboardOwner() async throws {
+        #expect(AppState.escapeLeavesFocus(firstResponder: nil))
+        #expect(AppState.escapeLeavesFocus(firstResponder: NSView()))
+        #expect(AppState.escapeLeavesFocus(firstResponder: NSWindow()))
+        #expect(!AppState.escapeLeavesFocus(firstResponder: NSTextView()))
+        let web = WKWebView(frame: .zero)
+        let inside = NSView()
+        web.addSubview(inside)
+        #expect(!AppState.escapeLeavesFocus(firstResponder: web))
+        #expect(!AppState.escapeLeavesFocus(firstResponder: inside))
+        #expect(!AppState.escapeLeavesFocus(firstResponder: SingularityTerminalView(frame: .zero)))
+        // In a test window (never key, no NSWindow of the app's): the check finds no responder of
+        // ours and leaves focus.
+        let f = try make()
+        defer { finish(f) }
+        _ = try await enterTopic(f)
+        f.state.escapeInFocus(in: nil)
+        #expect(f.state.windowMode(in: nil) == .classic)
+    }
+
     @Test func emptySpaceShowsNewTopicField() async throws {
         let f = try make()
         defer { finish(f) }
@@ -228,7 +265,7 @@ extension AppTests {
     }
 
     /// The inbox's Go to a tab in no topic: the window stays in topics (only the owner switches
-    /// modes); the stage names the tab with "Show in Classic" and "Move to This Topic".
+    /// modes); the stage names the tab with "Back to Classic" and "Move to This Topic".
     @Test func goToTabOutsideTopicStaysInTopics() async throws {
         let f = try make()
         defer { finish(f) }

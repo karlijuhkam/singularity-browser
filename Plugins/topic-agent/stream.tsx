@@ -67,6 +67,12 @@ function errorOf(value: unknown): string | null {
 /** What the cards need: the strip's items, their data, and what a click does. */
 type CardsView = { items: Item[]; cards: Record<string, CardData>; stage: (tabID: string) => void };
 
+/** Puts the keyboard in the chat box (the one `textarea` labelled "Message"). */
+function focusInput(): void {
+  const input = document.querySelector('textarea[aria-label="Message"]') as HTMLTextAreaElement | null;
+  input?.focus();
+}
+
 function App({ bridge }: { bridge: Bridge }) {
   const [state, setState] = useState<TopicState | null>(null);
   /** Why there is no state yet (the plugin didn't answer the first hello). */
@@ -214,6 +220,11 @@ function App({ bridge }: { bridge: Bridge }) {
         }
         case "permissionEnded":
           if (typeof m.id === "string" && isOutcome(m.outcome)) ended(m.id, m.outcome);
+          break;
+        case "focus":
+          // The app's New Chat: the keyboard goes to the chat box (the app made this page's web
+          // view the window's first responder; it carries nothing else).
+          focusInput();
           break;
       }
     });

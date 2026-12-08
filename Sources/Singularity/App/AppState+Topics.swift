@@ -44,10 +44,22 @@ extension AppState {
     }
 
     /// Switches a window between classic and topics (nil: the front window). Saved with the window.
+    /// Topics is a focus mode (owner correction, 2026-12-08): going in remembers whether the
+    /// window's sidebar was hidden and hides it (the sidebar key then shows the topic list);
+    /// coming out puts the sidebar back as it was (shown when nothing was remembered: a window
+    /// that went into topics before 0.24). Use `enterFocus` / `leaveFocus` for the owner's commands.
     func setWindowMode(_ mode: WindowMode, in windowID: UUID?) {
         guard let id = windowID ?? frontWindowID, let index = windows.firstIndex(where: { $0.id == id }),
               windows[index].mode != mode else { return }
         windows[index].mode = mode
+        if mode == .topics {
+            windows[index].sidebarHiddenBeforeFocus = windows[index].sidebarHidden
+            setSidebarHidden(true, window: id)
+        } else {
+            let before = windows[index].sidebarHiddenBeforeFocus ?? false
+            windows[index].sidebarHiddenBeforeFocus = nil
+            setSidebarHidden(before, window: id)
+        }
         stateFileDirty = true
         scheduleSave()
         if isFront(id) { repinFrontStage() }
@@ -260,7 +272,8 @@ extension AppState {
     /// characters at most) in the window's Space, then the topic's file on it. Returns its id; the
     /// window enters it once the threads folder's scan lists it (`topicEntry`). nil (and no folder
     /// left behind) for an empty line or a file that couldn't be written: the caller keeps the line.
-    func makeTopic(line: String, in windowID: UUID?) -> ThreadSummary.ID? {
+    /// `entersFocus` (New Chat): the window goes into focus on it, with the keyboard in its chat box.
+    func makeTopic(line: String, in windowID: UUID?, entersFocus: Bool = false) -> ThreadSummary.ID? {
         guard let clean = CaptureRules.clean(line), let space = shownSpace(in: windowID) else { return nil }
         let folder = Folder(name: String(clean.prefix(60)))
         mutateSpace(space.id) { $0.folders.append(folder) }
@@ -271,9 +284,14 @@ extension AppState {
             return nil
         }
         let threads = self.threads
+        if entersFocus { chatFocusTopic = id }
         topicEntry = Task { [weak self] in
             await threads.rescan()
-            self?.enterTopic(id, in: windowID)
+            if entersFocus {
+                self?.enterFocus(id, in: windowID)
+            } else {
+                self?.enterTopic(id, in: windowID)
+            }
         }
         return id
     }
@@ -763,7 +781,14 @@ extension AppState {
             update.stage = nil
         }
         switch await threads.apply(update.patch, to: topicID) {
-        case .written, .unchanged: return true
+        case .written, .unchanged:
+            // A new name renames the topic's folder too (after the file: a failed write renames nothing).
+            if let title = update.title, let folderID = topicScopeFolder(topicID, spaceID: context.spaceID) {
+                mutateSpace(context.spaceID) { space in
+                    if let index = space.folders.firstIndex(where: { $0.id == folderID }) { space.folders[index].name = title }
+                }
+            }
+            return true
         default: return false
         }
     }

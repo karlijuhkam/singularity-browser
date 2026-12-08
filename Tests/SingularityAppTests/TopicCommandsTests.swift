@@ -10,18 +10,27 @@ extension AppTests {
 @Suite(.serialized) struct TopicCommandsTests {
     let base = TopicStateTests()
 
-    @Test func toggleNeedsSpaceSwitch() throws {
+    /// ⌃⌘T needs the Space's Topics and, in classic, a topic to focus (owner correction: it no
+    /// longer switches an empty classic window into topics).
+    @Test func toggleNeedsSpaceSwitch() async throws {
         let f = try base.make(topicsEnabled: false)
         defer { base.finish(f) }
         #expect(!f.state.topicsAvailable(in: nil))
         f.state.toggleWindowMode(in: nil)
         #expect(f.state.windowMode(in: nil) == .classic)
         #expect(!f.state.topicCommandsAvailable(in: nil))
+        _ = try await base.writeTopics(f)
+        f.state.selectTab(f.a1)
+        // Topics off: a tab in a topic's folder still focuses nothing.
+        #expect(!f.state.windowModeToggleEnabled(in: nil))
+        f.state.toggleWindowMode(in: nil)
+        #expect(f.state.windowMode(in: nil) == .classic)
         f.state.mutateSpace(f.workID) { $0.topicsEnabled = true }
-        #expect(f.state.windowModeToggleTitle(in: nil) == "Topics")
+        #expect(f.state.windowModeToggleTitle(in: nil) == "Focus on Topic")
+        #expect(f.state.windowModeToggleEnabled(in: nil))
         f.state.toggleWindowMode(in: nil)
         #expect(f.state.windowMode(in: nil) == .topics)
-        #expect(f.state.windowModeToggleTitle(in: nil) == "Classic")
+        #expect(f.state.windowModeToggleTitle(in: nil) == "Back to Classic")
         f.state.toggleWindowMode(in: nil)
         #expect(f.state.windowMode(in: nil) == .classic)
     }

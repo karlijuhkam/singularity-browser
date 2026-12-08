@@ -297,7 +297,8 @@ enum PaletteResults {
     private static func topicItems(state: AppState, space: Space,
                                    command: (String, String, String, @escaping @MainActor () -> Void) -> PaletteItem) -> [PaletteItem] {
         guard space.topicsEnabled else { return [] }
-        var items = [command("new-topic", "New Topic…", "plus.bubble") { state.startNewTopic(in: nil) }]
+        var items = [command("new-chat", "New Chat", "bubble.left.and.bubble.right") { state.newChat(in: nil) },
+                     command("new-topic", "New Topic…", "plus.bubble") { state.startNewTopic(in: nil) }]
         for topic in state.paletteTopics(in: nil) {
             let title = OverviewModel.clean(topic.title, limit: 80)
             items.append(command("go-topic-\(topic.id)", "Go to Topic: \(title)", "bubble.left") {

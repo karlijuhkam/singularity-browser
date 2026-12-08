@@ -67,6 +67,30 @@ import Testing
         #expect(patch.heading == nil)
     }
 
+    /// `title`: one line (newlines, tabs, control and invisible characters gone, spaces collapsed),
+    /// at most 80 characters, nil when nothing is left; written as the heading and the `folder` key.
+    @Test func updateTitleIsCleanedAndRenamesHeadingAndFolderKey() throws {
+        #expect(TopicToolRules.cleanTitle("  Fix\nthe\u{0007} \u{202E}login\tbug  ") == "Fix the login bug")
+        #expect(TopicToolRules.cleanTitle(" \n\t\u{0007} ") == nil)
+        let long = try #require(TopicToolRules.cleanTitle(String(repeating: "t", count: 200)))
+        #expect(long.count == TopicToolRules.titleLimit)
+        let update = try TopicToolRules.update(next: nil, holder: nil, waitingOn: nil, leftOff: nil, stage: nil,
+                                               sources: nil, title: "Login\nbug").get()
+        #expect(update.title == "Login bug")
+        #expect(update.patch.heading == "Login bug")
+        #expect(update.patch.set == [.folder: "Login bug"])
+        // Empty after cleaning: ignored (and alone, nothing to update).
+        #expect(TopicToolRules.update(next: nil, holder: nil, waitingOn: nil, leftOff: nil, stage: nil, sources: nil,
+                                      title: " \n ") == .failure("Nothing to update."))
+        let withNext = try TopicToolRules.update(next: "n", holder: nil, waitingOn: nil, leftOff: nil, stage: nil,
+                                                 sources: nil, title: "").get()
+        #expect(withNext.title == nil && withNext.patch.heading == nil && withNext.patch.set[.folder] == nil)
+        // A later title wins when merged; an update without one keeps the earlier.
+        let first = try TopicToolRules.update(next: nil, holder: nil, waitingOn: nil, leftOff: nil, stage: nil, sources: nil, title: "A").get()
+        #expect(first.merging(withNext).title == "A")
+        #expect(withNext.merging(first).title == "A")
+    }
+
     @Test func updatesMergeLaterWins() throws {
         let first = try TopicToolRules.update(next: "a", holder: "me", waitingOn: nil, leftOff: nil, stage: nil, sources: nil).get()
         let second = try TopicToolRules.update(next: "b", holder: nil, waitingOn: "Ann", leftOff: nil, stage: nil, sources: nil).get()

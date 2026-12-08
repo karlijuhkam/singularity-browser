@@ -39,10 +39,13 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
     public var mode: WindowMode
     /// Space id → the topic (thread id) this window has selected there.
     public var selectedTopicIDs: [UUID: UUID]
+    /// While the window is in topics (focus): whether its sidebar was hidden in classic, restored
+    /// when it leaves focus. nil in classic (and for a window that went into topics before 0.24).
+    public var sidebarHiddenBeforeFocus: Bool?
 
     public init(id: UUID = UUID(), spaceID: UUID? = nil, selectedTabIDs: [UUID: UUID] = [:],
                 sidebarHidden: Bool = false, frame: WindowFrame? = nil, showsOverview: Bool = false,
-                mode: WindowMode = .classic, selectedTopicIDs: [UUID: UUID] = [:]) {
+                mode: WindowMode = .classic, selectedTopicIDs: [UUID: UUID] = [:], sidebarHiddenBeforeFocus: Bool? = nil) {
         self.id = id
         self.spaceID = spaceID
         self.selectedTabIDs = selectedTabIDs
@@ -51,6 +54,7 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
         self.showsOverview = showsOverview
         self.mode = mode
         self.selectedTopicIDs = selectedTopicIDs
+        self.sidebarHiddenBeforeFocus = sidebarHiddenBeforeFocus
     }
 
     /// The tab this window has selected in the Space it shows.
@@ -58,7 +62,7 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
         spaceID.flatMap { selectedTabIDs[$0] }
     }
 
-    private enum CodingKeys: String, CodingKey { case id, spaceID, selectedTabIDs, sidebarHidden, frame, showsOverview, mode, selectedTopicIDs }
+    private enum CodingKeys: String, CodingKey { case id, spaceID, selectedTabIDs, sidebarHidden, frame, showsOverview, mode, selectedTopicIDs, sidebarHiddenBeforeFocus }
 
     // `[UUID: UUID]` would be written as a flat array of keys and values (JSON objects need
     // string keys), so the map is written as `{"<space id>": "<tab id>"}` instead.
@@ -82,6 +86,7 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
         sidebarHidden = try container.decodeIfPresent(Bool.self, forKey: .sidebarHidden) ?? false
         frame = try? container.decodeIfPresent(WindowFrame.self, forKey: .frame)
         showsOverview = (try? container.decodeIfPresent(Bool.self, forKey: .showsOverview)) ?? false
+        sidebarHiddenBeforeFocus = try? container.decodeIfPresent(Bool.self, forKey: .sidebarHiddenBeforeFocus)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -98,6 +103,7 @@ public struct BrowserWindowState: Codable, Equatable, Identifiable, Sendable {
         var rawTopics: [String: String] = [:]
         for (space, topic) in selectedTopicIDs { rawTopics[space.uuidString] = topic.uuidString }
         try container.encode(rawTopics, forKey: .selectedTopicIDs)
+        try container.encodeIfPresent(sidebarHiddenBeforeFocus, forKey: .sidebarHiddenBeforeFocus)
     }
 }
 

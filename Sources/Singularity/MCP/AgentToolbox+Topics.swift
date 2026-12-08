@@ -13,8 +13,9 @@ import SingularityCore
 ///   a permission (it never answers one), always into the same program that was checked, and
 ///   refused in a read-only Space (`AgentActionKind.topicTerminal`).
 /// - `topic_show`: a tab of the topic on the topic's stage (see `AppState.showTopicTab`).
-/// - `topic_update`: the topic's own file (next, holder, waiting-on, where I left off, stage,
-///   sources), cleaned, at most one write per 10 s (`TopicToolRules`).
+/// - `topic_update`: the topic's own file (title, next, holder, waiting-on, where I left off, stage,
+///   sources), cleaned, at most one write per 10 s (`TopicToolRules`); a title also renames the
+///   topic's folder.
 ///
 /// It reaches only its topic's tabs (`topicAllows`, checked first for every tab: a tab elsewhere
 /// or one that doesn't exist gets "That tab is not in this topic."), and the Assistant's terminal
@@ -90,12 +91,15 @@ extension AgentToolbox {
                  inputSchema: Self.schema(["tab_id": tabID], required: ["tab_id"]),
                  annotations: .init(readOnlyHint: false)),
             Tool(name: "topic_update",
-                 description: "Update your topic's file: next (the next step), holder (me = the owner, agent = you, "
+                 description: "Update your topic's file: title (the topic's name: renames its heading and its folder; "
+                    + "one line, at most 80 characters; give an untitled \"New chat …\" topic a name from the owner's first "
+                    + "message), next (the next step), holder (me = the owner, agent = you, "
                     + "other = someone else), waiting_on (who, when other), left_off (where you left off), stage (a tab_id "
                     + "of your topic), sources (links or references, one line each, at most 50). Give only what changes; an "
                     + "empty next or waiting_on removes it. Texts are one line. At most one write per 10 seconds: changes "
                     + "made sooner are written together.",
                  inputSchema: Self.schema([
+                     "title": text("The topic's name (renames its heading and folder)."),
                      "next": text("The next step."),
                      "holder": .object(["type": "string", "enum": .array([.string("me"), .string("agent"), .string("other")])]),
                      "waiting_on": text("Who the topic waits on."),
@@ -376,7 +380,7 @@ extension AgentToolbox {
         guard let state else { throw ToolError("Browser is shutting down.") }
         let args = Arguments(arguments)
         // The log keeps which fields, never their texts.
-        let known = ["next", "holder", "waiting_on", "left_off", "stage", "sources"]
+        let known = ["title", "next", "holder", "waiting_on", "left_off", "stage", "sources"]
         record.args = ["fields": known.filter { arguments[$0] != nil }.joined(separator: ",")]
         var stage: UUID?
         if arguments["stage"] != nil {
@@ -389,7 +393,7 @@ extension AgentToolbox {
         let update: TopicToolRules.Update
         switch TopicToolRules.update(next: arguments["next"]?.stringValue, holder: arguments["holder"]?.stringValue,
                                      waitingOn: arguments["waiting_on"]?.stringValue, leftOff: arguments["left_off"]?.stringValue,
-                                     stage: stage, sources: sources) {
+                                     stage: stage, sources: sources, title: arguments["title"]?.stringValue) {
         case .success(let value): update = value
         case .failure(let refusal): throw ToolError(refusal.message)
         }
