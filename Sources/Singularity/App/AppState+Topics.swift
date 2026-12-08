@@ -473,6 +473,40 @@ extension AppState {
         return folderID
     }
 
+    /// Where a new tab the owner starts in the front window goes (⌘T, an address from the palette):
+    /// the window's topic folder while it shows `spaceID` in topic mode, so the tab is one of the
+    /// topic's items and the window stays in topics. Nil in classic: the Space's Tabs section.
+    func frontTopicFolder(for spaceID: UUID) -> UUID? {
+        guard selectedSpaceID == spaceID, windowMode(in: frontWindowID) == .topics else { return nil }
+        return topicFolderID(in: frontWindowID)
+    }
+
+    /// The topic folder showing `tabID` in `space`, if it is one (a link opened from a topic's page
+    /// stays in that topic). Nil for a tab in no topic, and in a Space with Topics off.
+    func topicFolder(holding tabID: UUID, in space: Space) -> UUID? {
+        guard space.topicsEnabled, let tab = space.tab(tabID), let folder = space.folderShowing(tab),
+              topicFolderIDs(in: space).contains(folder) else { return nil }
+        return folder
+    }
+
+    /// The tab the window shows when it is in no topic of its Space while the window is in topic
+    /// mode (a Go to from the inbox or the palette): the stage names it instead of showing it.
+    func outsideTab(in windowID: UUID?) -> BrowserTab? {
+        guard windowMode(in: windowID) == .topics, let space = shownSpace(in: windowID),
+              let tab = shownTab(in: windowID), tab.id != stageTabID(in: windowID) else { return nil }
+        let topics = TopicRules.topics(in: space, threads: threads.threads)
+        let inTopic = topics.contains { topic in topicItems(topic)?.items.contains { $0.tabID == tab.id } == true }
+        return inTopic ? nil : tab
+    }
+
+    /// "Move to This Topic": the outside tab joins the window's topic and goes on its stage.
+    func moveOutsideTabIntoTopic(in windowID: UUID?) {
+        guard let tab = outsideTab(in: windowID), let folderID = topicFolderID(in: windowID),
+              let space = shownSpace(in: windowID) else { return }
+        mutateSpace(space.id) { $0.moveTab(tab.id, to: .folder(folderID), atRow: .max) }
+        putOnStage(tab.id, in: windowID)
+    }
+
     /// The folders of the open topics of `space` (`TopicRules.topics`).
     func topicFolderIDs(in space: Space) -> Set<UUID> {
         Set(TopicRules.topics(in: space, threads: threads.threads).compactMap { topic -> UUID? in
@@ -508,7 +542,7 @@ extension AppState {
     /// window the live view is always on the stage, so a tab selected there must be the stage:
     /// - an item of the window's topic goes on the stage, and the stage opens;
     /// - an item of another topic of the Space: the window enters that topic with it on the stage;
-    /// - a tab in no topic: the window goes back to classic, which shows it.
+    /// - a tab in no topic: the window stays in topics; the stage names it (`outsideTab`).
     /// It acts only when the selected tab changed within one Space since it last looked (per
     /// window): switching the mode on, a window coming forward or a Space switch (going to a Space,
     /// not to a tab; `repinFrontStage` handles it) change nothing. The stage tab itself (entering a
@@ -532,8 +566,10 @@ extension AppState {
             topicMemory.places[other.id, default: TopicPlace()].stageTabID = selected
             topicMemory.places[other.id]?.stageOpen = true
             enterTopic(other.id, in: window)
-        } else {
-            setWindowMode(.classic, in: window)
+        } else if let topic = selectedTopic(in: window) {
+            // A tab in no topic: the window stays in topics (classic and topics are switched only
+            // by the owner). The stage opens on it with "Not in this topic" (`outsideTab`).
+            topicMemory.places[topic.id, default: TopicPlace()].stageOpen = true
         }
     }
 

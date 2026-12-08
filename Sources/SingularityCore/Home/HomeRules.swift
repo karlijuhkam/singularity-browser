@@ -4,9 +4,11 @@ import Foundation
 /// which home ⌘T reuses, which new tab takes a home's place, the order of the Terminals section,
 /// the "(new)" mark and the Recent list. Pure; the app only feeds and shows them.
 public enum HomeRules {
-    /// The Space's home tab ⌘T selects instead of making another: the first one in `tabs`.
-    public static func reusableHome(in space: Space) -> UUID? {
-        space.tabs.first(where: \.isHome)?.id
+    /// The Space's home tab ⌘T selects instead of making another: the first one in `tabs` that is
+    /// not in one of `excludedFolders` (a topic's own home, made by ⌘T in topic mode, stays the
+    /// topic's: classic ⌘T never jumps into it).
+    public static func reusableHome(in space: Space, excludedFolders: Set<UUID> = []) -> UUID? {
+        space.tabs.first { $0.isHome && !($0.folderID.map(excludedFolders.contains) ?? false) }?.id
     }
 
     /// After an action started from a home: the tab that should take the home's place. That is the

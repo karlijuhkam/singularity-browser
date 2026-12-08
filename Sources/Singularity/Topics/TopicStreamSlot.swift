@@ -25,6 +25,15 @@ struct TopicStreamSlot: View {
     let topicID: UUID
 
     var body: some View {
+        if state.topicAgentNeedsSetup {
+            setupView
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
         switch state.topicStreamContent(topicID, in: windowID) {
         case .page(let host, let pluginID):
             PluginPageAreaLayout(pluginID: pluginID, topicID: topicID, showsStrip: false) {
@@ -52,6 +61,35 @@ struct TopicStreamSlot: View {
         case .leftOff:
             leftOffView
         }
+    }
+
+    /// The shipped topic agent isn't added (or approved) yet: offered here, where its chat would be,
+    /// with the topic's "Where I left off" below it.
+    private var setupView: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                TopicAgentOffer()
+                    .padding(16)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.5)))
+                leftOffSection
+            }
+            .frame(maxWidth: 520, alignment: .leading)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var leftOffSection: some View {
+        let topic = state.threads.threads.first { $0.id == topicID }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(verbatim: "Where I left off")
+                .font(.headline)
+            Text(verbatim: Self.leftOff(topic))
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var leftOffView: some View {

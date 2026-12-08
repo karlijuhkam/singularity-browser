@@ -94,6 +94,25 @@ extension AppTests {
         #expect(!state.pluginPanelCommandEnabled)
     }
 
+    /// The topic agent shipped with the app is offered in the topic view while no plugin with
+    /// `topics` is installed; a bare debug binary (nothing shipped) offers nothing.
+    @Test func theShippedTopicAgentIsOfferedUntilAdded() async throws {
+        MainRunLoopGuard.start
+        let root = TestAppState.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let state = TestAppState.make(root: root)
+        defer { TestAppState.shutDown(state) }
+        try await waitUntil("the first scan") { state.plugins.firstScanDone }
+        let folder = URL(fileURLWithPath: "/nonexistent")
+        state.bundledPlugins = []
+        #expect(!state.topicAgentNeedsSetup)
+        state.bundledPlugins = [BundledPlugin(id: "assistant", name: "Assistant", summary: "", folder: folder, panelTitle: "Assistant")]
+        #expect(!state.topicAgentNeedsSetup)
+        state.bundledPlugins.append(BundledPlugin(id: "topic-agent", name: "Topic agent", summary: "", folder: folder,
+                                                  panelTitle: "Topic", topics: true))
+        #expect(state.topicAgentNeedsSetup)
+    }
+
     /// With a panel plugin installed, the toggle is about that one, whatever the app ships.
     @Test func anInstalledPanelPluginWinsOverTheOffer() async throws {
         let ws = try PanelWorkspace()

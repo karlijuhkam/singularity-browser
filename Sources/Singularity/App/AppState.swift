@@ -528,6 +528,8 @@ final class AppState {
         guard !showsOverview(in: frontWindowID) else { return false }
         // In topic mode with the stage closed only the stream is on screen.
         if windowMode(in: frontWindowID) == .topics, !stageIsOpen(in: frontWindowID) { return false }
+        // A tab in no topic is only named on the stage ("Not in this topic"), never drawn.
+        if outsideTab(in: frontWindowID) != nil { return false }
         return selectedSpace?.visibleTabIDs.contains(tabID) ?? false
     }
 
@@ -1042,9 +1044,11 @@ final class AppState {
     /// user doing anything, so the user-driven callers (the palette) close the flow themselves.
     func openInNewTab(_ url: URL, spaceID: UUID? = nil, target: TabTarget = .front) {
         guard let spaceID = spaceID ?? selectedSpaceID else { return }
-        let tab = BrowserTab.web(url)
+        var tab = BrowserTab.web(url)
         switch resolve(target) {
         case .front:
+            // Topic mode: into the window's topic, so the window stays in topics and shows it.
+            tab.folderID = frontTopicFolder(for: spaceID)
             mutateSpace(spaceID) {
                 $0.append(tab)
                 $0.selectedTabID = tab.id
@@ -1067,11 +1071,18 @@ final class AppState {
         closeWelcome()
         leaveOverview()
         guard let spaceID = selectedSpaceID, let space = space(spaceID) else { return }
-        if let homeID = HomeRules.reusableHome(in: space) {
+        // Topic mode: the home is made in (or reused from) the window's topic, never among the
+        // classic tabs, so the window stays in topics and the home goes on the stage.
+        let topicFolder = frontTopicFolder(for: spaceID)
+        let reusable = topicFolder == nil
+            ? HomeRules.reusableHome(in: space, excludedFolders: topicFolderIDs(in: space))
+            : space.tabs.first { $0.isHome && $0.folderID == topicFolder }?.id
+        if let homeID = reusable {
             selectTab(homeID)
             return
         }
-        let tab = BrowserTab.home()
+        var tab = BrowserTab.home()
+        tab.folderID = topicFolder
         if let current = space.selectedTabID { previousTabBySpace[spaceID] = current }
         mutateSpace(spaceID) {
             $0.append(tab)
@@ -1207,7 +1218,10 @@ final class AppState {
 
     /// Opens a URL in a background tab right after `sourceTabID` (Cmd+click on a link).
     func openInBackgroundTab(_ url: URL, spaceID: UUID, after sourceTabID: UUID) {
-        mutateSpace(spaceID) { $0.insert(BrowserTab.web(url), after: sourceTabID) }
+        var tab = BrowserTab.web(url)
+        // A link from a topic's page stays in that topic (classic folders keep the Tabs section).
+        tab.folderID = space(spaceID).flatMap { topicFolder(holding: sourceTabID, in: $0) }
+        mutateSpace(spaceID) { $0.insert(tab, after: sourceTabID) }
     }
 
     /// Loads a URL in the selected web tab, or in a new tab if no web tab is selected. A selected
@@ -1812,6 +1826,10 @@ final class AppState {
         // the Assistant too). Spaces with Topics off keep classic's place (the Tabs section).
         if fromAgent, let space = space(spaceID), space.topicsEnabled, let source = space.tab(sourceTabID) {
             tab.folderID = space.folderShowing(source)
+        } else if let space = space(spaceID) {
+            // The owner's pop-up from a topic's page stays in that topic: the window stays in topics
+            // and shows it on the stage. Classic folders keep classic's place.
+            tab.folderID = topicFolder(holding: sourceTabID, in: space)
         }
         mutateSpace(spaceID) {
             $0.insert(tab, after: sourceTabID)

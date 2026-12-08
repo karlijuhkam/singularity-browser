@@ -60,6 +60,14 @@ struct TopicView: View {
                 Text(verbatim: "Write a ticket, a PR link or a few words.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                if let outside = state.outsideTab(in: windowID) {
+                    // A tab in no topic was asked for with no topic open (⌘T, a Go to): never drawn
+                    // nowhere without a word; the owner can look at it in classic.
+                    Divider().frame(maxWidth: 420).padding(.vertical, 8)
+                    Text(verbatim: InboxText.clean(outside.displayTitle, limit: 120) + " is not in a topic")
+                        .foregroundStyle(.secondary)
+                    Button("Show in Classic") { state.setWindowMode(.classic, in: windowID) }
+                }
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -130,7 +138,14 @@ private struct TopicStage: View {
     var body: some View {
         let stageID = state.stageTabID(in: windowID)
         ZStack(alignment: .topTrailing) {
-            if let stageID, let tab = space.tab(stageID) {
+            if let visitor = state.outsideTab(in: windowID) {
+                // A tab in no topic was asked for (the inbox's Go to, the palette): the window stays
+                // in topics; the owner chooses to look at it in classic or bring it into this topic.
+                StageNote(title: visitor.displayTitle, line: "Not in this topic", button: "Move to This Topic",
+                          action: { state.moveOutsideTabIntoTopic(in: windowID) },
+                          secondButton: "Show in Classic",
+                          secondAction: { state.setWindowMode(.classic, in: windowID) })
+            } else if let stageID, let tab = space.tab(stageID) {
                 if state.stageShownElsewhere(in: windowID) {
                     ShownElsewhere(tab: tab)
                 } else if state.shownTab(in: windowID)?.id == stageID {
@@ -180,6 +195,8 @@ private struct StageNote: View {
     let line: String
     let button: String?
     let action: () -> Void
+    var secondButton: String? = nil
+    var secondAction: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 10) {
@@ -191,7 +208,10 @@ private struct StageNote: View {
             }
             Text(verbatim: line)
                 .foregroundStyle(.secondary)
-            if let button { Button(button, action: action) }
+            HStack(spacing: 8) {
+                if let secondButton { Button(secondButton, action: secondAction) }
+                if let button { Button(button, action: action) }
+            }
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -129,7 +129,7 @@ import Testing
         #expect(TopicRules.plainMarkdown("2 * 3 = 6, my_var_name, a*") == "2 * 3 = 6, my_var_name, a*")
     }
 
-    @Test func stripPutsOneOffLastAndSkipsHome() {
+    @Test func stripPutsOneOffLastAndKeepsHome() {
         var w = world()
         let sub = Folder(name: "Sub", parentID: w.folder.id)
         w.space.folders.append(sub)
@@ -143,8 +143,8 @@ import Testing
         let row = TerminalBoard.Row(state: .done, since: now)
         let items = TopicRules.strip(folderID: w.folder.id, space: w.space, board: [inSub.id: row])
         // sidebar order shows a folder's subfolders first, then its own tabs
-        #expect(items.map(\.tabID) == [inSub.id, kept.id, oneOff.id])
-        #expect(items.map(\.isOneOff) == [false, false, true])
+        #expect(items.map(\.tabID) == [inSub.id, kept.id, home.id, oneOff.id])
+        #expect(items.map(\.isOneOff) == [false, false, false, true])
         #expect(items[0].board == row)
         #expect(items[1].board == nil)
         #expect(items[0].title == "Terminal")

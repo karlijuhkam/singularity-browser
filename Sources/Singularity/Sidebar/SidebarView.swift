@@ -29,6 +29,11 @@ struct SidebarView: View {
                         // buttons are never there together: one is for web pages, one for artifacts.
                         AppPanelButton()
                     }
+                    if state.topicsAvailable(in: windowID) {
+                        // Classic and topics are two ways to use the Space: the owner switches here
+                        // (or ⌃⌘T); nothing else changes the mode.
+                        WindowModeSwitch()
+                    }
                     if state.windowMode(in: windowID) == .topics {
                         // Topic mode: the Space's topics in the tab list's place (the rail stays).
                         TopicSidebar()
@@ -582,5 +587,26 @@ private struct NewTabButton: View {
         }
         .buttonStyle(.plain)
         .help("New Tab (⌘T)")
+    }
+}
+
+/// The sidebar's Classic | Topics switch, shown while the window's Space has Topics on. The same as
+/// View → Topics/Classic (⌃⌘T): the mode is saved with the window.
+struct WindowModeSwitch: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.browserWindowID) private var windowID
+
+    var body: some View {
+        Picker("View", selection: Binding(
+            get: { state.windowMode(in: windowID) },
+            set: { state.setWindowMode($0, in: windowID) }
+        )) {
+            Text("Classic").tag(WindowMode.classic)
+            Text("Topics").tag(WindowMode.topics)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .help("Classic or topics for this window (⌃⌘T)")
+        .padding(.horizontal, 4)
     }
 }

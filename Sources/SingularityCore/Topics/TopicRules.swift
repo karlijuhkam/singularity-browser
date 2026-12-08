@@ -99,10 +99,10 @@ public enum TopicRules {
     }
 
     /// The folder's tabs (and its subfolders') in sidebar order, kept ones first, one-off last.
-    /// Home tabs are left out.
+    /// A home tab in the folder is an item too: ⌘T in topic mode makes the home inside the topic.
     public static func strip(folderID: UUID, space: Space, board: [UUID: TerminalBoard.Row]) -> [TopicItem] {
         let inFolder = Set(ThreadRules.tabs(inFolder: folderID, of: space))
-        let items = space.tabsInSidebarOrder.filter { inFolder.contains($0.id) && !$0.isHome }.map { tab in
+        let items = space.tabsInSidebarOrder.filter { inFolder.contains($0.id) }.map { tab in
             TopicItem(tabID: tab.id, kind: tab.kind, title: tab.displayTitle, isOneOff: tab.isOneOff, board: board[tab.id])
         }
         return items.filter { !$0.isOneOff } + items.filter(\.isOneOff)

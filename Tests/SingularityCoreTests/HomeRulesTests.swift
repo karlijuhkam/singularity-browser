@@ -46,6 +46,20 @@ import Testing
         #expect(HomeRules.reusableHome(in: space) == home.id)
     }
 
+    /// A topic's own home is never classic ⌘T's: it is skipped for the first home outside topics.
+    @Test func reusableHomeSkipsExcludedFolders() {
+        var (space, _) = makeSpace()
+        let topic = UUID()
+        var inTopic = BrowserTab.home()
+        inTopic.folderID = topic
+        space.append(inTopic)
+        #expect(HomeRules.reusableHome(in: space, excludedFolders: [topic]) == nil)
+        let loose = BrowserTab.home()
+        space.append(loose)
+        #expect(HomeRules.reusableHome(in: space, excludedFolders: [topic]) == loose.id)
+        #expect(HomeRules.reusableHome(in: space) == inTopic.id)
+    }
+
     @Test func replaceKeepsPositionFolderAndPin() {
         var (space, t) = makeSpace()
         let folderID = UUID()

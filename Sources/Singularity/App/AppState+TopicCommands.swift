@@ -41,7 +41,7 @@ extension AppState {
     /// Page commands (Find, Reload, Zoom, Print…) have no page in front while the topic view's
     /// stage is closed (the stage tab is only hidden, it still answers `frontController`).
     func pageCommandsAvailable(in windowID: UUID?) -> Bool {
-        windowMode(in: windowID) != .topics || stageIsOpen(in: windowID)
+        windowMode(in: windowID) != .topics || (stageIsOpen(in: windowID) && outsideTab(in: windowID) == nil)
     }
 
     // MARK: - Above and below

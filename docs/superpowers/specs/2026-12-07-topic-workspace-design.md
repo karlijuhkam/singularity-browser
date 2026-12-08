@@ -271,8 +271,17 @@ Plan 1 built the topic view (no agent). It overrides the design where they diffe
   "Shown in another window" placeholder (with a button to bring it here); a window in topic mode never
   shows a tab outside its topic on the stage. The snapshot card is plan 2's.
 - **Selecting in a topic-mode window:** a selection in the current topic goes onto the stage; a tab in
-  another topic enters that topic; a tab in no topic (including a ⌘T home) switches the window to
-  classic. One-off pages inside a topic are plan 3.
+  another topic enters that topic. **Owner correction (2026-12-08, 0.23.1): classic and topics are two
+  ways to use the browser; only the owner switches** (the sidebar's Classic | Topics switch, or ⌃⌘T).
+  A tab in no topic (the inbox's Go to, the palette) keeps the window in topics: the stage names it
+  ("Not in this topic") with Show in Classic and Move to This Topic. In topic mode ⌘T makes (or
+  reuses) a home inside the topic, an address from the palette opens in the topic, and a link or
+  pop-up opened from a topic's page stays in that topic; a home in a topic folder is a strip item.
+  One-off pages inside a topic are plan 3.
+- **The shipped topic agent is offered where it is missing** (0.23.1): while no plugin with `topics`
+  is installed (or the shipped one waits for approval), the stream column shows "Add the topic agent"
+  (the same Add / Review… row as Settings → Plugins) above "Where I left off", and Edit Space shows the
+  row under the Topics switch.
 - **Sidebar groups** are ordered waiting on you / waiting on others / agent working (only "waiting on
   you" is open by default; collapsed groups are stored as `AppSettings.collapsedTopicGroups`). The
   terminal pill is accent while working, orange when it needs you, green when done, grey otherwise.

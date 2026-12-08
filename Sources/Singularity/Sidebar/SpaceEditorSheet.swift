@@ -43,6 +43,10 @@ struct SpaceEditorSheet: View {
                     }
                 }
                 if topicsEnabled {
+                    if state.topicAgentNeedsSetup {
+                        // Without it a topic has no chat: offered where Topics is switched on.
+                        TopicAgentOffer(explains: false)
+                    }
                     TextField("Claude account folder", text: $claudeFolder, prompt: Text("Default (~/.claude)"))
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Connectors for topics")

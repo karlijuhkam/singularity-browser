@@ -227,19 +227,67 @@ extension AppTests {
         #expect(f.state.topicStrip(in: nil).contains { $0.tabID == made.id })
     }
 
-    /// The inbox's Go to a tab in no topic: the window goes back to classic, which shows it.
-    @Test func goToTabOutsideTopicShowsIt() async throws {
+    /// The inbox's Go to a tab in no topic: the window stays in topics (only the owner switches
+    /// modes); the stage names the tab with "Show in Classic" and "Move to This Topic".
+    @Test func goToTabOutsideTopicStaysInTopics() async throws {
         let f = try make()
         defer { finish(f) }
         try await enterTopic(f, stage: f.page)
+        f.state.closeStage(in: nil)
         f.state.inbox.goToTerminal(tabID: f.loose, spaceID: f.workID)
         #expect(f.state.selectedSpace?.selectedTabID == f.loose)
-        #expect(f.state.windowMode(in: nil) == .classic)
-        #expect(f.state.browserLayout(in: nil) == .classic)
-        let (window, host) = try await render(f)
-        defer { close(window) }
-        #expect(hasTabList(host))
-        #expect(panes(host).count == 1) // the loose page, drawn
+        #expect(f.state.windowMode(in: nil) == .topics)
+        #expect(f.state.stageIsOpen(in: nil))
+        #expect(f.state.outsideTab(in: nil)?.id == f.loose)
+        // Named, not drawn: not on screen (its prompts reach the inbox), no page commands.
+        #expect(!f.state.isTabOnScreen(f.loose))
+        #expect(!f.state.pageCommandsAvailable(in: nil))
+        // Move to This Topic: it joins the topic and goes on the stage.
+        f.state.moveOutsideTabIntoTopic(in: nil)
+        #expect(f.work.tab(f.loose)?.folderID == f.folderID)
+        #expect(f.state.outsideTab(in: nil) == nil)
+        #expect(f.state.stageTabID(in: nil) == f.loose)
+        #expect(f.state.windowMode(in: nil) == .topics)
+    }
+
+    /// ⌘T in topic mode: the home is made in the topic and goes on the stage; the window stays.
+    @Test func newTabInTopicModeStaysInTopic() async throws {
+        let f = try make()
+        defer { finish(f) }
+        try await enterTopic(f, stage: f.page)
+        f.state.openHome()
+        let home = try #require(f.work.tabs.first { $0.isHome })
+        #expect(home.folderID == f.folderID)
+        #expect(f.state.windowMode(in: nil) == .topics)
+        #expect(f.state.stageTabID(in: nil) == home.id)
+        // ⌘T again reuses the topic's home, not one among the classic tabs.
+        f.state.openHome()
+        #expect(f.work.tabs.filter(\.isHome).count == 1)
+        // An address from the palette lands in the topic too.
+        f.state.openInNewTab(URL(string: "about:blank#x")!)
+        #expect(f.state.selectedSpace?.selectedTab?.folderID == f.folderID)
+        #expect(f.state.windowMode(in: nil) == .topics)
+        // Classic ⌘T never jumps into the topic's home: it makes the Space's own.
+        f.state.setWindowMode(.classic, in: nil)
+        f.state.openHome()
+        let selected = try #require(f.state.selectedSpace?.selectedTab)
+        #expect(selected.isHome && selected.id != home.id && selected.folderID == nil)
+    }
+
+    /// A link opened from a topic's page (Cmd-click) stays in that topic; from a classic tab it
+    /// stays in the Tabs section, as before.
+    @Test func linkFromTopicPageStaysInTopic() async throws {
+        let f = try make()
+        defer { finish(f) }
+        try await enterTopic(f, stage: f.page)
+        let before = Set(f.work.tabs.map(\.id))
+        f.state.openInBackgroundTab(URL(string: "about:blank#a")!, spaceID: f.workID, after: f.page)
+        let made = try #require(f.work.tabs.first { !before.contains($0.id) })
+        #expect(made.folderID == f.folderID)
+        let before2 = Set(f.work.tabs.map(\.id))
+        f.state.openInBackgroundTab(URL(string: "about:blank#b")!, spaceID: f.workID, after: f.loose)
+        let made2 = try #require(f.work.tabs.first { !before2.contains($0.id) })
+        #expect(made2.folderID == nil)
     }
 
     /// Go to a tab of another topic of the Space: the window enters that topic with it on the stage.
