@@ -394,6 +394,10 @@ struct TopicProgramTests {
         log.move(to: 60)
         rig.state.checkTopicRefresh()
         #expect(log.events.count == 1)
+        // Alpha stays shown and is never left: no second event, also past the 10 minutes.
+        log.move(to: 700)
+        rig.state.threadLeaveTick()
+        #expect(log.events.count == 1)
         // Beta was never shown 5 s: nothing for it.
         #expect(!log.events.contains { $0.topic == rig.beta })
     }

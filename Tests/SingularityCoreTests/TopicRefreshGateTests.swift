@@ -28,9 +28,26 @@ import Testing
         #expect(gate.due(now: enteredAt.addingTimeInterval(300)).isEmpty)
         // At +11 min it again.
         #expect(gate.due(now: enteredAt.addingTimeInterval(660)) == [last])
+        // Shown on and on, never left: no second event for the same visit.
+        #expect(gate.due(now: enteredAt.addingTimeInterval(1300)).isEmpty)
+        #expect(gate.due(now: enteredAt.addingTimeInterval(5000)).isEmpty)
         // Nothing while no topic is shown.
         gate.left(last, at: enteredAt.addingTimeInterval(700))
         #expect(gate.due(now: enteredAt.addingTimeInterval(2000)).isEmpty)
+    }
+
+    @Test func oneEventPerVisit() {
+        var gate = TopicRefreshGate()
+        let topic = UUID()
+        gate.entered(topic, at: t0)
+        #expect(gate.due(now: t0.addingTimeInterval(5)) == [topic])
+        // Never left: nothing at +11 min, nor later.
+        #expect(gate.due(now: t0.addingTimeInterval(660)).isEmpty)
+        #expect(gate.due(now: t0.addingTimeInterval(3600)).isEmpty)
+        // Entered again (even with no leave in between from another topic) is a new visit.
+        gate.left(topic, at: t0.addingTimeInterval(3601))
+        gate.entered(topic, at: t0.addingTimeInterval(3700))
+        #expect(gate.due(now: t0.addingTimeInterval(3705)) == [topic])
     }
 
     @Test func lastLookIsTheLastLeave() {
