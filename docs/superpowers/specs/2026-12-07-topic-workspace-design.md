@@ -331,7 +331,7 @@ plugin `Plugins/topic-agent/` ("Topic Agent"). It overrides the design where the
   permissionMode: "default",   // else the account's defaultMode (or auto) could run a connector write
   includePartialMessages: true,
   systemPrompt: { type: "preset", preset: "claude_code", append: TOPIC_SYSTEM_PROMPT },
-  cwd,                          // the topic folder's project, as the app resolved it
+  cwd,                          // the topic folder's project, else <data>/topics/<id>/work (R-39), as the app resolved it
   resume,                       // the topic's stored session id, when there is one
 }
 ```
@@ -343,6 +343,11 @@ set: the app sets it from the Space (removed for the default account). Connector
 first run: `tools: []`, `allowedMcpServers` `[{ serverName: "singularity" }, { serverUrl: "https://*" }]`,
 every call denied, no prompt turn, closed once `mcpServerStatus()` answered (30 s at most); its list
 goes to `singularity.topic.reportConnectors`.
+
+**The working folder** (R-39). A topic whose folder has a project starts there. One without (or with a
+project that isn't a folder) starts in its own `<plugin data>/topics/<topic id>/work`, which the app
+makes empty when missing and never empties; never the plugin's data folder, where every topic's
+`conversation.json` is kept. `topic.context` reports it as `cwd`.
 
 **The connector card rule** (R-27, R-34, R-35). A tool of the door and `Skill` pass (the door does its
 own checks). Any other MCP tool is a connector call. It runs **without a card** only when all hold:
@@ -359,20 +364,29 @@ own checks). Any other MCP tool is a connector call. It runs **without a card** 
   `reject`) (R-34);
 - the name is plain ASCII (any other character → card).
 
-Everything else is a **card in the topic's stream page**: Allow once / Deny, answerable only by that
+Anything that is not an MCP call, `Skill` or a door tool (a stray `Bash`, `Write` or `Edit`, which
+`tools` doesn't offer anyway) is **denied**, not carded. Every other connector call is a **card in the topic's stream page**: Allow once / Deny, answerable only by that
 topic's page, once; unanswered after 300 s it is denied, and stopping the run (Stop, idle, New Chat,
 making room, the app ending the program) denies its open cards. The card shows a 300-character
 summary and the whole raw input, every invisible, format, bidi, tag or control character made visible
 as `\u{XXXX}`; Allow sends exactly the raw input the shown text encodes (R-33). An input whose shown
 text is over 20 000 characters is denied without a card ("too large to show", R-29).
 
-**The file-read rule** (R-36, R-37). Read, Grep and Glob run without a card only inside the topic's
-working folder, the threads folder and the Space account's config folder; anywhere else → card.
-The plugin's sandbox can't follow the owner's symlinks, so the app resolves: `topic.context` returns
-the roots already resolved, and `singularity.topic.resolvePath(topicID, path)` gives the real path
-(nearest existing ancestor with symlinks followed, then the rest; refused for a relative path).
-Any resolve failure → card. Grep and Glob patterns containing `{` or `..`, or starting with `/` or
-`~`, → card. A Grep or Glob without a path → card.
+**The file-read rule** (R-36, R-37, R-40, R-41). Read, Grep and Glob run without a card only inside the
+topic's **read roots**, and the app decides (`TopicReadRoots`): its working folder (above), its own
+thread file (not the threads folder: that holds every Space's thread and topic files), and from the
+Space account's folder only `CLAUDE.md`, `skills/`, `commands/`, `agents/` and `plugins/` (not
+`projects/` with its transcripts, history files or settings). The plugin's data folder, the threads
+folder and the account folder are **closed**: a path in one of them counts only when a root strictly
+inside that folder holds it, so a project that holds them (the home folder, say) doesn't open them,
+and a work folder made into a link is no root. Anywhere else → card.
+The plugin's sandbox can't follow the owner's symlinks and never gets a root or a resolved path:
+`singularity.topic.resolvePath(topicID, path)` answers only `{ inside }`, after the app resolved the
+path (nearest existing ancestor with symlinks followed, then the rest); every failure (not a topic,
+relative, `.` or `..`, a dangling link) is `false`, and the plugin asks on anything but a plain `true`.
+A Grep or Glob without a `path` searches the cwd and is judged as the cwd. Glob's `pattern` and Grep's
+`glob` containing `{` or `..`, or starting with `/` or `~`, → card (Grep's regex `pattern` is not a
+path and is not checked).
 
 **The agent select** (R-24). Every selection an agent causes (`work.close`'s neighbour pick,
 `topic_show`, `singularity.topic.stage`, any agent tool that moves a window's selection) goes through
@@ -403,6 +417,23 @@ Assistant" or the home's Ask row offers.
 
 **Known limits** (recorded, not fixed):
 
+- **The cards are not a sandbox (C-1, accepted as designed).** As the owner decided ("Topic agent"
+  above), the agent starts topic terminals with any command line and reads their output, without a
+  card. So through a terminal it can do what the cards stop its own tools from doing: write through
+  any connector of the Space's account (a `claude -p` started there), read any file the owner can,
+  reach the door as an outside agent (a `claude` in that terminal is not a child of the topic
+  program), and send data out (`curl`, `open`). The connector card, the file-read card and the topic
+  tab scope guard the agent's own tools; they are a convenience against mistakes, not a boundary
+  against a prompt-injected agent. The terminal shows as a pill in the strip, but nothing makes the
+  owner look at it before it runs. The release notes must say so.
+- **A topic can lose its agent on a new threads folder's first scan** (T6). After the threads folder
+  setting changes, the new `ThreadCenter` starts with an empty cache, so a topic file it can't read
+  on that first scan (an iCloud file not downloaded yet) looks gone and its agent is ended. The next
+  message starts it again and resumes the session. Code fix left for later.
+- **No-project topics moved to their own work folder** (R-39). A stored session made in the old
+  folder (the plugin's data folder) may not be found from the new one (Claude Code keeps sessions per
+  folder; not tried). If it isn't, the first message after the update starts a new conversation and
+  greys out the old messages (the plugin's resume-failed path), as for any lost session.
 - **The account's own `permissions.allow` rules** still apply (`settingSources: ["user"]`, R-4): a
   rule there can let a connector write run without our card.
 - **A skill's `allowed-tools`** (the owner's own SKILL.md frontmatter) can pre-approve tools while
