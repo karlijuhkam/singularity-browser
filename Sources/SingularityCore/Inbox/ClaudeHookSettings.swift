@@ -65,8 +65,10 @@ public enum ClaudeHookSettings {
     /// `<SINGULARITY_HOME>/claude-settings-<slug of the folder's name>.json`, so a test copy never
     /// writes an account's real file. `SINGULARITY_CLAUDE_SETTINGS` does not apply: it names the
     /// default account's file.
-    public static func file(configFolder: String, environment: [String: String], home: URL) -> URL {
-        let folder = ProgramTopicContext.expand(configFolder.trimmingCharacters(in: .whitespacesAndNewlines), home: home.path)
+    /// nil when the folder isn't absolute after `~` expansion (or holds a NUL): no account uses it.
+    public static func file(configFolder: String, environment: [String: String], home: URL) -> URL? {
+        guard let folder = ProgramTopicContext.absoluteFolder(
+            configFolder.trimmingCharacters(in: .whitespacesAndNewlines), home: home.path) else { return nil }
         let folderURL = URL(fileURLWithPath: folder, isDirectory: true)
         if let testHome = environment["SINGULARITY_HOME"], !testHome.isEmpty {
             let slug = Slug.make(from: folderURL.lastPathComponent)
@@ -77,14 +79,15 @@ public enum ClaudeHookSettings {
     }
 
     /// The Claude account folders of the Spaces that have Topics on: distinct, `~` expanded,
-    /// sorted. The default account (`~/.claude`, or none set) is left out: it is the existing row.
+    /// sorted. Folders the topic agent would reject (not absolute after expanding) are left out. The default account (`~/.claude`, or none set) is left out: it is the existing row.
     public static func accountFolders(_ spaces: [Space], home: URL) -> [String] {
         let defaultFolder = home.path + "/.claude"
         var found = Set<String>()
         for space in spaces where space.topicsEnabled {
             guard var folder = space.claudeConfigFolder?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !folder.isEmpty else { continue }
-            folder = ProgramTopicContext.expand(folder, home: home.path)
+            guard let absolute = ProgramTopicContext.absoluteFolder(folder, home: home.path) else { continue }
+            folder = absolute
             while folder.count > 1, folder.hasSuffix("/") { folder.removeLast() }
             if folder != defaultFolder { found.insert(folder) }
         }

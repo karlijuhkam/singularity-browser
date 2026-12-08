@@ -384,7 +384,7 @@ private struct AgentSettings: View {
     /// One installer per Claude account folder of the Spaces that have Topics on.
     private var accountInstallers: [(folder: String, installer: HookInstaller)] {
         ClaudeHookSettings.accountFolders(state.spaces, home: FileManager.default.homeDirectoryForCurrentUser)
-            .map { (folder: $0, installer: HookInstaller.account(folder: $0)) }
+            .compactMap { folder in HookInstaller.account(folder: folder).map { (folder: folder, installer: $0) } }
     }
 
     private func enabledBinding(_ space: Space) -> Binding<Bool> {

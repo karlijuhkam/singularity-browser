@@ -77,9 +77,17 @@ public struct ProgramTopicContext: Equatable, Sendable {
         guard let folder = configFolder?.trimmingCharacters(in: .whitespacesAndNewlines), !folder.isEmpty else {
             return .some(nil)
         }
-        let expanded = Self.expand(folder, home: home)
-        guard expanded.hasPrefix("/"), !expanded.contains("\u{0}") else { return nil }
+        guard let expanded = Self.absoluteFolder(folder, home: home) else { return nil }
         return .some(expanded)
+    }
+
+    /// The one rule for a Claude account folder: `~` expanded, and it must then be absolute with
+    /// no NUL; anything else (`claude-gwb`, `$HOME/.claude-gwb`) is nil. Shared by the topic agent
+    /// and the inbox hook rows, so both always mean the same folder.
+    public static func absoluteFolder(_ folder: String, home: String) -> String? {
+        let expanded = expand(folder, home: home)
+        guard expanded.hasPrefix("/"), !expanded.contains("\u{0}") else { return nil }
+        return expanded
     }
 }
 

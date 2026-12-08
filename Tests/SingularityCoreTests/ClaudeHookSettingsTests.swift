@@ -333,9 +333,9 @@ import Testing
     @Test func accountSettingsFileInTestCopy() {
         let home = URL(fileURLWithPath: "/Users/o")
         let env = ["SINGULARITY_HOME": "/tmp/sg-home", "SINGULARITY_CLAUDE_SETTINGS": "/tmp/default.json"]
-        #expect(ClaudeHookSettings.file(configFolder: "~/.claude-gwb", environment: env, home: home).path
+        #expect(ClaudeHookSettings.file(configFolder: "~/.claude-gwb", environment: env, home: home)?.path
                 == "/tmp/sg-home/claude-settings-claude-gwb.json")
-        #expect(ClaudeHookSettings.file(configFolder: "/Volumes/X/Work Acct", environment: env, home: home).path
+        #expect(ClaudeHookSettings.file(configFolder: "/Volumes/X/Work Acct", environment: env, home: home)?.path
                 == "/tmp/sg-home/claude-settings-work-acct.json")
     }
 
@@ -343,10 +343,16 @@ import Testing
         let home = URL(fileURLWithPath: "/Users/o")
         // SINGULARITY_CLAUDE_SETTINGS names the default account's file; it does not apply here.
         let env = ["SINGULARITY_CLAUDE_SETTINGS": "/tmp/default.json"]
-        #expect(ClaudeHookSettings.file(configFolder: "~/.claude-gwb", environment: env, home: home).path
+        #expect(ClaudeHookSettings.file(configFolder: "~/.claude-gwb", environment: env, home: home)?.path
                 == "/Users/o/.claude-gwb/settings.json")
-        #expect(ClaudeHookSettings.file(configFolder: "/Volumes/X/acct", environment: [:], home: home).path
+        #expect(ClaudeHookSettings.file(configFolder: "/Volumes/X/acct", environment: [:], home: home)?.path
                 == "/Volumes/X/acct/settings.json")
+    }
+
+    @Test func accountFileRefusesNonAbsoluteFolder() {
+        let home = URL(fileURLWithPath: "/Users/o")
+        #expect(ClaudeHookSettings.file(configFolder: "claude-gwb", environment: [:], home: home) == nil)
+        #expect(ClaudeHookSettings.file(configFolder: "$HOME/.claude-gwb", environment: ["SINGULARITY_HOME": "/tmp/h"], home: home) == nil)
     }
 
     @Test func accountFoldersDistinctSortedWithoutDefault() {
@@ -361,7 +367,9 @@ import Testing
                       space("B", topics: true, folder: "~/.claude-gwb/"),
                       space("C", topics: true, folder: nil),
                       space("D", topics: true, folder: "~/.claude"),
-                      space("E", topics: false, folder: "~/.claude-x")]
+                      space("E", topics: false, folder: "~/.claude-x"),
+                      space("R", topics: true, folder: "claude-rel"),
+                      space("H", topics: true, folder: "$HOME/.claude-h")]
         #expect(ClaudeHookSettings.accountFolders(spaces, home: home) == ["/Users/o/.claude-gwb"])
         let more = spaces + [space("F", topics: true, folder: "/Users/o/.claude-a")]
         #expect(ClaudeHookSettings.accountFolders(more, home: home) == ["/Users/o/.claude-a", "/Users/o/.claude-gwb"])

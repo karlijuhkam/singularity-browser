@@ -69,11 +69,13 @@ import SingularityCore
     }
 
     /// The installer for one Space's Claude account folder (`~` already expanded).
-    static func account(folder: String) -> HookInstaller {
+    /// nil for a folder that isn't absolute after `~` expansion (the topic agent rejects those too).
+    static func account(folder: String) -> HookInstaller? {
         let home = FileManager.default.homeDirectoryForCurrentUser
-        return HookInstaller(
-            settingsFile: ClaudeHookSettings.file(configFolder: folder, environment: ProcessInfo.processInfo.environment, home: home),
-            accountFolder: URL(fileURLWithPath: folder, isDirectory: true))
+        guard let absolute = ProgramTopicContext.absoluteFolder(folder, home: home.path),
+              let file = ClaudeHookSettings.file(configFolder: absolute, environment: ProcessInfo.processInfo.environment, home: home)
+        else { return nil }
+        return HookInstaller(settingsFile: file, accountFolder: URL(fileURLWithPath: absolute, isDirectory: true))
     }
 
     private var accountFolderMissing: Bool {
