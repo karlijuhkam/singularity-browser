@@ -86,6 +86,25 @@ pose as Singularity or an agent (the banner always leads with the site and the S
   undocumented and fragile. Rejected.
 - C. Title/favicon count only: no banner text. Kept as the number's source, not enough alone.
 
+## Builder's calls after the builder check (open to the owner's correction)
+- **Windows.** Selecting the favorite in any window clears its number and its inbox entry (as
+  "went to" for a terminal). A banner click works like an inbox Go (`showTab`): the front window
+  switches to the favorite's Space and shows it; a favorite on screen in another window moves to
+  the front one, as a click on any tab does today.
+- **Loading.** Favorites get their web view at launch with no window. Task 1 of the plan checks
+  that a windowless page keeps running timers and gets its socket messages. If it doesn't, the
+  favorites are kept in one invisible window that is off screen and never key. A crashed web
+  content process reloads the favorite, at most once a minute. A test copy (`SINGULARITY_HOME`)
+  loads favorites only when a test asks for it.
+- **The `site` entry** shows in the inbox panel and the tray count, with a banner. It doesn't show
+  on the Space home, in the overview, in the rail's "needs you", on topic dots or on the Dock
+  badge.
+- **The writer's proposals stand:** at most 12 favorites per Space, ⌘W closes nothing on a
+  favorite, and a `site` entry doesn't count in "needs you".
+- **Topic view and hidden sidebar:** the grid lives in the classic sidebar only. In focus mode
+  there's no grid, and a favorite is reached through the palette (favorites are listed as tabs
+  there). ⌃Tab skips favorites, as it skips topic tabs.
+
 ## Left to the builder
 - Tile drawing and drag details in SwiftUI (the List's drag rules in CLAUDE.md hold for the tab list;
   the grid is outside the List, like the Topics section).
