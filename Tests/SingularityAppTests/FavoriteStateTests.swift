@@ -138,6 +138,54 @@ extension AppTests {
         }
     }
 
+    final class Delay { var seconds: TimeInterval = 0.05 }
+
+    /// Offline at launch: the favorite's load fails onto the error page and is tried again with a
+    /// backoff (shortened here) until a page loads; then the retries stop.
+    @Test func aFailedLoadRetriesUntilAPageLoads() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let delay = Delay()
+        f.state.favoriteLoadRetryDelay = { _ in delay.seconds }
+        let id = f.tabs[1]
+        f.state.mutateSpace(f.workID) { $0.updateTab(id) { $0.kind = .web(url: URL(string: "http://127.0.0.1:9/")!) } }
+        #expect(f.state.addFavorite(id))
+        let controller = try #require(f.state.web.existingController(id))
+        try await waitUntil("two retries", limit: .seconds(15)) { controller.favoriteRetryLoads >= 2 }
+        // The network is back: the next retry loads the stored address and the retries stop.
+        delay.seconds = 0.3
+        try await waitUntil("the error page, settled", limit: .seconds(15)) {
+            controller.failedURL != nil && !controller.webView.isLoading
+        }
+        f.state.mutateSpace(f.workID) { $0.updateTab(id) { $0.kind = .web(url: f.server.url("/titled?t=Back")) } }
+        try await waitUntil("the page", limit: .seconds(15)) {
+            controller.webView.title == "Back" && !controller.webView.isLoading
+        }
+        let loads = controller.favoriteRetryLoads
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(controller.favoriteRetryLoads == loads)
+        #expect(controller.failedURL == nil)
+    }
+
+    /// Removed from Favorites while offline: nothing retries any more.
+    @Test func removingAFavoriteStopsItsRetries() async throws {
+        let f = try make()
+        defer { finish(f) }
+        f.state.favoriteLoadRetryDelay = { _ in 0.05 }
+        let id = f.tabs[1]
+        f.state.mutateSpace(f.workID) { $0.updateTab(id) { $0.kind = .web(url: URL(string: "http://127.0.0.1:9/")!) } }
+        #expect(f.state.addFavorite(id))
+        let old = try #require(f.state.web.existingController(id))
+        try await waitUntil("a retry", limit: .seconds(15)) { old.favoriteRetryLoads >= 1 }
+        f.state.removeFavorite(id, in: f.workID)
+        let oldLoads = old.favoriteRetryLoads
+        let new = f.state.web.existingController(id)
+        #expect(new !== old)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(old.favoriteRetryLoads == oldLoads)
+        #expect((new?.favoriteRetryLoads ?? 0) == 0)
+    }
+
     // MARK: - Loading
 
     @Test func loadFavoritesLoadsEverySpace() throws {

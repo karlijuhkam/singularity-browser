@@ -65,6 +65,8 @@ public enum Favorites {
     public static let bannerGap: TimeInterval = 5
     public static let bannersPerHour = 30
     public static let crashReloadGap: TimeInterval = 60
+    public static let loadRetryFirst: TimeInterval = 30
+    public static let loadRetryMax: TimeInterval = 300
 
     /// Hand-kept (no suffix-list dependency, plan ruling 1): hosts under these take three labels.
     private static let multiLabelSuffixes: Set<String> = [
@@ -145,6 +147,13 @@ public enum Favorites {
     public static func crashReloadDelay(lastReload: Date?, now: Date) -> TimeInterval {
         guard let last = lastReload else { return 0 }
         return max(0, crashReloadGap - now.timeIntervalSince(last))
+    }
+
+    /// How long a favorite whose load failed (offline at launch) waits before it loads its stored
+    /// address again: 30 s, doubling each time, at most 5 minutes. `attempt` counts the retries
+    /// since the last page that loaded.
+    public static func loadRetryDelay(attempt: Int) -> TimeInterval {
+        min(loadRetryFirst * Double(1 << min(max(attempt, 0), 10)), loadRetryMax)
     }
 
     /// Favorites load at launch unless a test home is set and loading is not asked for.

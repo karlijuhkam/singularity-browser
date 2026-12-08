@@ -106,6 +106,12 @@ final class WebTabController: NSObject {
     @ObservationIgnored private var lastCrashReload: Date?
     @ObservationIgnored private var lastFavoriteReload: Date?
     @ObservationIgnored private var favoriteReloadPending = false
+    /// A favorite whose load failed loads its stored address again later (`scheduleFavoriteRetry`).
+    @ObservationIgnored private var favoriteRetry: Task<Void, Never>?
+    /// Retries since the last page that loaded: picks the next delay.
+    @ObservationIgnored private var favoriteRetryAttempt = 0
+    /// Every retry that loaded, for tests.
+    @ObservationIgnored private(set) var favoriteRetryLoads = 0
     /// Console problems and failed requests of the page, for agents (`read_console`,
     /// `read_network`). Only filled for sites the owner switched on; see `PageCaptureScript`.
     @ObservationIgnored private var capture = PageCapture()
@@ -362,12 +368,15 @@ final class WebTabController: NSObject {
         let html = LoadErrorPage.html(url: url.absoluteString, message: nsError.localizedDescription)
         errorNavigationURL = url
         errorNavigation = webView.loadSimulatedRequest(URLRequest(url: url), responseHTML: html)
+        scheduleFavoriteRetry()
     }
     func goBack() { webView.goBack() }
     func goForward() { webView.goForward() }
 
     /// Called when the tab is closed.
     func tearDown() {
+        favoriteRetry?.cancel()
+        favoriteRetry = nil
         answerPendingModal(.dismiss)
         observations.forEach { $0.invalidate() }
         observations.removeAll()
@@ -570,7 +579,13 @@ extension WebTabController: WKNavigationDelegate {
 
     /// Content of a new page started arriving: the error page (if any) is gone.
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
-        if navigation !== errorNavigation { failedURL = nil }
+        if navigation !== errorNavigation {
+            failedURL = nil
+            // A page loaded: a favorite's retries (if any) stop and start over from 30 s.
+            favoriteRetry?.cancel()
+            favoriteRetry = nil
+            favoriteRetryAttempt = 0
+        }
         hasCommittedPage = true
         agentFrames.reset() // a new main-frame page: frame refs from before mean nothing
         pageCommitted()
@@ -677,6 +692,27 @@ extension WebTabController: WKNavigationDelegate {
 }
 
 extension WebTabController {
+    /// A favorite's load failed (offline at launch, say) and the error page is going up: load the
+    /// stored address again after `Favorites.loadRetryDelay` (30 s, doubling, at most 5 minutes),
+    /// but only if then it is still a favorite and still on the error page. A page that loads
+    /// stops the retries (`didCommit`), and so do a rebuild or a close (`tearDown`). One waits at a time.
+    fileprivate func scheduleFavoriteRetry() {
+        guard favoriteRetry == nil, let state, state.space(spaceID)?.tab(tabID)?.isFavorite == true else { return }
+        let delay = state.favoriteLoadRetryDelay(favoriteRetryAttempt)
+        favoriteRetry = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, !Task.isCancelled else { return }
+            self.favoriteRetry = nil
+            // `failedURL` is set when the error page finished; `errorNavigation` while it loads.
+            guard self.failedURL != nil || self.errorNavigation != nil,
+                  let tab = self.state?.space(self.spaceID)?.tab(self.tabID), tab.isFavorite,
+                  let url = tab.url else { return }
+            self.favoriteRetryAttempt += 1
+            self.favoriteRetryLoads += 1
+            self.webView.load(URLRequest(url: url))
+        }
+    }
+
     /// Reloads a crashed favorite after `Favorites.crashReloadDelay`; one reload waits at a time.
     fileprivate func reloadFavoriteAfterCrash() {
         guard !favoriteReloadPending else { return }

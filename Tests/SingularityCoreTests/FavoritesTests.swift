@@ -113,6 +113,12 @@ import Testing
         #expect(Favorites.crashReloadDelay(lastReload: now.addingTimeInterval(-10), now: now) == 50)
     }
 
+    @Test func loadRetryBacksOffToFiveMinutes() {
+        let delays = (0..<8).map { Favorites.loadRetryDelay(attempt: $0) }
+        #expect(delays == [30, 60, 120, 240, 300, 300, 300, 300])
+        #expect(Favorites.loadRetryDelay(attempt: 1_000) == 300)
+    }
+
     @Test func loadsAtLaunchRules() {
         #expect(Favorites.loadsAtLaunch(environment: [:]))
         #expect(!Favorites.loadsAtLaunch(environment: ["SINGULARITY_HOME": "/tmp/x"]))

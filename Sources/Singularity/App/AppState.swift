@@ -87,6 +87,9 @@ final class AppState {
     @ObservationIgnored var topicFollowPaused = false
     /// Favorites were loaded for this run (`loadFavoritesAtLaunch` loads once).
     @ObservationIgnored var favoritesLoadedAtLaunch = false
+    /// How long a favorite whose load failed waits before loading its stored address again, by
+    /// retry number (`Favorites.loadRetryDelay`). Tests shorten it.
+    @ObservationIgnored var favoriteLoadRetryDelay: (Int) -> TimeInterval = Favorites.loadRetryDelay(attempt:)
     /// Asks before closing terminals with a program in front (a tab, a topic): title, warning.
     /// Tests replace it: no real alert.
     @ObservationIgnored var askToCloseTerminals: @MainActor (_ title: String, _ warning: String) -> Bool
