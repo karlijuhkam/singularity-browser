@@ -20,9 +20,11 @@
 //   - `permissionMode: "default"`: left out, the program would take the account's
 //     `permissions.defaultMode`, or auto mode, and a connector write could run without our card.
 //   - `canUseTool` (toolDecision below): Skill and the door pass (the door does its own checks);
-//     Read/Grep/Glob pass inside the topic's cwd, the threads folder and the account's folder
-//     (R-36), every path resolved by the app (`singularity.topic.resolvePath`, R-37: this sandbox
-//     can't follow the owner's symlinks); a connector tool passes only when its name reads like a read (R-27, R-34) and its
+//     Read/Grep/Glob pass only when the app says the path is inside the topic's read roots
+//     (`singularity.topic.resolvePath` → `{ inside }`, R-36, R-37, R-40, R-41: its cwd, its own thread
+//     file, the account's CLAUDE.md, skills, commands, agents and plugins; the app resolves the path,
+//     which this sandbox can't, and this file never sees a resolved path); a Grep or Glob without a
+//     `path` searches the cwd and is judged as the cwd; a connector tool passes only when its name reads like a read (R-27, R-34) and its
 //     server is a chosen connector (R-35); every other such call waits for the owner's card in the
 //     stream page (R-28, R-33); anything else is denied. Nothing is in `allowedTools`, so every call
 //     that asks comes to this one function (an entry there would answer before it).
@@ -145,12 +147,6 @@ export function chosenServerNames(discovered: { name: string; url: string }[] | 
   return names;
 }
 
-/** Whether `target` is `root` or inside it (both absolute, resolved): a separator-aware prefix check. */
-export function insideRoot(target: string, root: string): boolean {
-  if (!target.startsWith("/") || !root.startsWith("/")) return false;
-  return target === root || target.startsWith(root.endsWith("/") ? root : root + "/");
-}
-
 /**
  * Whether a Glob `pattern` or Grep `glob` could reach past its `path` (R-36, R-37): absolute, from
  * "~", with ".." or with a "{" (a brace list can hold ".."). Such a call asks.
@@ -161,38 +157,34 @@ export function patternMayLeave(value: unknown): boolean {
 }
 
 /**
- * Whether a Read, Grep or Glob call stays inside `scope.readRoots` (R-36, R-37): its `file_path`
- * (Read) or `path` (Grep, Glob) is absolute and, resolved by the app (`scope.resolve`: symlinks
- * followed, which this sandbox can't do), inside one of the roots (resolved by the app too). A
- * missing or relative path, a refused or failed resolve, or a pattern that may leave asks.
+ * Whether a Read, Grep or Glob call stays inside the topic's read roots (R-36, R-37, R-40, R-41): its
+ * `file_path` (Read) or `path` (Grep, Glob; none means the cwd, as Claude Code reads it) is absolute
+ * and the app answers `inside: true` for it (`scope.inside`). A relative path, a missing cwd, a
+ * pattern that may leave, or any answer but a plain `true` (false, a failure) asks.
  */
 export async function fileCallInside(toolName: string, input: Record<string, unknown>, scope: ToolScope): Promise<boolean> {
-  const path = toolName === "Read" ? input.file_path : input.path;
+  const path = toolName === "Read" ? input.file_path : input.path === undefined ? scope.cwd : input.path;
   if (typeof path !== "string" || !path.startsWith("/") || path.includes("\0")) return false;
   if (toolName === "Glob" && patternMayLeave(input.pattern)) return false;
   if (toolName === "Grep" && patternMayLeave(input.glob)) return false;
-  const roots = scope.readRoots.filter((root) => typeof root === "string" && root.startsWith("/"));
-  if (roots.length === 0) return false;
-  let target: string | null = null;
   try {
-    target = await scope.resolve(path);
+    return (await scope.inside(path)) === true;
   } catch {
-    target = null;
+    return false;
   }
-  if (typeof target !== "string") return false;
-  return roots.some((root) => insideRoot(target!, root));
 }
 
 /**
- * What a run knows when it decides: the chosen connectors' server names, the folders it may read
- * (as the app resolved them) and the app's path resolver (null when it refused or failed).
+ * What a run knows when it decides: the chosen connectors' server names, the run's cwd (what a
+ * Grep or Glob without a path searches) and the app's answer whether a path is inside the topic's
+ * read roots (`singularity.topic.resolvePath`; false for any failure).
  */
-export type ToolScope = { chosenServers: Set<string>; readRoots: string[]; resolve: (path: string) => Promise<string | null> };
+export type ToolScope = { chosenServers: Set<string>; cwd?: string; inside: (path: string) => Promise<boolean> };
 
 /**
  * What canUseTool does with a call: run it, ask the owner on a card, or refuse it.
  * - Skill and the door run (the door does its own checks).
- * - Read, Grep and Glob run inside the scope's folders, else ask (R-36).
+ * - Read, Grep and Glob run where the app says the path is inside the topic's roots, else ask (R-36, R-41).
  * - Any other MCP server's tool runs only when connectorCallNeedsCard says it is a read and its
  *   server is a chosen connector (R-35); else asks.
  * - Everything else is refused. Without a scope, every read asks.

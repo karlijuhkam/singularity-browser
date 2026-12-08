@@ -246,24 +246,121 @@ public enum TopicCards {
 
 extension ProgramTopicContext {
     /// The folder a topic's program starts in: the topic folder's project (`~` expanded) while it
-    /// is a folder, else the plugin's data folder. `PluginProcess` starts programs here, and
+    /// is a folder, else the topic's own folder `<dataFolder>/topics/<topic id>/work` (R-39), made
+    /// here (empty, 0700) when missing and never emptied. Never the data folder itself: every
+    /// topic's conversation lives under it. `PluginProcess` starts programs here, and
     /// `singularity.topic.context` reports it.
-    public func directory(home: String, dataFolder: String) -> String {
+    public func directory(home: String, dataFolder: String, topicID: UUID) -> String {
         if let project = workingDirectory.map({ Self.expand($0, home: home) }) {
             var isDirectory: ObjCBool = false
             if FileManager.default.fileExists(atPath: project, isDirectory: &isDirectory), isDirectory.boolValue {
                 return project
             }
         }
-        return dataFolder
+        let work = Self.workFolder(dataFolder: dataFolder, topicID: topicID)
+        try? FileManager.default.createDirectory(atPath: work, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        return work
+    }
+
+    /// `<dataFolder>/topics/<topic id, lower case>/work`: beside the plugin's `topics/<id>/`
+    /// conversation folder (the plugin names it in lower case), not inside what it keeps there.
+    public static func workFolder(dataFolder: String, topicID: UUID) -> String {
+        (dataFolder.hasSuffix("/") ? String(dataFolder.dropLast()) : dataFolder)
+            + "/topics/" + topicID.uuidString.lowercased() + "/work"
+    }
+}
+
+/// Where a topic agent's Read, Grep and Glob run without a card (R-36, R-39, R-40), decided by the
+/// app (`singularity.topic.resolvePath` answers only inside or not): the topic's working folder,
+/// its own thread file, and from the Space account's folder only `CLAUDE.md`, `skills/`,
+/// `commands/`, `agents/` and `plugins/`. The plugin's data folder (every topic's conversation), the
+/// threads folder (every Space's thread files) and the account folder (transcripts, history,
+/// settings) are closed: a path in one of them counts only when a root strictly inside that folder
+/// holds it, so a project around them (the home folder) doesn't open them. Every path is resolved
+/// (`TopicCards.resolvedPath`); a root that can't be resolved is left out.
+public struct TopicReadRoots: Equatable, Sendable {
+    /// The account folder's entries a topic agent reads (the account's own instructions and tools).
+    public static let accountEntries = ["CLAUDE.md", "skills", "commands", "agents", "plugins"]
+
+    /// What the app knows, unresolved.
+    public struct Inputs: Equatable, Sendable {
+        public var cwd: String
+        /// For a topic without a project: where the work folder must resolve, relative to the
+        /// resolved data folder (`topics/<id>/work`). One that resolves elsewhere (a part of it
+        /// made a link, from a terminal say) is no root.
+        public var workInData: String?
+        public var threadFile: String?
+        /// The Space account's folder (`~/.claude` for the default account); nil when unusable.
+        public var accountFolder: String?
+        public var dataFolder: String
+        public var threadsFolder: String
+
+        public init(cwd: String, workInData: String?, threadFile: String?, accountFolder: String?,
+                    dataFolder: String, threadsFolder: String) {
+            self.cwd = cwd
+            self.workInData = workInData
+            self.threadFile = threadFile
+            self.accountFolder = accountFolder
+            self.dataFolder = dataFolder
+            self.threadsFolder = threadsFolder
+        }
+    }
+
+    /// Resolved roots a path may be in.
+    public var allowed: [String]
+    /// Resolved folders a path in which needs a root strictly inside them.
+    public var closed: [String]
+
+    public init(allowed: [String], closed: [String]) {
+        self.allowed = allowed
+        self.closed = closed
+    }
+
+    /// Resolves `inputs` (touches the disk: off the main actor).
+    public static func make(_ inputs: Inputs, resolve: (String) -> String? = TopicCards.resolvedPath) -> TopicReadRoots {
+        var allowed: [String] = []
+        let data = resolve(inputs.dataFolder)
+        if let cwd = resolve(inputs.cwd) {
+            if let work = inputs.workInData {
+                if let data, cwd == (data == "/" ? "" : data) + "/" + work { allowed.append(cwd) }
+            } else {
+                allowed.append(cwd)
+            }
+        }
+        if let file = inputs.threadFile.flatMap(resolve) { allowed.append(file) }
+        if let account = inputs.accountFolder {
+            let base = account.hasSuffix("/") ? String(account.dropLast()) : account
+            allowed += accountEntries.compactMap { resolve(base + "/" + $0) }
+        }
+        let closed = [data, resolve(inputs.threadsFolder), inputs.accountFolder.flatMap(resolve)].compactMap { $0 }
+        return TopicReadRoots(allowed: allowed, closed: closed)
+    }
+
+    /// Whether `path`, already resolved, is inside a root and, for every closed folder it is in,
+    /// inside a root strictly inside that folder.
+    public func contains(_ path: String) -> Bool {
+        let holders = allowed.filter { Self.isInside(path, $0) }
+        guard !holders.isEmpty else { return false }
+        return closed.allSatisfy { folder in
+            !Self.isInside(path, folder) || holders.contains { $0 != folder && Self.isInside($0, folder) }
+        }
+    }
+
+    /// `target` is `root` or inside it (both absolute): a separator-aware prefix check.
+    public static func isInside(_ target: String, _ root: String) -> Bool {
+        guard target.hasPrefix("/"), root.hasPrefix("/") else { return false }
+        let folder = root.hasSuffix("/") ? root : root + "/"
+        return target == root || target + "/" == folder || target.hasPrefix(folder)
     }
 }
 
 // MARK: - Paths a topic agent reads (R-37)
 
 extension TopicCards {
-    /// `singularity.topic.resolvePath`: where an absolute `path` really points, as the app (outside
-    /// the plugin sandbox, which can't look at the owner's folders) sees it: the nearest existing
+    /// Where an absolute `path` really points, as the app (outside the plugin sandbox, which can't
+    /// look at the owner's folders) sees it, for `singularity.topic.resolvePath`'s inside-or-not
+    /// answer (`TopicReadRoots`; the path itself never goes back to the plugin): the nearest existing
     /// ancestor with every symlink followed (`realpath`), then the rest, which doesn't exist yet.
     /// nil (the topic agent then asks on a card) for a path that isn't absolute, holds a NUL or a
     /// "." or ".." part (the tool might resolve those differently), or can't be read all the way:

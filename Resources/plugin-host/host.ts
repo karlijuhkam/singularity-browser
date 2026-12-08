@@ -57,7 +57,8 @@
 //                                                                                 "topic.stage" {topicID, tabID}, "topic.context" {topicID},
 //                                                                                 "topic.resolvePath" {topicID, path},
 //                                                                                 "topic.reportConnectors" {topicID, connectors}; answered
-//                                                                                 {"ok":true,…} or {"ok":false,"error":…})
+//                                                                                 {"ok":true,…} or {"ok":false,"error":…}; resolvePath's
+//                                                                                 {"ok":true,"inside":bool} reaches the plugin as {inside})
 //
 // Limits: Singularity buffers at most 16 MB of messages that the plugin hasn't read yet. If more
 // would be waiting (the plugin is stuck, or a single message is larger than 16 MB), the plugin is
@@ -300,14 +301,14 @@ const storage = Object.freeze({
 //                           topic whose page the plugin shows; one a second per tab (a faster ask gets the last).
 //   stage(topicID, tabID) → { ok, shown }: the tab goes on the topic's stage, as the topic agent's
 //                           topic_show does: it never takes the keyboard.
-//   context(topicID)      → { ok, context: { title, spaceSlug, connectors: [url], cwd, threadsFolder?,
-//                           configFolder? } }: the Space's connector addresses, the folder the topic's
-//                           program starts in, the threads folder and the Space account's folder, each
-//                           resolved by the app (symlinks followed).
-//   resolvePath(topicID, path) → { ok, path }: where an absolute path really points, as the app sees it
-//                           (the sandbox can't look): its nearest existing folder with symlinks followed,
-//                           then the rest. Refused for a relative path, "." or "..", or one that can't be
-//                           resolved all the way.
+//   context(topicID)      → { ok, context: { title, spaceSlug, connectors: [url], cwd } }: the Space's
+//                           connector addresses and the folder the topic's program starts in (its
+//                           project, else its own empty work folder), resolved by the app.
+//   resolvePath(topicID, path) → { inside }: only whether the path, resolved by the app (symlinks
+//                           followed; the sandbox can't look), is inside one of that topic's read roots
+//                           (its cwd, its own thread file, the account's CLAUDE.md, skills, commands,
+//                           agents, plugins). Any failure (not a topic, a relative path, "." or "..",
+//                           no permission, a wrong argument) is { inside: false }. Never a path.
 //   reportConnectors(topicID, [{ name, url }]) → { ok, kept }: the claude.ai connectors found for that
 //                           Space's account (http(s) only, 50 at most), so the owner sees their names.
 //   onChange(cb)          → cb({ topicID, items }) when a strip of a topic whose page the plugin shows
@@ -540,13 +541,16 @@ const topic = Object.freeze({
     return requestAppData("topic.context", { topicID });
   },
 
-  /** Where an absolute path really points, resolved by the app (symlinks followed). */
-  resolvePath(topicID: string, path: string): Promise<any> {
-    if (typeof topicID !== "string" || typeof path !== "string") {
-      return Promise.reject(new TypeError("topic.resolvePath(topicID: string, path: string)"));
-    }
-    if (!reach.topics) return Promise.resolve({ ok: false, error: "needs the topics permission" });
-    return requestAppData("topic.resolvePath", { topicID, path });
+  /**
+   * Whether an absolute path, resolved by the app (symlinks followed), is inside one of the topic's
+   * read roots: `{ inside: boolean }` and nothing else. Every failure is `{ inside: false }`.
+   */
+  resolvePath(topicID: string, path: string): Promise<{ inside: boolean }> {
+    if (typeof topicID !== "string" || typeof path !== "string" || !reach.topics) return Promise.resolve({ inside: false });
+    return requestAppData("topic.resolvePath", { topicID, path }).then(
+      (a: any) => ({ inside: a?.ok === true && a.inside === true }),
+      () => ({ inside: false }),
+    );
   },
 
   /** The claude.ai connectors found for the topic's Space account: `[{ name, url }]`. */

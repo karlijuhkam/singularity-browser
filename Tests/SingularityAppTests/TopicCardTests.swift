@@ -439,13 +439,12 @@ struct TopicCardTests {
         #expect(context["title"] == .string("alpha"))
         #expect(context["spaceSlug"] == .string("work"))
         #expect(context["connectors"] == .array([.string("https://mcp.linear.app/*")]))
-        // No project on the folder: the plugin's data folder, as its program starts there.
+        // No project on the folder: the topic's own work folder (R-39), as its program starts there.
         let data = try PluginProcess.realPath(rig.ws.paths.pluginsDataDirectory(id))
-        #expect(context["cwd"] == .string(data))
-        // R-36: the threads folder and the account folder (the default account here), resolved (R-37).
-        #expect(context["threadsFolder"] == TopicCards.resolvedPath(rig.state.threads.folder.path).map(JSONValue.string))
-        #expect(context["threadsFolder"] != nil)
-        #expect(context["configFolder"] == TopicCards.resolvedPath(NSHomeDirectory() + "/.claude").map(JSONValue.string))
+        #expect(context["cwd"] == .string(data + "/topics/" + rig.alpha.uuidString.lowercased() + "/work"))
+        // R-41: no roots are handed out; the app answers inside or not (`resolvePath`).
+        #expect(context["threadsFolder"] == nil)
+        #expect(context["configFolder"] == nil)
         #expect(await ask(rig, ["context": s(UUID())]) == refusal("not a topic"))
 
         let list: JSONValue = .array([
@@ -465,22 +464,85 @@ struct TopicCardTests {
                                                      payload: .object(["topicID": s(rig.alpha)])) == .object(refusal("not allowed")))
     }
 
-    /// R-37: `topic.resolvePath` follows a symlink out of a folder; refuses relative paths and non-topics.
-    @Test(.timeLimit(.minutes(2))) func resolvePathAnswersTheRealPath() async throws {
+    /// R-39: a topic with no project works in its own empty folder, made by the app, inside the
+    /// plugin's data folder but beside (not over) the topics' conversations.
+    @Test(.timeLimit(.minutes(2))) func noProjectCwdIsTopicsOwnFolder() async throws {
         let rig = try await makeRig()
         defer { finish(rig) }
-        let base = TopicCards.resolvedPath(rig.appRoot.path)! + "/resolve"
+        let data = try PluginProcess.realPath(rig.ws.paths.pluginsDataDirectory(id))
+        let answer = await ask(rig, ["context": s(rig.beta)])
+        guard case .object(let context)? = answer["context"], case .string(let cwd)? = context["cwd"] else {
+            Issue.record("no context: \(answer)")
+            return
+        }
+        #expect(cwd == data + "/topics/" + rig.beta.uuidString.lowercased() + "/work")
+        #expect(cwd != data)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: cwd).isEmpty)
+        // Its cwd is inside; the data folder and the topic's own conversation are not.
+        #expect(await inside(rig, rig.beta, cwd + "/notes.md") == true)
+        #expect(await inside(rig, rig.beta, data) == false)
+        #expect(await inside(rig, rig.beta, data + "/topics/" + rig.beta.uuidString.lowercased() + "/conversation.json") == false)
+    }
+
+    /// `topic.resolvePath` through the real host: `{inside}` and nothing else.
+    private func inside(_ rig: Rig, _ topic: UUID, _ path: String) async -> Bool? {
+        let answer = await ask(rig, ["resolve": .array([s(topic), .string(path)])])
+        #expect(answer.keys.sorted() == ["inside"], "\(answer)")
+        if case .bool(let value)? = answer["inside"] { return value }
+        return nil
+    }
+
+    /// R-39, R-40: another topic's conversation, another topic's or Space's thread file, the
+    /// account's transcripts are outside; the topic's own thread file and the account's skills inside.
+    @Test(.timeLimit(.minutes(2))) func readRootsAreTheTopicsOwn() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
         let fm = FileManager.default
-        try fm.createDirectory(atPath: base + "/proj", withIntermediateDirectories: true)
-        try fm.createDirectory(atPath: base + "/outside", withIntermediateDirectories: true)
-        try fm.createSymbolicLink(atPath: base + "/proj/leak", withDestinationPath: base + "/outside")
-        let answer = await ask(rig, ["resolve": .array([s(rig.alpha), .string(base + "/proj/leak/hosts")])])
-        #expect(answer == ["ok": .bool(true), "path": .string(base + "/outside/hosts")])
-        #expect(await ask(rig, ["resolve": .array([s(rig.alpha), .string("proj/leak")])]) == refusal("can't resolve that path"))
-        #expect(await ask(rig, ["resolve": .array([s(rig.alpha), .string(base + "/proj/../outside")])]) == refusal("can't resolve that path"))
-        #expect(await ask(rig, ["resolve": .array([s(UUID()), .string(base)])]) == refusal("not a topic"))
+        let data = try PluginProcess.realPath(rig.ws.paths.pluginsDataDirectory(id))
+        // The other topic's conversation, as the plugin keeps it.
+        let other = data + "/topics/" + rig.beta.uuidString.lowercased()
+        try fm.createDirectory(atPath: other, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: URL(filePath: other + "/conversation.json"))
+        #expect(await inside(rig, rig.alpha, other + "/conversation.json") == false)
+        // Thread files: its own inside; another topic's and another Space's not; nor the folder.
+        let threads = try #require(TopicCards.resolvedPath(rig.state.threads.folder.path))
+        try Data("x".utf8).write(to: URL(filePath: threads + "/elsewhere.md"))
+        #expect(await inside(rig, rig.alpha, threads + "/alpha.md") == true)
+        #expect(await inside(rig, rig.alpha, threads + "/beta.md") == false)
+        #expect(await inside(rig, rig.alpha, threads + "/elsewhere.md") == false)
+        #expect(await inside(rig, rig.alpha, threads) == false)
+        // The Space's account folder: only CLAUDE.md, skills, commands, agents, plugins.
+        let account = try #require(TopicCards.resolvedPath(rig.appRoot.path)) + "/account"
+        for folder in ["skills/a", "projects", "commands"] {
+            try fm.createDirectory(atPath: account + "/" + folder, withIntermediateDirectories: true)
+        }
+        rig.state.setTopicSettings(spaceID: rig.workID, enabled: true, claudeFolder: account, connectors: "https://mcp.linear.app/*")
+        #expect(await inside(rig, rig.alpha, account + "/skills/a/SKILL.md") == true)
+        #expect(await inside(rig, rig.alpha, account + "/CLAUDE.md") == true)
+        #expect(await inside(rig, rig.alpha, account + "/projects/x.jsonl") == false)
+        #expect(await inside(rig, rig.alpha, account + "/history.jsonl") == false)
+        #expect(await inside(rig, rig.alpha, account + "/settings.json") == false)
+        #expect(await inside(rig, rig.alpha, account) == false)
+    }
+
+    /// R-41: `topic.resolvePath` answers only `{inside}`: a link out of the cwd, a relative path,
+    /// "..", a non-topic and a plugin without `topics` are all `false`; no path ever comes back.
+    @Test(.timeLimit(.minutes(2))) func resolvePathAnswersOnlyInside() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let data = try PluginProcess.realPath(rig.ws.paths.pluginsDataDirectory(id))
+        let cwd = data + "/topics/" + rig.alpha.uuidString.lowercased() + "/work"
+        _ = await ask(rig, ["context": s(rig.alpha)])   // makes the work folder
+        let outside = try #require(TopicCards.resolvedPath(rig.appRoot.path)) + "/outside"
+        try FileManager.default.createDirectory(atPath: outside, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: cwd + "/leak", withDestinationPath: outside)
+        #expect(await inside(rig, rig.alpha, cwd + "/a.md") == true)
+        #expect(await inside(rig, rig.alpha, cwd + "/leak/hosts") == false)
+        #expect(await inside(rig, rig.alpha, "work/a.md") == false)
+        #expect(await inside(rig, rig.alpha, cwd + "/../work/a.md") == false)
+        #expect(await inside(rig, UUID(), cwd + "/a.md") == false)
         #expect(await rig.manager.answerTopicRequest(pluginID: "nobody", name: "topic.resolvePath",
-                                                     payload: .object(["topicID": s(rig.alpha), "path": .string(base)])) == .object(refusal("not allowed")))
+                                                     payload: .object(["topicID": s(rig.alpha), "path": .string(cwd)])) == .object(refusal("not allowed")))
     }
 
     // MARK: - Change events

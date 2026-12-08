@@ -18,7 +18,8 @@ final class TopicCardMemory {
 
 /// The data a plugin with `topics` draws its stream page's cards from (plan 2, Task 7):
 /// `singularity.topic.items(topicID)`, `.card(tabID)`, `.stage(topicID, tabID)`,
-/// `.context(topicID)`, `.resolvePath(topicID, path)`, `.reportConnectors(topicID, list)` and `.onChange(cb)`.
+/// `.context(topicID)`, `.resolvePath(topicID, path)` (inside the topic's read roots or not, R-41),
+/// `.reportConnectors(topicID, list)` and `.onChange(cb)`.
 ///
 /// Every request needs `topics` approved (`PluginManager.answerTopicRequest`) and an open topic in
 /// a Space with Topics on (`topicProgramContext`, else "not a topic"). The tabs it reaches are the
@@ -107,36 +108,30 @@ extension AppState {
             guard let topic = uuid("topicID"), let context = topicProgramContext(topic),
                   let space = space(context.spaceID),
                   let thread = threads.threads.first(where: { $0.id == topic }) else { return refuse(Self.topicCardNotATopic) }
-            // As `PluginProcess` names it when it starts the topic's program there.
-            let dataURL = plugins.paths.pluginsDataDirectory(pluginID)
-            let dataFolder = (try? PluginProcess.realPath(dataURL)) ?? dataURL.path
-            let cwd = context.directory(home: NSHomeDirectory(), dataFolder: dataFolder)
-            var fields: [String: JSONValue] = [
+            let cwd = topicWorkingFolder(topic, context: context, pluginID: pluginID)
+            let fields: [String: JSONValue] = [
                 "title": .string(InboxText.clean(thread.title, limit: TopicCards.titleLimit)),
                 "spaceSlug": .string(space.slug),
                 "connectors": .array(space.topicConnectors.map(JSONValue.string)),
                 // Resolved by the app (R-37): the plugin's sandbox can't follow the owner's links.
+                // Where the agent reads without a card is the app's to say (`topic.resolvePath`).
                 "cwd": .string(TopicCards.resolvedPath(cwd) ?? cwd),
             ]
-            // Where the topic agent may read files without asking (R-36), with its cwd; left out
-            // when the app can't resolve it (every read there then asks).
-            fields["threadsFolder"] = TopicCards.resolvedPath(threads.folder.path).map(JSONValue.string)
-            // The Space account's folder: the one set, or ~/.claude for the default account
-            // (left out when the setting can't be used: the program isn't started then anyway).
-            switch context.configDirectory(home: NSHomeDirectory()) {
-            case .some(.some(let folder)): fields["configFolder"] = TopicCards.resolvedPath(folder).map(JSONValue.string)
-            case .some(.none): fields["configFolder"] = TopicCards.resolvedPath(NSHomeDirectory() + "/.claude").map(JSONValue.string)
-            case .none: break
-            }
             return .object(["ok": .bool(true), "context": .object(fields)])
         case "topic.resolvePath":
-            // R-37: where a path the topic agent wants to read really points (`TopicCards.resolvedPath`).
-            // Only answers a name; reads nothing in the file. Not logged.
-            guard let topic = uuid("topicID"), topicProgramContext(topic) != nil else { return refuse(Self.topicCardNotATopic) }
-            guard case .string(let path)? = fields["path"] else { return refuse("path must be a string") }
-            let resolved = await Task.detached { TopicCards.resolvedPath(path) }.value
-            guard let resolved else { return refuse("can't resolve that path") }
-            return .object(["ok": .bool(true), "path": .string(resolved)])
+            // R-41: only whether `path`, resolved by the app (symlinks followed), is inside one of
+            // the topic's read roots (`TopicReadRoots`). Never a path: any failure is `false`.
+            // Reads nothing in the file. Not logged.
+            func inside(_ yes: Bool) -> JSONValue { .object(["ok": .bool(true), "inside": .bool(yes)]) }
+            guard let topic = uuid("topicID"), let inputs = topicReadRootInputs(topic, pluginID: pluginID),
+                  case .string(let path)? = fields["path"] else { return inside(false) }
+            let answer = await Task.detached { () -> Bool in
+                guard let resolved = TopicCards.resolvedPath(path) else { return false }
+                return TopicReadRoots.make(inputs).contains(resolved)
+            }.value
+            // As things are after the wait: still an open topic.
+            guard topicProgramContext(topic) != nil else { return inside(false) }
+            return inside(answer)
         case "topic.reportConnectors":
             guard let topic = uuid("topicID"), let context = topicProgramContext(topic) else { return refuse(Self.topicCardNotATopic) }
             guard case .array(let list)? = fields["connectors"] else { return refuse("connectors must be a list of {name, url}") }
@@ -152,6 +147,38 @@ extension AppState {
         default:
             return refuse("unknown request")
         }
+    }
+
+    /// The folder the topic's program starts in (`PluginProcess` names it the same way): the
+    /// topic folder's project, else the topic's own work folder in the plugin's data folder,
+    /// made when missing (R-39).
+    func topicWorkingFolder(_ topic: UUID, context: ProgramTopicContext, pluginID: String) -> String {
+        let dataURL = plugins.paths.pluginsDataDirectory(pluginID)
+        let dataFolder = (try? PluginProcess.realPath(dataURL)) ?? dataURL.path
+        return context.directory(home: NSHomeDirectory(), dataFolder: dataFolder, topicID: topic)
+    }
+
+    /// What `TopicReadRoots` is made of for `topic` as plugin `pluginID` runs it (R-39, R-40):
+    /// its working folder, its own thread file, the Space account's folder, and the folders that
+    /// stay closed (the plugin's data folder, the threads folder). nil when it isn't an open topic.
+    func topicReadRootInputs(_ topic: UUID, pluginID: String) -> TopicReadRoots.Inputs? {
+        guard let context = topicProgramContext(topic),
+              let thread = threads.threads.first(where: { $0.id == topic }) else { return nil }
+        let dataURL = plugins.paths.pluginsDataDirectory(pluginID)
+        let dataFolder = (try? PluginProcess.realPath(dataURL)) ?? dataURL.path
+        let cwd = topicWorkingFolder(topic, context: context, pluginID: pluginID)
+        // Only with no project (or none that is a folder) does it start in the work folder.
+        let usesWork = cwd == ProgramTopicContext.workFolder(dataFolder: dataFolder, topicID: topic)
+        let account: String?
+        switch context.configDirectory(home: NSHomeDirectory()) {
+        case .some(.some(let folder)): account = folder
+        case .some(.none): account = NSHomeDirectory() + "/.claude"
+        case .none: account = nil
+        }
+        return TopicReadRoots.Inputs(
+            cwd: cwd, workInData: usesWork ? "topics/" + topic.uuidString.lowercased() + "/work" : nil,
+            threadFile: threads.folder.appending(path: thread.path).path, accountFolder: account,
+            dataFolder: dataFolder, threadsFolder: threads.folder.path)
     }
 
     /// Read-only: the connectors a topic plugin last reported for the Space's account (names next

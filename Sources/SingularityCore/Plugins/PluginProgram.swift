@@ -53,7 +53,8 @@ public struct ProgramTopicContext: Equatable, Sendable {
     /// The Space's Claude account folder (`Space.claudeConfigFolder`, `~` allowed); nil = the
     /// default account, and then the program gets no `CLAUDE_CONFIG_DIR` at all.
     public var configFolder: String?
-    /// The topic folder's project path (`~` allowed); nil = the plugin's data folder.
+    /// The topic folder's project path (`~` allowed); nil = the topic's own work folder in the
+    /// plugin's data folder (`directory(home:dataFolder:topicID:)`).
     public var workingDirectory: String?
 
     public init(spaceID: UUID, configFolder: String?, workingDirectory: String?) {

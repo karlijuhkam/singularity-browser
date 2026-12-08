@@ -184,12 +184,23 @@ import Testing
         defer { try? fm.removeItem(atPath: home) }
         let id = UUID()
         func dir(_ wd: String?) -> String {
-            ProgramTopicContext(spaceID: id, configFolder: nil, workingDirectory: wd).directory(home: home, dataFolder: "/data")
+            ProgramTopicContext(spaceID: id, configFolder: nil, workingDirectory: wd)
+                .directory(home: home, dataFolder: home + "/data", topicID: id)
         }
         #expect(dir("~/proj") == home + "/proj")
         #expect(dir(home + "/proj") == home + "/proj")
-        #expect(dir("~/missing") == "/data")
-        #expect(dir(nil) == "/data")
+        // R-39: no project (or one that isn't a folder) → the topic's own empty folder, never
+        // the data folder (other topics' conversations live there).
+        let work = home + "/data/topics/" + id.uuidString.lowercased() + "/work"
+        #expect(dir("~/missing") == work)
+        #expect(dir(nil) == work)
+        var isDirectory: ObjCBool = false
+        #expect(fm.fileExists(atPath: work, isDirectory: &isDirectory) && isDirectory.boolValue)
+        #expect(try fm.contentsOfDirectory(atPath: work).isEmpty)
+        // Made again it is kept as it is, never emptied.
+        try Data("x".utf8).write(to: URL(filePath: work + "/kept.md"))
+        #expect(dir(nil) == work)
+        #expect(try fm.contentsOfDirectory(atPath: work) == ["kept.md"])
     }
 
     // MARK: - R-37: paths the topic agent reads, resolved by the app
@@ -231,5 +242,105 @@ import Testing
             #expect(TopicCards.resolvedPath(path) == nil, "\(path)")
         }
         #expect(TopicCards.resolvedPath("/" + String(repeating: "a", count: 5000)) == nil)
+    }
+
+    // MARK: - R-39, R-40: where a topic agent reads without a card
+
+    @Test func insideIsSeparatorAware() {
+        #expect(TopicReadRoots.isInside("/work/plat", "/work/plat"))
+        #expect(TopicReadRoots.isInside("/work/plat/a.md", "/work/plat"))
+        #expect(TopicReadRoots.isInside("/work/plat/a.md", "/work/plat/"))
+        #expect(!TopicReadRoots.isInside("/work/plat-7/a.md", "/work/plat"))
+        #expect(!TopicReadRoots.isInside("/work", "/work/plat"))
+        #expect(TopicReadRoots.isInside("/t/alpha.md", "/t/alpha.md"))
+        #expect(!TopicReadRoots.isInside("/t/alpha.md.bak", "/t/alpha.md"))
+        #expect(TopicReadRoots.isInside("/x", "/"))
+        #expect(!TopicReadRoots.isInside("relative", "/"))
+        #expect(!TopicReadRoots.isInside("/x", ""))
+    }
+
+    /// Resolved folders: data, threads, account (config), a project.
+    private func readRootsWorld() throws -> (base: String, roots: (String?) -> TopicReadRoots, topic: UUID) {
+        let base = try tempFolder()
+        let fm = FileManager.default
+        let topic = UUID()
+        for folder in ["data/topics/\(topic.uuidString.lowercased())/work", "data/topics/other", "threads/Closed",
+                       "config/skills/a", "config/projects", "config/commands", "proj"] {
+            try fm.createDirectory(atPath: base + "/" + folder, withIntermediateDirectories: true)
+        }
+        let roots: (String?) -> TopicReadRoots = { project in
+            let cwd = project ?? base + "/data/topics/\(topic.uuidString.lowercased())/work"
+            return TopicReadRoots.make(TopicReadRoots.Inputs(
+                cwd: cwd, workInData: project == nil ? "topics/\(topic.uuidString.lowercased())/work" : nil, threadFile: base + "/threads/alpha.md",
+                accountFolder: base + "/config", dataFolder: base + "/data", threadsFolder: base + "/threads"))
+        }
+        return (base, roots, topic)
+    }
+
+    @Test func readRootsAreNarrow() throws {
+        let (base, roots, topic) = try readRootsWorld()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let own = base + "/data/topics/\(topic.uuidString.lowercased())"
+        let r = roots(nil)
+        // The topic's own work folder, its own thread file, and five entries of the account folder.
+        #expect(r.contains(own + "/work"))
+        #expect(r.contains(own + "/work/notes.md"))
+        #expect(r.contains(base + "/threads/alpha.md"))
+        #expect(r.contains(base + "/config/CLAUDE.md"))
+        #expect(r.contains(base + "/config/skills/a/SKILL.md"))
+        #expect(r.contains(base + "/config/commands/x.md"))
+        #expect(r.contains(base + "/config/agents/x.md"))
+        #expect(r.contains(base + "/config/plugins/p/plugin.json"))
+        // Never: the data folder, this topic's own conversation, another topic's, other thread
+        // files (other topics, other Spaces), transcripts, history and settings.
+        #expect(!r.contains(base + "/data"))
+        #expect(!r.contains(own + "/conversation.json"))
+        #expect(!r.contains(base + "/data/topics/other/conversation.json"))
+        #expect(!r.contains(base + "/threads"))
+        #expect(!r.contains(base + "/threads/beta.md"))
+        #expect(!r.contains(base + "/threads/Closed/old.md"))
+        #expect(!r.contains(base + "/config"))
+        #expect(!r.contains(base + "/config/projects/x.jsonl"))
+        #expect(!r.contains(base + "/config/history.jsonl"))
+        #expect(!r.contains(base + "/config/settings.json"))
+        #expect(!r.contains(base + "/config/CLAUDE.md.bak"))
+        #expect(!r.contains("/etc/hosts"))
+        #expect(!r.contains(base + "/proj/a.md"))
+        // A project: its folder, not the work folder.
+        let p = roots(base + "/proj")
+        #expect(p.contains(base + "/proj/a.md"))
+        #expect(!p.contains(own + "/work/a.md"))
+    }
+
+    /// A project that holds the data, threads or account folder (the home folder, say) still never
+    /// reaches into them, past the narrow entries.
+    @Test func projectAroundClosedFoldersStaysOut() throws {
+        let (base, roots, topic) = try readRootsWorld()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let r = roots(base)
+        #expect(r.contains(base + "/proj/a.md"))
+        #expect(!r.contains(base + "/data/topics/other/conversation.json"))
+        #expect(!r.contains(base + "/data/topics/\(topic.uuidString.lowercased())/work/a.md"))
+        #expect(!r.contains(base + "/threads/beta.md"))
+        #expect(r.contains(base + "/threads/alpha.md"))
+        #expect(!r.contains(base + "/config/projects/x.jsonl"))
+        #expect(r.contains(base + "/config/skills/a/SKILL.md"))
+        // The project is the threads folder itself: other thread files still ask.
+        let t = roots(base + "/threads")
+        #expect(!t.contains(base + "/threads/beta.md"))
+        #expect(t.contains(base + "/threads/alpha.md"))
+    }
+
+    /// A work folder the agent turned into a link (from a terminal) is no root.
+    @Test func linkedWorkFolderIsNoRoot() throws {
+        let (base, roots, topic) = try readRootsWorld()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let work = base + "/data/topics/\(topic.uuidString.lowercased())/work"
+        try FileManager.default.removeItem(atPath: work)
+        try FileManager.default.createSymbolicLink(atPath: work, withDestinationPath: base + "/proj")
+        let r = roots(nil)
+        #expect(!r.contains(base + "/proj/a.md"))
+        #expect(!r.contains(work + "/a.md"))
+        #expect(r.contains(base + "/threads/alpha.md"))
     }
 }

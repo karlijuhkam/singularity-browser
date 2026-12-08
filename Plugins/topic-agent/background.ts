@@ -102,8 +102,8 @@ type Dependencies = {
       card(tabID: string): Promise<Answer>;
       stage(topicID: string, tabID: string): Promise<Answer>;
       context(topicID: string): Promise<Answer>;
-      /** R-37: where an absolute path really points, resolved by the app (symlinks followed). */
-      resolvePath?(topicID: string, path: string): Promise<Answer>;
+      /** R-41: whether a path, resolved by the app, is inside the topic's read roots. Never a path. */
+      resolvePath?(topicID: string, path: string): Promise<{ inside: boolean } | unknown>;
       reportConnectors(topicID: string, list: { name: string; url: string }[]): Promise<Answer>;
       onChange?(handler: (change: { topicID: string; items: unknown[] }) => void): void;
     };
@@ -415,15 +415,16 @@ export function createTopicAgent(deps: Dependencies) {
       if (again !== null) return again;
     }
     const context = ready.context;
-    // The app resolved these (R-37); paths are resolved by the app at each call too.
-    const readRoots = [context.cwd, context.threadsFolder, context.configFolder].filter((r): r is string => typeof r === "string" && r.startsWith("/"));
-    const resolve = async (path: string): Promise<string | null> => {
-      if (!api.resolvePath) return null;
+    // Where it reads without a card is the app's to say, path by path (R-40, R-41): only a plain
+    // `inside: true` passes; anything else (false, a failure, another shape) asks.
+    const cwd = typeof context.cwd === "string" && context.cwd.startsWith("/") ? context.cwd : undefined;
+    const inside = async (path: string): Promise<boolean> => {
+      if (!api.resolvePath) return false;
       try {
         const answer = await api.resolvePath(topic.id, path);
-        return answer?.ok === true && typeof answer.path === "string" && answer.path.startsWith("/") ? answer.path : null;
+        return answer !== null && typeof answer === "object" && (answer as { inside?: unknown }).inside === true;
       } catch {
-        return null;
+        return false;
       }
     };
     const previousExit = Promise.all([...exiting]);
@@ -434,12 +435,12 @@ export function createTopicAgent(deps: Dependencies) {
       {
         topicID: topic.id,
         connectors: context.connectors,
-        cwd: typeof context.cwd === "string" ? context.cwd : undefined,
+        cwd,
         browser: ready.browser,
         resume,
         askOwner: (card, signal) => askOwner(topic, current, card, signal),
         // Read when each call is judged: a discovery may finish later (discover{}).
-        scope: () => ({ chosenServers: chosenServerNames(discoveredSpaces.get(slug), context.connectors), readRoots, resolve }),
+        scope: () => ({ chosenServers: chosenServerNames(discoveredSpaces.get(slug), context.connectors), cwd, inside }),
       },
       (event) => {
         if (runs.get(topic.id) === run) onEvent(topic, run!, event);

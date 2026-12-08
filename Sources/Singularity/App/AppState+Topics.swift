@@ -449,7 +449,8 @@ extension AppState {
 
     /// What a plugin with `topics` gets for a program it starts for `topicID`: the topic's Space,
     /// that Space's Claude account folder (nil = the default account) and the topic folder's
-    /// project as its working folder (nil = the plugin's data folder). Nil, so the start is refused
+    /// project as its working folder (nil = the topic's own work folder in the plugin's data
+    /// folder, R-39). Nil, so the start is refused
     /// as "not a topic", unless `topicID` is an open topic on a folder that exists, in a Space with
     /// Topics on. The plugin chooses none of it.
     func topicProgramContext(_ topicID: UUID) -> ProgramTopicContext? {

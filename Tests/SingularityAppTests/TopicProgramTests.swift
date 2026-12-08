@@ -235,10 +235,11 @@ struct TopicProgramTests {
         let alpha = environment(try await finished(rig, try await start(rig, "env", topic: rig.alpha)).text)
         #expect(alpha.env["CLAUDE_CONFIG_DIR"] == home + "/claude-work")
         #expect(alpha.pwd == rig.project.path)
-        // Beta: same account; no project, so the plugin's data folder.
+        // Beta: same account; no project, so the topic's own empty work folder, never the data
+        // folder that holds every topic's conversation (R-39).
         let beta = environment(try await finished(rig, try await start(rig, "env", topic: rig.beta)).text)
         #expect(beta.env["CLAUDE_CONFIG_DIR"] == home + "/claude-work")
-        #expect(beta.pwd == rig.ws.paths.pluginsDataDirectory(id).path)
+        #expect(beta.pwd == rig.ws.paths.pluginsDataDirectory(id).path + "/topics/" + rig.beta.uuidString.lowercased() + "/work")
         // The plugin's own program keeps what it asked for (the Assistant's way is unchanged).
         let own = environment(try await finished(rig, try await start(rig, "env", topic: nil)).text)
         #expect(own.env["CLAUDE_CONFIG_DIR"] == "/plugin/chose/this")

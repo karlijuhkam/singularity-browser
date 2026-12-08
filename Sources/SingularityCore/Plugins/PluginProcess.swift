@@ -567,7 +567,7 @@ public final class PluginProcess: @unchecked Sendable {
         let allowed = requested.filter { manifest.permissions.programEnv.contains($0.key) }
         var environment = programEnvironment(allowed)
         var directory = (try? Self.realPath(dataFolder)) ?? dataFolder.path
-        if let context {
+        if let context, let topic {
             let home = environment["HOME"] ?? NSHomeDirectory()
             // The topic's Space decides the account, whatever the plugin asked for.
             guard let configDirectory = context.configDirectory(home: home) else {
@@ -575,8 +575,9 @@ public final class PluginProcess: @unchecked Sendable {
                 return refuse("the Space's Claude account folder can't be used")
             }
             environment["CLAUDE_CONFIG_DIR"] = configDirectory
-            // The topic folder's project, while it is a folder; else the data folder.
-            directory = context.directory(home: home, dataFolder: directory)
+            // The topic folder's project, while it is a folder; else the topic's own work folder
+            // (made empty), never the data folder (R-39).
+            directory = context.directory(home: home, dataFolder: directory, topicID: topic)
         }
         let running: RunningProgram
         do {

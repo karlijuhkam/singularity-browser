@@ -118,9 +118,14 @@ function fakeTopicSpawn(script: Script) {
   return { spawn, programs, discoveries, refused };
 }
 
+// R-36, R-39, R-40: the folders the fake app knows (cwd, threads folder, account folder).
+const CWD = "/Users/someone/work/plat";
+const THREADS = "/Users/someone/Threads";
+const CONFIG = "/Users/someone/.claude-gwb";
+
 /**
- * A fake of the app's `topic.resolvePath` (R-37): refuses what the app refuses (relative, "." or
- * ".." parts) and follows `links` (a link's path → where it points), longest first, as realpath would.
+ * The fake app's path resolver (R-37): refuses what the app refuses (relative, "." or ".." parts)
+ * and follows `links` (a link's path → where it points), longest first, as realpath would.
  */
 function fakeResolve(links: Record<string, string> = {}) {
   return (path: string): string | null => {
@@ -321,12 +326,29 @@ type MakeOptions = {
   dataFolder?: string;
   /** The Space's slug in the topic's context (default "gwb"). */
   spaceSlug?: string;
-  threadsFolder?: string;
   /** Symlinks the fake `topic.resolvePath` follows. */
   links?: Record<string, string>;
-  /** `topic.resolvePath` refuses everything. */
+  /** `topic.resolvePath` answers `{ inside: false }` to everything. */
   resolveFails?: boolean;
+  /** `topic.resolvePath`'s answer, whatever is asked (an old or a broken shape). */
+  resolveAnswer?: unknown;
 };
+
+/**
+ * The fake app's read roots (R-39, R-40): the topic's cwd, its own thread file, and the account
+ * folder's five entries. The app decides; the plugin only hears inside or not (R-41).
+ */
+function insideRoot(target: string, root: string): boolean {
+  return target === root || target.startsWith(root.endsWith("/") ? root : root + "/");
+}
+
+function fakeInside(cwd: string, links: Record<string, string> = {}) {
+  const roots = [cwd, THREADS + "/PLAT-1.md", ...["CLAUDE.md", "skills", "commands", "agents", "plugins"].map((e) => CONFIG + "/" + e)];
+  return (path: string): boolean => {
+    const real = fakeResolve(links)(path);
+    return real !== null && roots.some((root) => insideRoot(real, root));
+  };
+}
 
 function make(options: MakeOptions = {}) {
   const dataFolder = options.dataFolder ?? mkdtempSync(join(tmpdir(), "topic-agent-"));
@@ -362,15 +384,13 @@ function make(options: MakeOptions = {}) {
           title: "PLAT-1",
           spaceSlug: options.spaceSlug ?? "gwb",
           connectors: options.connectors ?? ["https://mcp.slack.com/*"],
-          cwd: options.cwd ?? "/Users/someone/work/plat",
-          threadsFolder: options.threadsFolder ?? "/Users/someone/Threads",
-          configFolder: "/Users/someone/.claude-gwb",
+          cwd: options.cwd ?? CWD,
         },
       }),
       resolvePath: async (topicID: string, path: string) => {
         resolved.push(path);
-        const real = options.resolveFails ? null : fakeResolve(options.links)(path);
-        return real === null ? { ok: false, error: "can't resolve that path" } : { ok: true, path: real };
+        if ("resolveAnswer" in options) return options.resolveAnswer;
+        return { inside: !options.resolveFails && fakeInside(options.cwd ?? CWD, options.links)(path) };
       },
       reportConnectors: async (topicID: string, list: unknown) => {
         reported.push({ topicID, list });
@@ -714,18 +734,25 @@ test("connectorCallNeedsCard with real tool names", () => {
 });
 
 test("toolDecision: Skill and the door pass, reads in scope pass, other reads and connectors card, everything else is denied", async () => {
-  const resolver = fakeResolve({ "/work/plat/leak": "/etc" });
-  const scope = { chosenServers: new Set(["claude_ai_Slack"]), readRoots: ["/work/plat"], resolve: async (path: string) => resolver(path) };
+  const app = fakeInside("/work/plat", { "/work/plat/leak": "/etc" });
+  const asked: string[] = [];
+  const scope = { chosenServers: new Set(["claude_ai_Slack"]), cwd: "/work/plat", inside: async (path: string) => (asked.push(path), app(path)) };
   for (const name of ["Skill", "mcp__singularity__topic_info", "mcp__singularity__work_read_page"]) expect([name, await toolDecision(name, {}, scope)]).toEqual([name, "allow"]);
   expect(await toolDecision("Read", { file_path: "/work/plat/a.md" }, scope)).toBe("allow");
   expect(await toolDecision("Grep", { pattern: "x", path: "/work/plat" }, scope)).toBe("allow");
   expect(await toolDecision("Glob", { pattern: "**/*.md", path: "/work/plat/docs" }, scope)).toBe("allow");
-  // Outside, relative, climbing out, or no path: a card. Without a scope every read asks.
+  // R-41: Grep and Glob without a path search the cwd, and the app is asked about the cwd.
+  asked.length = 0;
+  expect(await toolDecision("Grep", { pattern: "x" }, scope)).toBe("allow");
+  expect(await toolDecision("Glob", { pattern: "**/*" }, scope)).toBe("allow");
+  expect(asked).toEqual(["/work/plat", "/work/plat"]);
+  expect(await toolDecision("Grep", { pattern: "x" }, { ...scope, cwd: undefined })).toBe("card");
+  expect(await toolDecision("Grep", { pattern: "x", path: "" }, scope)).toBe("card");
+  // Outside, relative, climbing out: a card. Without a scope every read asks.
   expect(await toolDecision("Read", { file_path: "/work/plat/../secrets" }, scope)).toBe("card");
   expect(await toolDecision("Read", { file_path: "/work/platform/a.md" }, scope)).toBe("card");
   expect(await toolDecision("Read", { file_path: "a.md" }, scope)).toBe("card");
-  expect(await toolDecision("Grep", { pattern: "x" }, scope)).toBe("card");
-  expect(await toolDecision("Glob", { pattern: "**/*" }, scope)).toBe("card");
+  expect(await toolDecision("Read", { file_path: undefined }, scope)).toBe("card");
   expect(await toolDecision("Glob", { pattern: "../../**", path: "/work/plat" }, scope)).toBe("card");
   expect(await toolDecision("Glob", { pattern: "/etc/*", path: "/work/plat" }, scope)).toBe("card");
   expect(await toolDecision("Grep", { pattern: "x", path: "/work/plat", glob: "~/.ssh/*" }, scope)).toBe("card");
@@ -733,9 +760,11 @@ test("toolDecision: Skill and the door pass, reads in scope pass, other reads an
   expect(await toolDecision("Read", { file_path: "/work/plat/leak/hosts" }, scope)).toBe("card");
   expect(await toolDecision("Glob", { pattern: "{..,x}/secret", path: "/work/plat" }, scope)).toBe("card");
   expect(await toolDecision("Grep", { pattern: "x", path: "/work/plat", glob: "{a,b}/*" }, scope)).toBe("card");
-  expect(await toolDecision("Read", { file_path: "/work/plat/a.md" }, { ...scope, resolve: async () => null })).toBe("card");
-  expect(await toolDecision("Read", { file_path: "/work/plat/a.md" }, { ...scope, resolve: async () => { throw new Error("x"); } })).toBe("card");
-  expect(await toolDecision("Read", { file_path: "/work/plat/a.md" }, { ...scope, readRoots: [] })).toBe("card");
+  // R-41: only a plain `true` from the app passes; false, a failure or anything else asks.
+  for (const answer of [false, undefined, null, 1, "true", { inside: true }]) {
+    expect(await toolDecision("Read", { file_path: "/work/plat/a.md" }, { ...scope, inside: async () => answer as any })).toBe("card");
+  }
+  expect(await toolDecision("Read", { file_path: "/work/plat/a.md" }, { ...scope, inside: async () => { throw new Error("x"); } })).toBe("card");
   expect(await toolDecision("Read", { file_path: "/work/plat/a.md" })).toBe("card");
   // A read from a chosen connector passes; from another server, or without a scope, a card.
   expect(await toolDecision("mcp__claude_ai_Slack__slack_read_channel", {}, scope)).toBe("allow");
@@ -862,10 +891,6 @@ test("readFromUnchosenServerGetsCard (R-35): a read runs without a card only fro
   await waitFor(() => u.posts.some((p) => p.payload.type === "permission"), "the card without a discovery");
 });
 
-// R-36 / R-37: the folders the fake context gives, and a fake app resolver with links.
-const CWD = "/Users/someone/work/plat";
-const THREADS = "/Users/someone/Threads";
-const CONFIG = "/Users/someone/.claude-gwb";
 
 /** Sends one call that asks for `tool`, and waits until it ran (no card) or a card came. */
 async function oneFileCall(tool: string, input: object, options: MakeOptions = {}) {
@@ -879,12 +904,12 @@ async function oneFileCall(tool: string, input: object, options: MakeOptions = {
   return { t, card, answer: t.programs[0] ? permissionAnswer(t.programs[0]) : undefined };
 }
 
-test("readInsideCwdNoCard (R-36): Read, Grep and Glob inside the topic's folders run, each path resolved by the app", async () => {
+test("readInsideCwdNoCard (R-36, R-40): Read, Grep and Glob inside the topic's roots run, each path judged by the app", async () => {
   for (const [tool, input] of [
     ["Read", { file_path: CWD + "/a.md" }],
     ["Grep", { pattern: "a", path: CWD }],
     ["Glob", { pattern: "**/*.md", path: CWD }],
-    ["Read", { file_path: THREADS + "/t.md" }],
+    ["Read", { file_path: THREADS + "/PLAT-1.md" }],
     ["Read", { file_path: CONFIG + "/skills/x/SKILL.md" }],
     // A link that stays inside is fine.
     ["Read", { file_path: CWD + "/docs-link/b.md" }],
@@ -895,13 +920,48 @@ test("readInsideCwdNoCard (R-36): Read, Grep and Glob inside the topic's folders
   }
 });
 
+test("grepWithoutPathInProjectNoCard (R-41): Grep and Glob without a path search the cwd and ask the app about it", async () => {
+  for (const [tool, input] of [
+    ["Grep", { pattern: "TODO" }],
+    ["Glob", { pattern: "**/*.ts" }],
+  ] as const) {
+    const { t, card, answer } = await oneFileCall(tool, input);
+    expect([tool, card, answer?.behavior]).toEqual([tool, undefined, "allow"]);
+    expect(t.resolved).toEqual([CWD]);
+  }
+  // A cwd that isn't inside (the app says no) asks.
+  const { card } = await oneFileCall("Grep", { pattern: "TODO" }, { resolveFails: true });
+  expect(card?.tool).toBe("Grep");
+});
+
+test("readRootsAreNarrow (R-40): other thread files, the threads folder, transcripts and settings in the account ask", async () => {
+  for (const [tool, input] of [
+    ["Read", { file_path: THREADS + "/other-space-topic.md" }],
+    ["Grep", { pattern: "a", path: THREADS }],
+    ["Read", { file_path: CONFIG + "/projects/x.jsonl" }],
+    ["Read", { file_path: CONFIG + "/history.jsonl" }],
+    ["Read", { file_path: CONFIG + "/settings.json" }],
+    ["Glob", { pattern: "**/*.jsonl", path: CONFIG }],
+  ] as const) {
+    const { card } = await oneFileCall(tool, input);
+    expect([tool, input, card?.tool]).toEqual([tool, input, tool]);
+  }
+});
+
+test("resolvePath's answer (R-41): only { inside: true } passes; an old { ok, path } shape asks", async () => {
+  for (const resolveAnswer of [{ ok: true, path: CWD + "/a.md" }, { ok: true }, { inside: "yes" }, null]) {
+    const { card } = await oneFileCall("Read", { file_path: CWD + "/a.md" }, { resolveAnswer });
+    expect([resolveAnswer, card?.tool]).toEqual([resolveAnswer, "Read"]);
+  }
+});
+
 test("symlinkOutsideGetsCard (R-37): a link inside cwd that points out asks, as the app resolves it", async () => {
-  const links = { [CWD + "/leak"]: "/etc", [THREADS + "/vault"]: "/Users/someone/.ssh" };
+  const links = { [CWD + "/leak"]: "/etc", [CONFIG + "/skills/vault"]: "/Users/someone/.ssh" };
   for (const [tool, input] of [
     ["Read", { file_path: CWD + "/leak/hosts" }],
     ["Grep", { pattern: "a", path: CWD + "/leak" }],
     ["Glob", { pattern: "*", path: CWD + "/leak" }],
-    ["Read", { file_path: THREADS + "/vault/id_ed25519" }],
+    ["Read", { file_path: CONFIG + "/skills/vault/id_ed25519" }],
   ] as const) {
     const { card } = await oneFileCall(tool, input, { links });
     expect([tool, input, card?.tool, card?.server]).toEqual([tool, input, tool, ""]);
@@ -927,7 +987,7 @@ test("braceGlobGetsCard (R-37): a Glob pattern or Grep glob with { or .., from /
   }
 });
 
-test("readOutsideTopicFoldersGetsCard (R-36): outside, climbing out, a sibling with the same start, or without a path", async () => {
+test("readOutsideTopicFoldersGetsCard (R-36): outside, climbing out, a sibling with the same start, or not absolute", async () => {
   for (const [tool, input] of [
     ["Read", { file_path: "/Users/someone/outside/secret" }],
     ["Read", { file_path: CWD + "/../outside/secret" }],
@@ -935,8 +995,8 @@ test("readOutsideTopicFoldersGetsCard (R-36): outside, climbing out, a sibling w
     ["Read", { file_path: "/etc/hosts" }],
     ["Read", { file_path: "a.md" }],
     ["Read", { file_path: "~/a.md" }],
-    ["Grep", { pattern: "a" }],
-    ["Glob", { pattern: "**/*" }],
+    ["Read", {}],
+    ["Grep", { pattern: "a", path: "src" }],
   ] as const) {
     const { card } = await oneFileCall(tool, input);
     expect([tool, input, card?.tool, card?.server]).toEqual([tool, input, tool, ""]);
