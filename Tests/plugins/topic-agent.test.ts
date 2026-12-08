@@ -343,7 +343,7 @@ function insideRoot(target: string, root: string): boolean {
 }
 
 function fakeInside(cwd: string, links: Record<string, string> = {}) {
-  const roots = [cwd, THREADS + "/PLAT-1.md", ...["CLAUDE.md", "skills", "commands", "agents", "plugins"].map((e) => CONFIG + "/" + e)];
+  const roots = [cwd, THREADS + "/PLAT-1.md", ...["CLAUDE.md", "skills", "commands", "agents", "plugins/cache", "plugins/marketplaces"].map((e) => CONFIG + "/" + e)];
   return (path: string): boolean => {
     const real = fakeResolve(links)(path);
     return real !== null && roots.some((root) => insideRoot(real, root));

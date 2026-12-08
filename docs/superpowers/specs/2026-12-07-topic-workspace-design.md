@@ -375,11 +375,13 @@ text is over 20 000 characters is denied without a card ("too large to show", R-
 **The file-read rule** (R-36, R-37, R-40, R-41). Read, Grep and Glob run without a card only inside the
 topic's **read roots**, and the app decides (`TopicReadRoots`): its working folder (above), its own
 thread file (not the threads folder: that holds every Space's thread and topic files), and from the
-Space account's folder only `CLAUDE.md`, `skills/`, `commands/`, `agents/` and `plugins/` (not
-`projects/` with its transcripts, history files or settings). The plugin's data folder, the threads
-folder and the account folder are **closed**: a path in one of them counts only when a root strictly
-inside that folder holds it, so a project that holds them (the home folder, say) doesn't open them,
-and a work folder made into a link is no root. Anywhere else → card.
+Space account's folder only `CLAUDE.md`, `skills/`, `commands/`, `agents/`, `plugins/cache/` and
+`plugins/marketplaces/` (not `projects/` with its transcripts, history files, settings or the rest
+of `plugins/`). The plugin's data folder, the threads folder and the account folder are **closed**: a
+path in one of them counts only when a root strictly inside that folder holds it, and a path that
+holds one of them is never inside (R-42), so a Grep or Glob over a project that holds them (the home
+folder, a vault with the threads folder), or with no path in such a project, asks. A work folder made
+into a link is no root. Anywhere else → card.
 The plugin's sandbox can't follow the owner's symlinks and never gets a root or a resolved path:
 `singularity.topic.resolvePath(topicID, path)` answers only `{ inside }`, after the app resolved the
 path (nearest existing ancestor with symlinks followed, then the rest); every failure (not a topic,

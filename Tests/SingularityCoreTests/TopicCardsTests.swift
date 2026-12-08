@@ -290,7 +290,12 @@ import Testing
         #expect(r.contains(base + "/config/skills/a/SKILL.md"))
         #expect(r.contains(base + "/config/commands/x.md"))
         #expect(r.contains(base + "/config/agents/x.md"))
-        #expect(r.contains(base + "/config/plugins/p/plugin.json"))
+        #expect(r.contains(base + "/config/plugins/cache/p/plugin.json"))
+        #expect(r.contains(base + "/config/plugins/marketplaces/m/marketplace.json"))
+        // R-42: of plugins/ only the cache and the marketplaces, not its own records.
+        #expect(!r.contains(base + "/config/plugins"))
+        #expect(!r.contains(base + "/config/plugins/installed_plugins.json"))
+        #expect(!r.contains(base + "/config/plugins/data/p/state.json"))
         // Never: the data folder, this topic's own conversation, another topic's, other thread
         // files (other topics, other Spaces), transcripts, history and settings.
         #expect(!r.contains(base + "/data"))
@@ -319,6 +324,13 @@ import Testing
         defer { try? FileManager.default.removeItem(atPath: base) }
         let r = roots(base)
         #expect(r.contains(base + "/proj/a.md"))
+        // R-42: a search over a folder that holds a closed folder asks: Grep with no path (the
+        // cwd, here the project, a parent of the threads folder) and Glob on the project.
+        #expect(!r.contains(base))
+        #expect(!r.contains(base + "/data"))
+        #expect(!r.contains(base + "/data/topics"))
+        // A subfolder of the project that holds no closed folder runs.
+        #expect(r.contains(base + "/proj"))
         #expect(!r.contains(base + "/data/topics/other/conversation.json"))
         #expect(!r.contains(base + "/data/topics/\(topic.uuidString.lowercased())/work/a.md"))
         #expect(!r.contains(base + "/threads/beta.md"))

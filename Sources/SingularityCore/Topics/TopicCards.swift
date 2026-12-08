@@ -274,14 +274,15 @@ extension ProgramTopicContext {
 /// Where a topic agent's Read, Grep and Glob run without a card (R-36, R-39, R-40), decided by the
 /// app (`singularity.topic.resolvePath` answers only inside or not): the topic's working folder,
 /// its own thread file, and from the Space account's folder only `CLAUDE.md`, `skills/`,
-/// `commands/`, `agents/` and `plugins/`. The plugin's data folder (every topic's conversation), the
-/// threads folder (every Space's thread files) and the account folder (transcripts, history,
-/// settings) are closed: a path in one of them counts only when a root strictly inside that folder
-/// holds it, so a project around them (the home folder) doesn't open them. Every path is resolved
+/// `commands/`, `agents/`, `plugins/cache/` and `plugins/marketplaces/`. The plugin's data folder
+/// (every topic's conversation), the threads folder (every Space's thread files) and the account
+/// folder (transcripts, history, settings) are closed: a path in one of them counts only when a
+/// root strictly inside that folder holds it, and a path that holds one of them (a search over a
+/// project around them, the home folder say) never counts (R-42). Every path is resolved
 /// (`TopicCards.resolvedPath`); a root that can't be resolved is left out.
 public struct TopicReadRoots: Equatable, Sendable {
     /// The account folder's entries a topic agent reads (the account's own instructions and tools).
-    public static let accountEntries = ["CLAUDE.md", "skills", "commands", "agents", "plugins"]
+    public static let accountEntries = ["CLAUDE.md", "skills", "commands", "agents", "plugins/cache", "plugins/marketplaces"]
 
     /// What the app knows, unresolved.
     public struct Inputs: Equatable, Sendable {
@@ -338,8 +339,10 @@ public struct TopicReadRoots: Equatable, Sendable {
     }
 
     /// Whether `path`, already resolved, is inside a root and, for every closed folder it is in,
-    /// inside a root strictly inside that folder.
+    /// inside a root strictly inside that folder; and holds no closed folder itself (R-42: a Grep or
+    /// Glob over a project that holds the threads or data folder would search them all).
     public func contains(_ path: String) -> Bool {
+        guard !closed.contains(where: { Self.isInside($0, path) }) else { return false }
         let holders = allowed.filter { Self.isInside(path, $0) }
         guard !holders.isEmpty else { return false }
         return closed.allSatisfy { folder in

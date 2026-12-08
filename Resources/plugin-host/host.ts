@@ -307,7 +307,8 @@ const storage = Object.freeze({
 //   resolvePath(topicID, path) → { inside }: only whether the path, resolved by the app (symlinks
 //                           followed; the sandbox can't look), is inside one of that topic's read roots
 //                           (its cwd, its own thread file, the account's CLAUDE.md, skills, commands,
-//                           agents, plugins). Any failure (not a topic, a relative path, "." or "..",
+//                           agents, plugins/cache, plugins/marketplaces; never a folder that holds the
+//                           data, threads or account folder). Any failure (not a topic, a relative path, "." or "..",
 //                           no permission, a wrong argument) is { inside: false }. Never a path.
 //   reportConnectors(topicID, [{ name, url }]) → { ok, kept }: the claude.ai connectors found for that
 //                           Space's account (http(s) only, 50 at most), so the owner sees their names.
