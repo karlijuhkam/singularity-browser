@@ -506,10 +506,13 @@ extension AppState {
         return !plugins.pluginsWithTopicCards().isEmpty
     }
 
-    /// The topic the front window's topic view shows (focus, or classic showing a topic); nil otherwise.
+    /// The topic the front window's topic view shows (focus, or classic showing a topic) while the
+    /// owner is in it (`threadsOwnerIsIn`: the app active, the owner not idle, no overview); nil
+    /// otherwise. So another app or idleness ends the visit, and coming back starts a new one.
     private func frontShownTopicID() -> UUID? {
-        guard showsTopicView(in: frontWindowID) else { return nil }
-        return selectedTopic(in: frontWindowID)?.id
+        guard showsTopicView(in: frontWindowID), let id = selectedTopic(in: frontWindowID)?.id,
+              threadsOwnerIsIn().contains(id) else { return nil }
+        return id
     }
 
     /// Tells the gate which topic the front window shows now: the one it showed before is left,

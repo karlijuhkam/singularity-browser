@@ -339,6 +339,7 @@ struct TopicProgramTests {
         let log = EventLog()
         rig.state.threads.now = { log.now }
         rig.state.secondsSinceInput = { 1 }
+        rig.state.inbox.appIsActive = { true }
         rig.manager.topicEventSink = { kind, topic, look in log.events.append((kind, topic, look)) }
         return log
     }
@@ -435,6 +436,48 @@ struct TopicProgramTests {
         rig.state.writeLeaveNotes([rig.alpha], synchronously: false)
         await rig.state.leaveWrite?.value
         #expect(log.events.count == 1)
+    }
+
+    /// Another app (or idleness) ends the visit; coming back to the app is a new visit: 5 s, then one
+    /// `entered` once the spacing allows. Leaving the app within the first 5 s sends nothing.
+    @Test func returningToTheAppCountsAsComingBack() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let log = recordEvents(rig)
+        rig.state.enterTopic(rig.alpha, in: nil)
+        log.move(to: 2)
+        rig.state.inbox.appIsActive = { false }
+        rig.state.threadAppBecameInactive()           // within the first 5 s
+        log.move(to: 10)
+        rig.state.threadLeaveTick()
+        #expect(log.events.isEmpty)
+
+        // Back after a while: a new visit, its event after 5 s.
+        log.move(to: 700)
+        rig.state.inbox.appIsActive = { true }
+        rig.state.feedThreadLeaves()                  // the app became active
+        log.move(to: 702)
+        rig.state.threadLeaveTick()
+        #expect(log.events.isEmpty)
+        log.move(to: 705)
+        rig.state.threadLeaveTick()
+        #expect(log.events.count == 1)
+        #expect(log.events.first?.kind == .entered)
+        #expect(log.events.first?.topic == rig.alpha)
+        #expect(log.events.first?.lastLook == log.at(2))
+
+        // Away past the spacing and back: one more.
+        rig.state.inbox.appIsActive = { false }
+        rig.state.threadAppBecameInactive()
+        log.move(to: 1400)
+        rig.state.threadLeaveTick()
+        #expect(log.events.count == 1)
+        rig.state.inbox.appIsActive = { true }
+        rig.state.feedThreadLeaves()
+        log.move(to: 1405)
+        rig.state.threadLeaveTick()
+        #expect(log.events.count == 2)
+        #expect(log.events.last?.kind == .entered)
     }
 
     /// The real host hands the event to `singularity.topic.onEvent` as `{ topicID, kind, lastLook }`.

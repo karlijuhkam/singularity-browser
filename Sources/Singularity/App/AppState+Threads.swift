@@ -304,6 +304,8 @@ extension AppState {
     /// Another app came to the front: the away count starts for the threads the owner was in.
     func threadAppBecameInactive() {
         handleLeave(.appInactive)
+        // The on-entry refresh's visit ends too; coming back is a new one.
+        syncTopicRefreshGate()
     }
 
     /// Every 30 s: the idle check, then the machine's away timers.
