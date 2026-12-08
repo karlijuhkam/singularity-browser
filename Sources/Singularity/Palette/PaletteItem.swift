@@ -292,8 +292,8 @@ enum PaletteResults {
         return items
     }
 
-    /// Topic commands: only in a Space with Topics on. The topics themselves are listed only in
-    /// topic mode (in classic mode they would be a second, hidden way around the tab list).
+    /// Topic commands: only in a Space with Topics on. The topics themselves are listed in focus
+    /// and in classic, whose sidebar lists them too (owner correction 2).
     private static func topicItems(state: AppState, space: Space,
                                    command: (String, String, String, @escaping @MainActor () -> Void) -> PaletteItem) -> [PaletteItem] {
         guard space.topicsEnabled else { return [] }
@@ -311,7 +311,8 @@ enum PaletteResults {
             })
         }
         // ⌘⇧W is Close Window: closing a topic is a palette command and the topic header's menu.
-        if state.topicCommandsAvailable(in: nil), let topic = state.selectedTopic(in: nil) {
+        // Only for the topic on screen (focus or the classic topic view), never classic's last topic.
+        if state.showsTopicView(in: nil), let topic = state.selectedTopic(in: nil) {
             let title = OverviewModel.clean(topic.title, limit: 80)
             items.append(command("close-topic", "Close Topic: \(title)", "xmark.circle") { state.closeTopic(topic.id) })
         }

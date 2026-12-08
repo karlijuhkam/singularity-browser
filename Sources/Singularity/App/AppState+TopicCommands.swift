@@ -40,12 +40,14 @@ extension AppState {
     // MARK: - Above and below
 
     /// The topic `offset` places away in the sidebar's order as shown (groups top to bottom).
-    /// With no topic selected, +1 gives the first and -1 the last. Nil at either end.
+    /// With no topic shown (also classic showing a tab), +1 gives the first and -1 the last. Nil at either end.
     func adjacentTopic(_ offset: Int, in windowID: UUID?) -> ThreadSummary.ID? {
         guard topicCommandsAvailable(in: windowID) else { return nil }
         let order = topicGroups(in: windowID).flatMap(\.topics).map(\.id)
         guard !order.isEmpty else { return nil }
-        guard let current = selectedTopic(in: windowID)?.id, let index = order.firstIndex(of: current) else {
+        // The topic on screen: in classic showing none, `selectedTopic` is only the last one.
+        let shown = showsTopicView(in: windowID) ? selectedTopic(in: windowID)?.id : nil
+        guard let current = shown, let index = order.firstIndex(of: current) else {
             return offset > 0 ? order.first : order.last
         }
         let target = index + offset

@@ -562,6 +562,9 @@ extension FolderGroup {
 private struct ClassicTopicsSection: View {
     @Environment(AppState.self) private var state
     @Environment(\.browserWindowID) private var windowID
+    static let spacing: CGFloat = 1
+    /// About eight rows; more scroll.
+    static let maxHeight: CGFloat = 216
 
     var body: some View {
         let rows = state.classicTopicRows(in: windowID)
@@ -574,9 +577,16 @@ private struct ClassicTopicsSection: View {
                     .padding(.horizontal, 8)
                     .padding(.top, 4)
                     .padding(.bottom, 2)
-                ForEach(rows, id: \.topic.id) { row in
-                    ClassicTopicRow(topic: row.topic, kind: row.kind, isSelected: row.topic.id == shown)
+                // Every chat is a topic, so there can be many: the rows scroll in at most
+                // `maxHeight`, and the tab list below keeps the rest of the sidebar.
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Self.spacing) {
+                        ForEach(rows, id: \.topic.id) { row in
+                            ClassicTopicRow(topic: row.topic, kind: row.kind, isSelected: row.topic.id == shown)
+                        }
+                    }
                 }
+                .frame(height: min(CGFloat(rows.count) * (ClassicTopicRow.height + Self.spacing), Self.maxHeight))
             }
             .padding(.horizontal, 2)
         }
@@ -586,6 +596,7 @@ private struct ClassicTopicsSection: View {
 private struct ClassicTopicRow: View {
     @Environment(AppState.self) private var state
     @Environment(\.browserWindowID) private var windowID
+    static let height: CGFloat = 26
     let topic: ThreadSummary
     let kind: TopicGroupKind
     let isSelected: Bool
@@ -607,7 +618,7 @@ private struct ClassicTopicRow: View {
                 TopicStateDot(kind: kind)
             }
             .padding(.horizontal, 8)
-            .frame(height: 26)
+            .frame(height: Self.height)
             .background(isSelected ? AnyShapeStyle(Color.primary.opacity(0.1)) : AnyShapeStyle(Color.clear),
                         in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .contentShape(Rectangle())

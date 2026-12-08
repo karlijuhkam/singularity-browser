@@ -505,5 +505,38 @@ extension AppTests {
             try png.write(to: file)
         }
     }
+
+    /// Not a check: with SG_TOPIC_SNAPSHOT=<file.png> it also writes `<file>-classic.png`, the
+    /// classic topic view (owner correction 2) beside the classic sidebar with twelve topics in
+    /// its Topics section (they scroll past about eight rows).
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SG_TOPIC_SNAPSHOT"] != nil))
+    func classicSnapshot() async throws {
+        let target = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SG_TOPIC_SNAPSHOT"]!)
+        let f = try make()
+        defer { finish(f) }
+        for index in 1...11 {
+            let folder = Folder(name: "Chat \(index)")
+            f.state.mutateSpace(f.workID) { $0.folders.append(folder) }
+            let set: [ThreadKey: String] = [.id: UUID().uuidString, .status: "open", .topic: "true",
+                                            .space: "GWB", .spaceID: f.workID.uuidString,
+                                            .folder: folder.name, .folderID: folder.id.uuidString,
+                                            .moved: OverviewModel.stamp(Self.clock), .created: OverviewModel.stamp(Self.clock)]
+            let framed = try #require(ThreadFile.apply(ThreadPatch(set: set), to: ""))
+            try Data((framed + "\n# Chat \(index)\n").utf8).write(to: f.threads.appending(path: "chat-\(index).md"))
+        }
+        try await enterTopic(f, stage: f.page)
+        f.state.setWindowMode(.classic, in: nil)
+        #expect(f.state.classicTopicRows(in: nil).count == 12)
+        let (window, host) = try await render(f)
+        try await Task.sleep(for: .milliseconds(500))
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        close(window)
+        let png = try #require(rep.representation(using: .png, properties: [:]))
+        let file = target.deletingLastPathComponent()
+            .appending(path: target.deletingPathExtension().lastPathComponent + "-classic.png")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try png.write(to: file)
+    }
 }
 }

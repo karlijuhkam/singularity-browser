@@ -650,7 +650,8 @@ The correction above is built. It overrides the design where they differ:
   Rows: chat glyph, `InboxText.clean`ed title drawn verbatim, the state dot (the topic list's
   group); the topic list's order (its groups one after the other), no group headers; shown only
   with Topics on and at least one topic. The row of the topic shown is highlighted. Its context
-  menu: Focus on Topic, Close Topic. The "Folders" section lists `TopicRules.classicFolders`
+  menu: Focus on Topic, Close Topic. The rows scroll in at most 216 pt (about eight rows; every
+  chat is a topic, so there can be many) and the tab list keeps the rest. The "Folders" section lists `TopicRules.classicFolders`
   (all but open topics' folders, at every level: a topic's folder inside an ordinary folder is
   left out there too, and the list never descends into a topic's folder, so its subfolders and
   tabs are gone with it). With Topics off every folder is ordinary again.
@@ -658,7 +659,8 @@ The correction above is built. It overrides the design where they differ:
   so a pinned tab is never inside a topic's folder; nothing to decide.
 - **Hidden tabs stay hidden**: ⌃Tab / ⌃⇧Tab in classic go through the rows the list shows only
   (in focus, as before), and a closed tab's neighbour in classic without a topic shown is the
-  nearest listed, free tab, never a topic's item (`keepClassicSelectionOffTopics`).
+  nearest listed, free tab, never a topic's item (`keepClassicSelectionOffTopics`); after an
+  agent's close that listed tab is the one marked as the agent's selection (R-24).
 - **The 0.24.0 folder marks and the folder's Focus button are gone** (`topicFolderMarks`,
   `focusTopic(onFolder:)` removed): topic folders are not listed any more.
 - **Back to Classic** puts the topic's Space in the set before the mode changes (classic then
@@ -675,7 +677,10 @@ The correction above is built. It overrides the design where they differ:
   the chat too); selecting a tab in no topic does.
 - **Topic commands** (Previous/Next Topic, Topic Above/Below, the palette's Go to Topic) are on
   wherever the Space has Topics on, classic included (builder's call: the classic sidebar lists
-  the topics, and ⌃⌘↓ from classic shows the first one).
+  the topics). Above/Below step from the topic on screen; in classic showing a tab (where
+  `selectedTopic` is only the window's last topic) ⌃⌘↓ gives the first topic and ⌃⌘↑ the last.
+  The palette's "Close Topic: …" is offered only for the topic on screen (focus or the classic
+  topic view), never for classic's last topic.
 - **Topics off clears the set** for that Space in every window (`leaveFocusWhereTopicsOff`), so
   switching Topics on again shows the tab, unless the front window's tab is a topic's item, in
   which case classic shows that topic (the list can't show the tab).
@@ -685,7 +690,12 @@ The correction above is built. It overrides the design where they differ:
   listed by the section of its first tab, as before. While the classic topic view's stage is
   closed, the sidebar's address row and Back/Forward/Reload still act on the stage tab (the
   menu's page commands are off). New Terminal in an empty topic (no stage) lands in the Tabs
-  section, as in focus.
+  section, as in focus. Moving the selected tab into a topic's folder (the tab menu's Move to
+  Folder) leaves classic showing that now hidden tab until the next selection.
+
+Seen in an off-screen picture (`SG_TOPIC_SNAPSHOT=<file.png>` also writes `<file>-classic.png`):
+the classic topic view beside the classic sidebar with twelve topics, the Topics section
+scrolling after eight rows, and the tab list below it.
 
 **Not tried by hand** (only off-screen tests ran): clicking a Topics row, the header's Focus
 button in the title-bar strip, the classic topic view's look beside the sidebar, the chat box

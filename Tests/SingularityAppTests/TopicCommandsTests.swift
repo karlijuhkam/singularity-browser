@@ -58,6 +58,13 @@ extension AppTests {
         f.state.topicBack(in: nil)
         #expect(f.state.selectedTopic(in: nil)?.id == order[0])
         #expect(f.state.canTopicForward(in: nil))
+        // Classic showing a tab in no topic: below starts from the top again, not from the
+        // window's last topic.
+        f.state.setWindowMode(.classic, in: nil)
+        f.state.selectTab(f.loose)
+        #expect(!f.state.showsClassicTopic(in: nil))
+        #expect(f.state.adjacentTopic(1, in: nil) == order.first)
+        #expect(f.state.adjacentTopic(-1, in: nil) == order.last)
     }
 
     /// The palette's "Go to Topic" entries are there wherever the Space has Topics on: in focus,
@@ -81,6 +88,12 @@ extension AppTests {
         let titles = PaletteResults.items(for: "", mode: .newTab, state: f.state).map(\.title)
         #expect(titles.contains("Go to Topic: Alpha topic"))
         #expect(titles.contains("Close Topic: Alpha topic"))
+        // Classic showing a tab in no topic: no "Close Topic" for the window's last topic.
+        f.state.setWindowMode(.classic, in: nil)
+        f.state.selectTab(f.loose)
+        #expect(!commandIDs().contains("cmd-close-topic"))
+        f.state.showTopic(topics.alpha, in: nil)
+        #expect(commandIDs().contains("cmd-close-topic"))
         // Topics off for the Space: no topic entries at all.
         f.state.mutateSpace(f.workID) { $0.topicsEnabled = false }
         #expect(!commandIDs().contains { $0.hasSuffix("-topic") || $0.contains("-topic-") || $0 == "cmd-new-topic" })

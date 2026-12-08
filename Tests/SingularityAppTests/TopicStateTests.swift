@@ -379,6 +379,26 @@ extension AppTests {
         #expect(f.state.browserLayout(in: nil) == .classic)
     }
 
+    /// R-24: an agent closes the selected tab in classic and its neighbour would be a topic's
+    /// hidden tab: the listed tab chosen instead is the one marked as the agent's selection.
+    @Test func agentsCloseInClassicMarksTheListedNeighbour() async throws {
+        let f = try make()
+        defer { finish(f) }
+        _ = try await writeTopics(f)
+        // Pinned, so the sidebar order is Extra, Alpha's and Beta's tabs, Loose: closing Loose
+        // picks b1 (hidden) first.
+        let extra = BrowserTab.web(URL(string: "about:blank")!, title: "Extra")
+        f.state.mutateSpace(f.workID) { space in
+            space.append(extra)
+            space.moveTab(extra.id, to: .pinned)
+        }
+        f.state.selectTab(f.loose)
+        f.state.closeTab(f.loose, byAgent: true)
+        #expect(f.state.selectedSpace?.selectedTabID == extra.id)
+        #expect(f.state.agentSelectedTabID == extra.id)
+        #expect(f.state.browserLayout(in: nil) == .classic)
+    }
+
     /// The classic topic view counts as the topic view for what is on screen: with the stage
     /// closed only the stream is, so the stage tab is not "looked at" and page commands are off.
     @Test func classicTopicViewWithStageClosedHasNoTabOnScreen() async throws {

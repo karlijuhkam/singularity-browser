@@ -1441,6 +1441,10 @@ final class AppState {
         // The neighbour picked for the front window must not be a tab another window shows.
         let selectedBefore = space(spaceID)?.selectedTabID
         withoutTakingTabs { mutateSpace(spaceID) { $0.closeTab(tabID) } }
+        // In classic without the topic view, the neighbour may be a topic's item the tab list
+        // doesn't show: the nearest listed tab instead. Before the agent's mark below, so the tab
+        // that ends up selected is the one marked (R-24).
+        keepClassicSelectionOffTopics(spaceID: spaceID)
         if byAgent, spaceID == selectedSpaceID, let now = space(spaceID)?.selectedTabID, now != selectedBefore {
             agentSelectedTabID = now
         }
@@ -1448,8 +1452,6 @@ final class AppState {
         herdr.updateRunning() // the last terminal tab may be gone: nothing left to listen for
         // In the topic view the neighbour picked above may be outside the topic: back to its stage.
         if spaceID == selectedSpaceID { repinFrontStage(byAgent: byAgent) }
-        // In classic without it, the neighbour may be a topic's item the tab list doesn't show.
-        keepClassicSelectionOffTopics(spaceID: spaceID)
         if spaceID == selectedSpaceID { loadSelectedTab() }
     }
 
