@@ -690,9 +690,9 @@ The correction above is built. It overrides the design where they differ:
   listed by the section of its first tab, as before. While the classic topic view's stage is
   closed, the sidebar's address row and Back/Forward/Reload still act on the stage tab (the
   menu's page commands are off).
-- **New Terminal, New Terminal in…, a launcher and New Note** (also Today's Note and a Markdown
-  file opened as a new tab) in the topic view (focus or classic) land in the shown topic's folder
-  (`AppState.folderForNewTerminal`, `openNote`: `frontTopicFolder`), also when the topic has no
+- **New Terminal, New Terminal in…, a launcher and New Note** in the topic view (focus or
+  classic) land in the shown topic's folder (`AppState.folderForNewTerminal`,
+  `openNote(intoShownTopic: true)`: `frontTopicFolder`), also when the topic has no
   tab yet, and go on its stage, which opens. (In 0.24.0 they followed the selected tab's folder,
   so an empty topic's terminal landed in Tabs.) The "a selection goes on the stage" rule now
   compares with the stage the topic remembers (`TopicPlace.stageTabID`), not `stageTabID`: in an
@@ -700,6 +700,38 @@ The correction above is built. It overrides the design where they differ:
 - **Moving the selected tab into a topic's folder** in classic (the tab menu's Move to Folder, a
   drag of a tab or a split's row) shows that topic with the tab on its stage
   (`followClassicTopics` after `moveTab` / `moveSplit`).
+- **Only the owner's own new tabs land in the shown topic** (owner's ruling after review). In
+  the topic: ⌘T, a palette address (`openInNewTab(…, intoShownTopic: true)`, also
+  `navigateSelectedTab`'s new tab), New Terminal / New Terminal in… / launchers / New Note while
+  the topic view is shown, and links, pop-ups and ⌘-clicks from the topic's own pages and notes.
+  Not in the topic, opt-in at the call sites (`intoShownTopic` defaults to false): Open in Space
+  from a little window, a Markdown file from Finder or the Open panel (`openMarkdownFile`),
+  `openThreadAsNote`, Today's Note (⌥⌘N), the palette's and the home's rows for an existing note,
+  extensions' options pages and new tabs, an artifact's `singularity.open`. Those tabs go to the
+  Tabs section; in classic the topic view gives way to them (a tab in no topic shows itself), in
+  focus they are the outside tab, as before.
+- **Links stay next to their source** (builder's call). `topicFolder(holding:)` matches a tab
+  anywhere under an open topic's folder (its subfolders too) and returns the topic's folder (⌃⌘T
+  uses that). A link, ⌘-click or the owner's pop-up from a topic's page, and a ⌘-clicked link in a
+  topic's note (`openLinkFromNote`), go to the source's own folder (`linkFolder(from:)`: a
+  subfolder of the topic when the source is in one), so they are the topic's items and sit beside
+  their source. The owner's pop-up now also goes on the stage (`openPopup` runs the selection
+  rule: it is selected without `loadSelectedTab`).
+- **Launch keeps the saved classic topic view.** The window's selection is loaded on appear,
+  before the threads folder is read, when the thread list is empty only because it wasn't read
+  yet. `ThreadCenter.hasScanned` (set when the first look is applied, or found the folder
+  missing; a replaced center starts unset) keeps `followSelectionInClassic` from acting until
+  then, and a thread-list change (`followClassicTopics`) never moves or opens the stage of the
+  topic already shown. So the topic view comes back as saved, its stage closed (stage state is in
+  memory only, so after a relaunch it is always closed), and no visit is recorded.
+- **What the inbox counts as gone to** (`inboxNoteVisibleTabs`) is `isTabOnScreen`: entering a
+  topic whose stage is closed, or selecting under the overview or an outside tab in focus, takes
+  no question or entry of the stage tab away.
+- **Small rules.** Closing the topic a window shows clears that window's flag for the Space (also
+  with no tab selected). ⌃⇧⇥ from the classic topic view (its stage tab is no row) goes to the
+  last row, ⌃⇥ to the first. ⌘W in the topic view (classic or focus) with the stage closed closes
+  nothing (builder's call: the stage tab can't be seen; Close Topic and the strip's pills close
+  tabs there); with the stage open it closes the stage tab, as before.
 
 Seen in an off-screen picture (`SG_TOPIC_SNAPSHOT=<file.png>` also writes `<file>-classic.png`):
 the classic topic view beside the classic sidebar with twelve topics, the Topics section

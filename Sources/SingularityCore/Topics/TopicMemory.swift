@@ -40,6 +40,11 @@ public struct TopicMemory: Sendable {
         histories[window] = h
     }
 
+    /// The window's visited topics, oldest first.
+    public func visits(window: UUID) -> [UUID] {
+        histories[window]?.entries ?? []
+    }
+
     public func canGoBack(window: UUID) -> Bool {
         (histories[window]?.index ?? -1) > 0
     }

@@ -41,6 +41,10 @@ enum CaptureOutcome: Equatable {
 final class ThreadCenter {
     /// Every thread, sorted by path (open ones at the top level, closed ones under "Closed/").
     private(set) var threads: [ThreadSummary] = []
+    /// The first look at the folder has been applied (or found it missing). Until then `threads`
+    /// is empty only because nothing was read yet, so no one may conclude "no topic" from it
+    /// (`followSelectionInClassic` at launch would drop the classic topic view the window saved).
+    @ObservationIgnored private(set) var hasScanned = false
     /// Threads listed by name only: the file is larger than `ThreadFolder.maxBytes`.
     private(set) var tooLarge: Set<ThreadSummary.ID> = []
     /// The threads folder while it isn't there or can't be read; nil when it is fine.
@@ -148,12 +152,15 @@ final class ThreadCenter {
         let result = await Task.detached(priority: .utility) { Self.read(root: root, cache: cache) }.value
         guard running else { return }
         guard let result else {
+            hasScanned = true
             markMissing()
             return
         }
         folderMissing = nil
         startWatching()
         records = result
+        // Set before `rebuild`, so its `onChange` already counts as after the first look.
+        hasScanned = true
         rebuild()
     }
 

@@ -14,7 +14,7 @@ extension AppState {
     /// selected Space. The file is made right away, so the name is taken and the note is listed.
     func newNote() {
         guard let space = selectedSpace else { return }
-        openNote(makeNewNoteFile(in: space))
+        openNote(makeNewNoteFile(in: space), intoShownTopic: true)
     }
 
     /// Makes the empty file of a new note ("Untitled", "Untitled 2", …) in `space`'s notes folder
@@ -49,7 +49,11 @@ extension AppState {
 
     /// Opens the note at `tabPath` (relative: in the Space's notes folder; absolute: a file from
     /// elsewhere) in the selected Space, or selects its tab when it is already open there.
-    func openNote(_ tabPath: String) {
+    /// `intoShownTopic`: the owner's own New Note in the window (only that, owner's ruling): while
+    /// the window shows the topic view the tab is one of the topic's items, on its stage. Today's
+    /// Note, a file from Finder or the Open panel, a thread opened as a note and the palette's and
+    /// home's note rows go to the Tabs section (in classic the topic view then gives way to it).
+    func openNote(_ tabPath: String, intoShownTopic: Bool = false) {
         guard let space = selectedSpace else { return }
         closeWelcome()
         if let existing = space.tabs.first(where: { $0.notePath?.lowercased() == tabPath.lowercased() }) {
@@ -57,8 +61,7 @@ extension AppState {
             return
         }
         var tab = BrowserTab.note(path: tabPath)
-        // The topic view (focus or classic): a new note tab is one of the topic's items, on its stage.
-        tab.folderID = frontTopicFolder(for: space.id)
+        if intoShownTopic { tab.folderID = frontTopicFolder(for: space.id) }
         mutateSpace(space.id) {
             $0.append(tab)
             $0.selectedTabID = tab.id
@@ -102,8 +105,11 @@ extension AppState {
     }
 
     /// A link in a note was ⌘-clicked: a new tab right after the note, in the note's Space.
+    /// A note that is a topic's item (also in a subfolder of it) keeps the link in the topic, in the
+    /// note's folder (`linkFolder`).
     func openLinkFromNote(_ url: URL, tabID: UUID, spaceID: UUID) {
-        let tab = BrowserTab.web(url)
+        var tab = BrowserTab.web(url)
+        tab.folderID = space(spaceID).flatMap { linkFolder(from: tabID, in: $0) }
         mutateSpace(spaceID) {
             $0.insert(tab, after: tabID)
             $0.selectedTabID = tab.id

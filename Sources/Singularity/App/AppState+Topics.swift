@@ -475,6 +475,11 @@ extension AppState {
             self.plugins.endTopics { $0 == id }
             self.topicMemory.forget(id)
             for index in self.windows.indices where self.windows[index].selectedTopicIDs.values.contains(id) {
+                // A window whose classic showed it shows classic's page again (also with no tab
+                // selected, where no selection follows to clear it).
+                for (space, topic) in self.windows[index].selectedTopicIDs where topic == id {
+                    self.windows[index].classicTopicSpaces.remove(space)
+                }
                 self.windows[index].selectedTopicIDs = self.windows[index].selectedTopicIDs.filter { $0.value != id }
                 self.stateFileDirty = true
             }
@@ -581,12 +586,20 @@ extension AppState {
         return topicFolderID(in: frontWindowID)
     }
 
-    /// The topic folder showing `tabID` in `space`, if it is one (a link opened from a topic's page
-    /// stays in that topic). Nil for a tab in no topic, and in a Space with Topics off.
+    /// The open topic's folder that holds `tabID` in `space`: the tab's own folder or one of its
+    /// enclosing folders (a tab in a topic's subfolder is the topic's too). Nil for a tab in no
+    /// topic, and in a Space with Topics off.
     func topicFolder(holding tabID: UUID, in space: Space) -> UUID? {
-        guard space.topicsEnabled, let tab = space.tab(tabID), let folder = space.folderShowing(tab),
-              topicFolderIDs(in: space).contains(folder) else { return nil }
-        return folder
+        guard space.topicsEnabled, let tab = space.tab(tabID), let shown = space.folderShowing(tab) else { return nil }
+        return topicFolderIDs(in: space).first { space.isFolder(shown, inside: $0) }
+    }
+
+    /// Where a tab opened from `sourceTabID` goes (a link, a pop-up, a ⌘-click, a note's link):
+    /// the source's own folder when the source is a topic's (also a subfolder of it), so it stays
+    /// in the topic next to its source; nil (the Tabs section, as before) otherwise.
+    func linkFolder(from sourceTabID: UUID, in space: Space) -> UUID? {
+        guard topicFolder(holding: sourceTabID, in: space) != nil, let tab = space.tab(sourceTabID) else { return nil }
+        return space.folderShowing(tab)
     }
 
     /// The tab the window shows when it is in no topic of its Space while the window is in focus
@@ -698,16 +711,19 @@ extension AppState {
     /// - a tab in no topic (the sidebar, the palette, the inbox): the topic view goes and the tab
     ///   is shown; a New Chat request for the keyboard goes with it.
     /// Unlike focus this needs no "changed since it last looked": the answer depends only on the tab.
-    /// Also called when the thread list changes (`followClassicTopics`). Nothing for no tab or a
-    /// Space with Topics off.
-    private func followSelectionInClassic(window: UUID, space: Space) {
-        guard space.topicsEnabled, let selected = space.selectedTabID else { return }
+    /// Also called when the thread list changes (`followClassicTopics`, `threadsChanged`): then a
+    /// tab of the topic already shown changes nothing (a launch's first look at the threads folder
+    /// must not open a stage that was closed, nor record a visit). Nothing for no tab, a Space
+    /// with Topics off, or before the threads folder was first read (at launch the list is empty
+    /// only because it wasn't read yet: the saved topic view must stay).
+    private func followSelectionInClassic(window: UUID, space: Space, threadsChanged: Bool = false) {
+        guard threads.hasScanned, space.topicsEnabled, let selected = space.selectedTabID else { return }
         let holder = TopicRules.topics(in: space, threads: threads.threads).first { topic in
             topicItems(topic)?.items.contains { $0.tabID == selected } == true
         }
         if let holder {
             if showsClassicTopic(in: window), selectedTopic(in: window)?.id == holder.id {
-                guard topicMemory.places[holder.id]?.stageTabID != selected else { return }
+                guard !threadsChanged, topicMemory.places[holder.id]?.stageTabID != selected else { return }
                 topicMemory.places[holder.id, default: TopicPlace()].stageTabID = selected
                 topicMemory.places[holder.id]?.stageOpen = true
                 return
@@ -726,7 +742,7 @@ extension AppState {
     func followClassicTopics() {
         guard !topicFollowPaused, let window = frontWindowID, windowMode(in: window) == .classic,
               let space = selectedSpace else { return }
-        followSelectionInClassic(window: window, space: space)
+        followSelectionInClassic(window: window, space: space, threadsChanged: true)
     }
 
     /// Classic without the topic view: a tab picked by the app (a closed tab's neighbour) must be

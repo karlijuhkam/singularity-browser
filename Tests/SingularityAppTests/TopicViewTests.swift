@@ -315,7 +315,7 @@ extension AppTests {
         f.state.openHome()
         #expect(f.work.tabs.filter(\.isHome).count == 1)
         // An address from the palette lands in the topic too.
-        f.state.openInNewTab(URL(string: "about:blank#x")!)
+        f.state.openInNewTab(URL(string: "about:blank#x")!, intoShownTopic: true)
         #expect(f.state.selectedSpace?.selectedTab?.folderID == f.folderID)
         #expect(f.state.windowMode(in: nil) == .topics)
         // Classic showing no topic: ⌘T never jumps into the topic's home, it makes the Space's own.
@@ -405,7 +405,7 @@ extension AppTests {
         let home = try #require(f.state.selectedSpace?.selectedTab)
         #expect(home.isHome && home.folderID == f.folderID)
         #expect(f.state.stageTabID(in: nil) == home.id)
-        f.state.openInNewTab(URL(string: "about:blank#x")!)
+        f.state.openInNewTab(URL(string: "about:blank#x")!, intoShownTopic: true)
         let page = try #require(f.state.selectedSpace?.selectedTab)
         #expect(page.folderID == f.folderID)
         #expect(f.state.stageTabID(in: nil) == page.id)

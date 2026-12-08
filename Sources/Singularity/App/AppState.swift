@@ -699,6 +699,9 @@ final class AppState {
         } else if showsOverview(in: frontWindowID) {
             // The overview covers the tab: ⌘W goes back to it, never closes it unseen.
             leaveOverview()
+        } else if selectedTab != nil, showsTopicView(in: frontWindowID), !stageIsOpen(in: frontWindowID) {
+            // The topic view (classic or focus) with its stage closed: the selected tab is the
+            // hidden stage tab. ⌘W closes nothing rather than a tab the owner can't see.
         } else if commandWClosesWindow {
             mainWindow?.performClose(nil)
         } else {
@@ -840,7 +843,9 @@ final class AppState {
             .filter { !$0.tabIDs.contains(where: hidden.contains) }
         guard !items.isEmpty else { return }
         let current = space.selectedTabID.flatMap { id in items.firstIndex { $0.tabIDs.contains(id) } }
-        let next = current.map { ($0 + step + items.count) % items.count } ?? 0
+        // No row selected (the classic topic view's stage tab is no row): ⌃⇥ goes to the first
+        // row, ⌃⇧⇥ to the last.
+        let next = current.map { ($0 + step + items.count) % items.count } ?? (step < 0 ? items.count - 1 : 0)
         guard let tabID = items[next].tabIDs.first else { return }
         leaveOverview() // the owner's ⌃⇥: the tab is to be seen
         selectTab(tabID)
@@ -867,8 +872,10 @@ final class AppState {
     /// tab now showing. Called from `selectSpace` and `selectTab` (so `showTab` and `focusPane` too),
     /// never on app activation: coming back to the app must leave the entries there to read.
     private func inboxNoteVisibleTabs() {
-        // Not a tab whose pane shows a child terminal: the owner went to the child, not to it.
-        for tabID in selectedSpace?.visibleTabIDs ?? [] where shownChild[tabID] == nil {
+        // The same rule as for "looked at" (`isTabOnScreen`): not a tab whose pane shows a child
+        // terminal (the owner went to the child), nothing under the overview, and in the topic
+        // view with the stage closed nothing (only the stream is on screen) nor an outside tab.
+        for tabID in selectedSpace?.visibleTabIDs ?? [] where isTabOnScreen(tabID) {
             inbox.wentToTerminal(tabID)
         }
     }
@@ -1056,13 +1063,17 @@ final class AppState {
     /// Opens a URL in a new tab and selects it (in the current Space unless one is given).
     /// Leaves the welcome flow alone: an artifact page's `singularity.open` calls this without the
     /// user doing anything, so the user-driven callers (the palette) close the flow themselves.
-    func openInNewTab(_ url: URL, spaceID: UUID? = nil, target: TabTarget = .front) {
+    /// `intoShownTopic`: the owner's own address in the window (the palette), owner's ruling: while
+    /// the window shows the topic view the tab is one of the topic's items, on its stage. Every other
+    /// caller (Open in Space from a little window, extensions, an artifact's `singularity.open`)
+    /// leaves it false: the tab goes to the Tabs section, and in classic the topic view gives way.
+    func openInNewTab(_ url: URL, spaceID: UUID? = nil, target: TabTarget = .front, intoShownTopic: Bool = false) {
         guard let spaceID = spaceID ?? selectedSpaceID else { return }
         var tab = BrowserTab.web(url)
         switch resolve(target) {
         case .front:
-            // Topic mode: into the window's topic, so the window stays in topics and shows it.
-            tab.folderID = frontTopicFolder(for: spaceID)
+            // The owner's own new tab in the topic view: into the window's topic, on its stage.
+            if intoShownTopic { tab.folderID = frontTopicFolder(for: spaceID) }
             mutateSpace(spaceID) {
                 $0.append(tab)
                 $0.selectedTabID = tab.id
@@ -1233,8 +1244,9 @@ final class AppState {
     /// Opens a URL in a background tab right after `sourceTabID` (Cmd+click on a link).
     func openInBackgroundTab(_ url: URL, spaceID: UUID, after sourceTabID: UUID) {
         var tab = BrowserTab.web(url)
-        // A link from a topic's page stays in that topic (classic folders keep the Tabs section).
-        tab.folderID = space(spaceID).flatMap { topicFolder(holding: sourceTabID, in: $0) }
+        // A link from a topic's page stays in that topic, in its source's folder (also a subfolder
+        // of the topic's); classic folders keep the Tabs section.
+        tab.folderID = space(spaceID).flatMap { linkFolder(from: sourceTabID, in: $0) }
         mutateSpace(spaceID) { $0.insert(tab, after: sourceTabID) }
     }
 
@@ -1246,7 +1258,7 @@ final class AppState {
             return
         }
         guard let space = selectedSpace, let tab = space.selectedTab, case .web = tab.kind else {
-            openInNewTab(url)
+            openInNewTab(url, intoShownTopic: true)
             return
         }
         web.controller(for: tab, in: space).load(url)
@@ -1858,9 +1870,10 @@ final class AppState {
         if fromAgent, let space = space(spaceID), space.topicsEnabled, let source = space.tab(sourceTabID) {
             tab.folderID = space.folderShowing(source)
         } else if let space = space(spaceID) {
-            // The owner's pop-up from a topic's page stays in that topic: the window stays in topics
-            // and shows it on the stage. Classic folders keep classic's place.
-            tab.folderID = topicFolder(holding: sourceTabID, in: space)
+            // The owner's pop-up from a topic's page (also one in a subfolder of it) stays in that
+            // topic, in its source's folder: the window shows it on the topic's stage. Classic
+            // folders keep classic's place.
+            tab.folderID = linkFolder(from: sourceTabID, in: space)
         }
         mutateSpace(spaceID) {
             $0.insert(tab, after: sourceTabID)
@@ -1870,6 +1883,9 @@ final class AppState {
         if fromAgent, let check = web.existingController(sourceTabID)?.agentNavigationGuard {
             controller.guardFirstLoad(with: check)
         }
+        // The owner's pop-up is selected without `loadSelectedTab` (its web view is WebKit's): in
+        // the topic view it goes on the stage like any other selection.
+        if !fromAgent, spaceID == selectedSpaceID { followSelectionOntoStage() }
         return controller.webView
     }
 

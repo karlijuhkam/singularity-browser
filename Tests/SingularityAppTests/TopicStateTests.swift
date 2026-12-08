@@ -1,4 +1,5 @@
 import AppKit
+import WebKit
 import Foundation
 import Testing
 @testable import Singularity
@@ -479,6 +480,204 @@ extension AppTests {
         f.state.selectTab(f.loose)
         #expect(f.state.isTabOnScreen(f.loose))
         #expect(f.state.pageCommandsAvailable(in: nil))
+    }
+
+    /// The front window's record (classic's per-Space "shows its topic" flag lives there).
+    func frontRecord(_ state: AppState) -> BrowserWindowState? {
+        state.windows.first { $0.id == state.frontWindowID }
+    }
+
+    /// A tab in a subfolder of a topic's folder is the topic's: its links, ⌘-clicks and pop-ups stay
+    /// in the topic, in the source's own folder; a note's link from a topic's note stays there too.
+    @Test func linksFromATopicsSubfolderAndNotesStayInTheTopic() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f)
+        let sub = Folder(name: "Sub", parentID: f.alphaID)
+        let deep = BrowserTab.web(URL(string: "about:blank")!, title: "deep")
+        let note = BrowserTab.note(path: "Topic note.md")
+        f.state.mutateSpace(f.workID) {
+            $0.folders.append(sub)
+            $0.append(deep)
+            $0.moveTab(deep.id, to: .folder(sub.id))
+            $0.append(note)
+            $0.moveTab(note.id, to: .folder(f.alphaID))
+        }
+        #expect(f.state.topicFolder(holding: deep.id, in: f.work) == f.alphaID)
+        f.state.showTopic(topics.alpha, in: nil)
+        f.state.putOnStage(deep.id, in: nil)
+        func newest(_ action: () -> Void) throws -> BrowserTab {
+            let before = Set(f.work.tabs.map(\.id))
+            action()
+            return try #require(f.work.tabs.first { !before.contains($0.id) })
+        }
+        let link = try newest { f.state.openInBackgroundTab(URL(string: "about:blank#l")!, spaceID: f.workID, after: deep.id) }
+        #expect(link.folderID == sub.id)
+        let popup = try newest {
+            _ = f.state.openPopup(from: deep.id, spaceID: f.workID, configuration: WKWebViewConfiguration(),
+                                  url: URL(string: "about:blank#p")!)
+        }
+        #expect(popup.folderID == sub.id)
+        #expect(f.state.showsClassicTopic(in: nil))
+        #expect(f.state.selectedTopic(in: nil)?.id == topics.alpha)
+        #expect(f.state.stageTabID(in: nil) == popup.id)
+        let fromNote = try newest { f.state.openLinkFromNote(URL(string: "about:blank#n")!, tabID: note.id, spaceID: f.workID) }
+        #expect(fromNote.folderID == f.alphaID)
+        #expect(f.state.showsClassicTopic(in: nil))
+        #expect(f.state.stageTabID(in: nil) == fromNote.id)
+        // A note in no topic: its link goes to the Tabs section, as before.
+        let plainNote = BrowserTab.note(path: "Plain.md")
+        f.state.mutateSpace(f.workID) { $0.append(plainNote) }
+        let plain = try newest { f.state.openLinkFromNote(URL(string: "about:blank#q")!, tabID: plainNote.id, spaceID: f.workID) }
+        #expect(plain.folderID == nil)
+    }
+
+    /// Tabs land in the shown topic only from the owner's own new tabs in that window (owner's
+    /// ruling): Today's Note and Open in Space from a little window go to the Tabs section, and the
+    /// classic topic view gives way to them.
+    @Test func todaysNoteAndOpenInSpaceDontLandInTheShownTopic() async throws {
+        let f = try make()
+        defer {
+            for little in f.state.little.windows { f.state.little.close(little) }
+            finish(f)
+        }
+        let topics = try await writeTopics(f)
+        f.state.showTopic(topics.alpha, in: nil)
+        #expect(f.state.showsClassicTopic(in: nil))
+        f.state.openTodayNote()
+        let today = try #require(f.state.selectedSpace?.selectedTab)
+        #expect(today.notePath == NoteFiles.todayPath())
+        #expect(today.folderID == nil)
+        #expect(!f.state.showsClassicTopic(in: nil))
+        #expect(f.state.selectedTopic(in: nil)?.id == topics.alpha) // the window still knows its topic
+
+        // A little window opened from Other, then "Open in Work" while Work shows its topic.
+        f.state.little.staysOffScreen = true
+        f.state.selectSpace(f.otherID)
+        let little = try #require(f.state.little.open(URL(string: "http://127.0.0.1:9/")!))
+        f.state.selectSpace(f.workID)
+        f.state.showTopic(topics.alpha, in: nil)
+        #expect(f.state.showsClassicTopic(in: nil))
+        little.chosenSpaceID = f.workID
+        let before = Set(f.work.tabs.map(\.id))
+        f.state.little.openInSpace(little)
+        let opened = try #require(f.work.tabs.first { !before.contains($0.id) })
+        #expect(opened.folderID == nil)
+        #expect(f.state.selectedSpace?.selectedTabID == opened.id)
+        #expect(!f.state.showsClassicTopic(in: nil))
+        // The palette's address is the owner's own new tab: it lands in the topic.
+        f.state.showTopic(topics.alpha, in: nil)
+        f.state.openInNewTab(URL(string: "about:blank#mine")!, intoShownTopic: true)
+        #expect(f.state.selectedSpace?.selectedTab?.folderID == f.alphaID)
+        #expect(f.state.showsClassicTopic(in: nil))
+    }
+
+    /// A relaunch keeps the classic topic view as saved: the first look at the threads folder
+    /// comes after the window's selection is loaded, and must neither drop the view nor open its
+    /// closed stage nor record a visit.
+    @Test func launchKeepsTheClassicTopicViewWithItsStageClosed() async throws {
+        let f = try make()
+        var again: AppState?
+        defer {
+            if let again { TestAppState.shutDown(again) } else { TestAppState.shutDown(f.state) }
+            try? FileManager.default.removeItem(at: f.root)
+        }
+        let topics = try await writeTopics(f)
+        f.state.showTopic(topics.alpha, in: nil)
+        f.state.closeStage(in: nil)
+        #expect(f.state.selectedSpace?.selectedTabID == f.a1)
+        TestAppState.shutDown(f.state)
+
+        let state = TestAppState.make(root: f.root)
+        again = state
+        state.terminalHandleOverride = { _ in nil }
+        state.threads.now = { Self.clock }
+        // What the window does when it appears, before the threads folder was read.
+        state.loadSelectedTab()
+        #expect(frontRecord(state)?.classicTopicSpaces.contains(f.workID) == true)
+        await state.threads.rescan()
+        #expect(state.showsClassicTopic(in: nil))
+        #expect(state.selectedTopic(in: nil)?.id == topics.alpha)
+        #expect(!state.stageIsOpen(in: nil))
+        #expect(state.selectedSpace?.selectedTabID == f.a1)
+        let window = try #require(state.frontWindowID)
+        #expect(state.topicMemory.visits(window: window).isEmpty)
+    }
+
+    /// The inbox's "went to it" follows what is on screen: entering a topic whose stage is closed
+    /// shows only its stream, so a question its stage terminal asks stays in the inbox.
+    @Test func enteringATopicWithItsStageClosedLeavesTheStageTerminalsQuestion() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f, alphaStage: f.aTerminal)
+        f.state.showTopic(topics.alpha, in: nil)
+        #expect(f.state.stageTabID(in: nil) == f.aTerminal)
+        f.state.closeStage(in: nil)
+        f.state.selectTab(f.loose)
+        #expect(!f.state.showsClassicTopic(in: nil))
+        let blocked = TerminalSignal.status([
+            StatusRecord(id: "", state: .blocked, kind: .question, app: "claude-code", message: "Which branch?"),
+        ])
+        f.state.inbox.terminalSignal(blocked, tabID: f.aTerminal, spaceID: f.workID, foregroundProgram: "claude")
+        #expect(f.state.inbox.inbox.visible.count == 1)
+        // The topic row: the stage stays closed, so the terminal was not gone to.
+        f.state.showTopic(topics.alpha, in: nil)
+        #expect(f.state.selectedSpace?.selectedTabID == f.aTerminal)
+        #expect(!f.state.stageIsOpen(in: nil))
+        #expect(f.state.inbox.inbox.visible.count == 1)
+        // Opening the stage on it is going there.
+        f.state.putOnStage(f.aTerminal, in: nil)
+        #expect(f.state.inbox.inbox.visible.isEmpty)
+    }
+
+    /// Closing the topic the classic window shows clears the window's flag, also when the topic
+    /// had no tab (no selection follows to clear it).
+    @Test func closingTheShownClassicTopicClearsTheFlag() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let id = try #require(f.state.newChat(in: nil))
+        await f.state.topicEntry?.value
+        #expect(f.state.showsClassicTopic(in: nil))
+        #expect(f.state.selectedSpace?.selectedTabID == nil)
+        await f.state.closeTopic(id)?.value
+        #expect(frontRecord(f.state)?.classicTopicSpaces.contains(f.workID) == false)
+    }
+
+    /// ⌃⇧⇥ from the classic topic view (its stage tab is no row) goes to the last row, ⌃⇥ to the first.
+    @Test func ctrlShiftTabFromTheClassicTopicViewGoesToTheLastRow() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f)
+        let extra = BrowserTab.web(URL(string: "about:blank")!, title: "Extra")
+        f.state.mutateSpace(f.workID) { $0.append(extra) }
+        f.state.showTopic(topics.alpha, in: nil)
+        f.state.selectAdjacentTab(-1)
+        #expect(f.state.selectedSpace?.selectedTabID == extra.id)
+        f.state.showTopic(topics.alpha, in: nil)
+        f.state.selectAdjacentTab(1)
+        #expect(f.state.selectedSpace?.selectedTabID == f.loose)
+    }
+
+    /// ⌘W in the topic view with the stage closed closes nothing (the stage tab can't be seen), in
+    /// classic and in focus; with the stage open it closes the stage tab as before.
+    @Test func commandWWithTheStageClosedClosesNothing() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f)
+        f.state.showTopic(topics.alpha, in: nil)
+        f.state.closeStage(in: nil)
+        let count = f.work.tabs.count
+        f.state.closeTabCommand()
+        #expect(f.work.tabs.count == count)
+        #expect(f.work.tab(f.a1) != nil)
+        f.state.enterFocus(topics.alpha, in: nil)
+        f.state.closeStage(in: nil)
+        #expect(f.state.windowMode(in: nil) == .topics)
+        f.state.closeTabCommand()
+        #expect(f.work.tabs.count == count)
+        f.state.putOnStage(f.a1, in: nil)
+        f.state.closeTabCommand()
+        #expect(f.work.tab(f.a1) == nil)
     }
 
     /// New Chat in classic: an untitled topic ("New chat HH:mm") on a new folder of the same name,

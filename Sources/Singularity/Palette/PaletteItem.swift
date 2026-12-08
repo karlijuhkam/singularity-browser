@@ -151,7 +151,7 @@ enum PaletteResults {
             switch item.action {
             case .openURL(let url):
                 switch mode {
-                case .newTab: state.openInNewTab(url)
+                case .newTab: state.openInNewTab(url, intoShownTopic: true)
                 case .navigateCurrent: state.navigateSelectedTab(to: url)
                 case .home(let id): state.homeNavigate(id, to: url)
                 case .splitWith(let edge, let beside): state.openInSplit(url, edge: edge, beside: beside)
