@@ -659,8 +659,10 @@ extension AppState {
             followSelectionInClassic(window: window, space: space)
             return
         }
+        // The remembered stage, not `stageTabID`: in a topic that had no tab, a new one is its
+        // first item (so `stageTabID` already names it) but still has to go on the stage.
         guard let selected = space.selectedTabID, let seen, seen.space == space.id, seen.tab != selected,
-              selected != stageTabID(in: window) else { return }
+              selected != rememberedStage(in: window) else { return }
         if let topic = selectedTopic(in: window), topicItems(topic)?.items.contains(where: { $0.tabID == selected }) == true {
             topicMemory.places[topic.id, default: TopicPlace()].stageTabID = selected
             topicMemory.places[topic.id]?.stageOpen = true
@@ -681,6 +683,12 @@ extension AppState {
         }
     }
 
+    /// The stage the window's topic remembers (`TopicPlace.stageTabID`; entering a topic and
+    /// `repinFrontStage` write it before they select it).
+    private func rememberedStage(in window: UUID) -> UUID? {
+        selectedTopic(in: window).flatMap { topicMemory.places[$0.id]?.stageTabID }
+    }
+
     /// Classic (owner correction 2): the tab list doesn't show topics' tabs, so a selected tab that
     /// is a topic's item always means that topic, and one in no topic always means classic's page:
     /// - an item of the topic the window shows: it goes on the stage (the stage opens), unless it
@@ -699,7 +707,7 @@ extension AppState {
         }
         if let holder {
             if showsClassicTopic(in: window), selectedTopic(in: window)?.id == holder.id {
-                guard stageTabID(in: window) != selected else { return }
+                guard topicMemory.places[holder.id]?.stageTabID != selected else { return }
                 topicMemory.places[holder.id, default: TopicPlace()].stageTabID = selected
                 topicMemory.places[holder.id]?.stageOpen = true
                 return

@@ -56,7 +56,9 @@ extension AppState {
             selectTab(existing.id)
             return
         }
-        let tab = BrowserTab.note(path: tabPath)
+        var tab = BrowserTab.note(path: tabPath)
+        // The topic view (focus or classic): a new note tab is one of the topic's items, on its stage.
+        tab.folderID = frontTopicFolder(for: space.id)
         mutateSpace(space.id) {
             $0.append(tab)
             $0.selectedTabID = tab.id

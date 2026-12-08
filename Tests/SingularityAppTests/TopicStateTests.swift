@@ -399,6 +399,69 @@ extension AppTests {
         #expect(f.state.browserLayout(in: nil) == .classic)
     }
 
+    /// New Terminal, New Terminal in… and New Note while a topic view is shown land in the
+    /// topic's folder and go on its stage, also in a topic with no tab yet: in the classic topic
+    /// view and in focus.
+    @Test func newTerminalAndNoteInATopicViewLandInTheTopic() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let id = try #require(f.state.newChat(in: nil))
+        await f.state.topicEntry?.value
+        #expect(f.state.showsClassicTopic(in: nil))
+        #expect(f.state.topicStrip(in: nil).isEmpty)
+        let folder = try #require(f.state.topicFolderID(in: nil))
+        func newest(_ action: () -> Void) throws -> BrowserTab {
+            let before = Set(f.work.tabs.map(\.id))
+            action()
+            return try #require(f.work.tabs.first { !before.contains($0.id) })
+        }
+        let terminal = try newest { f.state.openTerminal() }
+        #expect(terminal.folderID == folder)
+        #expect(f.state.stageTabID(in: nil) == terminal.id)
+        #expect(f.state.stageIsOpen(in: nil))
+        #expect(f.state.showsClassicTopic(in: nil))
+        let note = try newest { f.state.newNote() }
+        #expect(note.folderID == folder)
+        #expect(f.state.stageTabID(in: nil) == note.id)
+        #expect(f.state.selectedTopic(in: nil)?.id == id)
+        // In focus too (New Terminal in…: no projects here, so it starts at once).
+        f.state.enterFocus(id, in: nil)
+        let second = try newest { f.state.openTerminalChoosingProject() }
+        #expect(second.folderID == folder)
+        #expect(f.state.stageTabID(in: nil) == second.id)
+        #expect(f.state.windowMode(in: nil) == .topics)
+        // Classic showing a tab in no topic: the Tabs section, as before.
+        f.state.leaveFocus(in: nil)
+        f.state.selectTab(f.loose)
+        let plain = try newest { f.state.openTerminal() }
+        #expect(plain.folderID == nil)
+        #expect(!f.state.showsClassicTopic(in: nil))
+    }
+
+    /// Moving the selected tab of a classic window into a topic's folder (Move to Folder, a drag)
+    /// makes it that topic's item: the window shows the topic with it on the stage.
+    @Test func movingTheSelectedTabIntoATopicShowsTheTopic() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f)
+        f.state.selectTab(f.loose)
+        #expect(!f.state.showsClassicTopic(in: nil))
+        f.state.moveTab(f.loose, to: .folder(f.alphaID))
+        #expect(f.state.showsClassicTopic(in: nil))
+        #expect(f.state.selectedTopic(in: nil)?.id == topics.alpha)
+        #expect(f.state.stageTabID(in: nil) == f.loose)
+        #expect(f.state.selectedSpace?.selectedTabID == f.loose)
+        // A drag of another ordinary tab onto Beta's folder.
+        let extra = BrowserTab.web(URL(string: "about:blank")!, title: "Extra")
+        f.state.mutateSpace(f.workID) { $0.append(extra) }
+        f.state.selectTab(extra.id)
+        #expect(!f.state.showsClassicTopic(in: nil))
+        f.state.moveDropped(.tab(extra.id), to: .folder(f.betaID), atRow: .max)
+        #expect(f.state.showsClassicTopic(in: nil))
+        #expect(f.state.selectedTopic(in: nil)?.id == topics.beta)
+        #expect(f.state.stageTabID(in: nil) == extra.id)
+    }
+
     /// The classic topic view counts as the topic view for what is on screen: with the stage
     /// closed only the stream is, so the stage tab is not "looked at" and page commands are off.
     @Test func classicTopicViewWithStageClosedHasNoTabOnScreen() async throws {

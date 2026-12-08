@@ -689,9 +689,17 @@ The correction above is built. It overrides the design where they differ:
   forward, when it shows the topic. A split with one tab in a topic's folder and one outside is
   listed by the section of its first tab, as before. While the classic topic view's stage is
   closed, the sidebar's address row and Back/Forward/Reload still act on the stage tab (the
-  menu's page commands are off). New Terminal in an empty topic (no stage) lands in the Tabs
-  section, as in focus. Moving the selected tab into a topic's folder (the tab menu's Move to
-  Folder) leaves classic showing that now hidden tab until the next selection.
+  menu's page commands are off).
+- **New Terminal, New Terminal in…, a launcher and New Note** (also Today's Note and a Markdown
+  file opened as a new tab) in the topic view (focus or classic) land in the shown topic's folder
+  (`AppState.folderForNewTerminal`, `openNote`: `frontTopicFolder`), also when the topic has no
+  tab yet, and go on its stage, which opens. (In 0.24.0 they followed the selected tab's folder,
+  so an empty topic's terminal landed in Tabs.) The "a selection goes on the stage" rule now
+  compares with the stage the topic remembers (`TopicPlace.stageTabID`), not `stageTabID`: in an
+  empty topic a new tab is already its first item and still has to open the stage.
+- **Moving the selected tab into a topic's folder** in classic (the tab menu's Move to Folder, a
+  drag of a tab or a split's row) shows that topic with the tab on its stage
+  (`followClassicTopics` after `moveTab` / `moveSplit`).
 
 Seen in an off-screen picture (`SG_TOPIC_SNAPSHOT=<file.png>` also writes `<file>-classic.png`):
 the classic topic view beside the classic sidebar with twelve topics, the Topics section

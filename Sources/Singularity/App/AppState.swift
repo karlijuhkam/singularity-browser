@@ -1258,13 +1258,22 @@ final class AppState {
     /// tab's folder. It starts in that folder's project; without one, in a Space that has
     /// projects, the picker asks first.
     func openTerminal() {
-        newTerminal(inFolder: selectedSpace?.folderForNewTerminal, alwaysAsk: false)
+        newTerminal(inFolder: folderForNewTerminal, alwaysAsk: false)
+    }
+
+    /// Where New Terminal (and New Terminal in…, a launcher) puts its tab: the shown topic's folder
+    /// while the front window shows the topic view (focus or classic), also when the topic has no
+    /// tab yet, so it is one of the topic's items and goes on its stage; else the selected tab's
+    /// folder, as before.
+    var folderForNewTerminal: UUID? {
+        guard let spaceID = selectedSpaceID else { return nil }
+        return frontTopicFolder(for: spaceID) ?? selectedSpace?.folderForNewTerminal
     }
 
     /// A launcher button (sidebar bottom row, palette): New Terminal by exactly the same rules,
     /// with the launcher's command typed into the new shell.
     func openTerminal(launcher: Launcher) {
-        newTerminal(inFolder: selectedSpace?.folderForNewTerminal, alwaysAsk: false, launcher: launcher)
+        newTerminal(inFolder: folderForNewTerminal, alwaysAsk: false, launcher: launcher)
     }
 
     /// A terminal tab for a plugin with `openTerminals`: a new tab in the Space in front, in the
@@ -1363,7 +1372,7 @@ final class AppState {
     /// "New Terminal in…" (⇧⌥⌘T): always shows the picker (when the Space has projects), for the
     /// occasional terminal in another project. It never changes the folder's project.
     func openTerminalChoosingProject() {
-        newTerminal(inFolder: selectedSpace?.folderForNewTerminal, alwaysAsk: true)
+        newTerminal(inFolder: folderForNewTerminal, alwaysAsk: true)
     }
 
     private func newTerminal(inFolder folderID: UUID?, alwaysAsk: Bool, launcher: Launcher? = nil) {
@@ -1484,12 +1493,16 @@ final class AppState {
     func moveTab(_ tabID: UUID, to section: SidebarSection, atRow row: Int) {
         guard let spaceID = selectedSpaceID else { return }
         mutateSpace(spaceID) { $0.moveTab(tabID, to: section, atRow: row) }
+        // Classic: the selected tab moved into a topic's folder is now that topic's item, which
+        // the tab list doesn't show: the window shows the topic with it on the stage.
+        followClassicTopics()
     }
 
     /// A split's row dropped between two rows of a section: all its tabs go there.
     func moveSplit(_ groupID: UUID, to section: SidebarSection, atRow row: Int) {
         guard let spaceID = selectedSpaceID else { return }
         mutateSpace(spaceID) { $0.moveSplit(groupID, to: section, atRow: row) }
+        followClassicTopics()
     }
 
     /// Whatever a sidebar drop carried: a tab or a split's row.
