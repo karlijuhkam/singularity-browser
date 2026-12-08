@@ -55,6 +55,7 @@
 //                   {"kind":"appRequest","requestID":6,"name":"topic.items","payload":{"topicID":"<uuid>"}}
 //                                                                                (needs permissions.topics; also "topic.card" {tabID},
 //                                                                                 "topic.stage" {topicID, tabID}, "topic.context" {topicID},
+//                                                                                 "topic.resolvePath" {topicID, path},
 //                                                                                 "topic.reportConnectors" {topicID, connectors}; answered
 //                                                                                 {"ok":true,…} or {"ok":false,"error":…})
 //
@@ -299,8 +300,14 @@ const storage = Object.freeze({
 //                           topic whose page the plugin shows; one a second per tab (a faster ask gets the last).
 //   stage(topicID, tabID) → { ok, shown }: the tab goes on the topic's stage, as the topic agent's
 //                           topic_show does: it never takes the keyboard.
-//   context(topicID)      → { ok, context: { title, spaceSlug, connectors: [url], cwd } }: the Space's
-//                           connector addresses and the folder the topic's program starts in.
+//   context(topicID)      → { ok, context: { title, spaceSlug, connectors: [url], cwd, threadsFolder?,
+//                           configFolder? } }: the Space's connector addresses, the folder the topic's
+//                           program starts in, the threads folder and the Space account's folder, each
+//                           resolved by the app (symlinks followed).
+//   resolvePath(topicID, path) → { ok, path }: where an absolute path really points, as the app sees it
+//                           (the sandbox can't look): its nearest existing folder with symlinks followed,
+//                           then the rest. Refused for a relative path, "." or "..", or one that can't be
+//                           resolved all the way.
 //   reportConnectors(topicID, [{ name, url }]) → { ok, kept }: the claude.ai connectors found for that
 //                           Space's account (http(s) only, 50 at most), so the owner sees their names.
 //   onChange(cb)          → cb({ topicID, items }) when a strip of a topic whose page the plugin shows
@@ -531,6 +538,15 @@ const topic = Object.freeze({
     if (typeof topicID !== "string") return Promise.reject(new TypeError("topic.context(topicID: string)"));
     if (!reach.topics) return Promise.resolve({ ok: false, error: "needs the topics permission" });
     return requestAppData("topic.context", { topicID });
+  },
+
+  /** Where an absolute path really points, resolved by the app (symlinks followed). */
+  resolvePath(topicID: string, path: string): Promise<any> {
+    if (typeof topicID !== "string" || typeof path !== "string") {
+      return Promise.reject(new TypeError("topic.resolvePath(topicID: string, path: string)"));
+    }
+    if (!reach.topics) return Promise.resolve({ ok: false, error: "needs the topics permission" });
+    return requestAppData("topic.resolvePath", { topicID, path });
   },
 
   /** The claude.ai connectors found for the topic's Space account: `[{ name, url }]`. */

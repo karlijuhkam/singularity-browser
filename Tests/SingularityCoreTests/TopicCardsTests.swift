@@ -191,4 +191,45 @@ import Testing
         #expect(dir("~/missing") == "/data")
         #expect(dir(nil) == "/data")
     }
+
+    // MARK: - R-37: paths the topic agent reads, resolved by the app
+
+    private func tempFolder() throws -> String {
+        let base = FileManager.default.temporaryDirectory.appending(path: "sg-resolve-" + UUID().uuidString.prefix(8))
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        // /var → /private/var: the folder as realpath names it.
+        return TopicCards.resolvedPath(base.path)!
+    }
+
+    @Test func resolvePathFollowsSymlinks() throws {
+        let base = try tempFolder()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let fm = FileManager.default
+        let cwd = base + "/proj", outside = base + "/outside"
+        try fm.createDirectory(atPath: cwd, withIntermediateDirectories: true)
+        try fm.createDirectory(atPath: outside, withIntermediateDirectories: true)
+        try Data("s".utf8).write(to: URL(filePath: outside + "/secret"))
+        try fm.createSymbolicLink(atPath: cwd + "/leak", withDestinationPath: outside)
+        try fm.createSymbolicLink(atPath: cwd + "/etc", withDestinationPath: "/etc")
+        try fm.createSymbolicLink(atPath: cwd + "/dangling", withDestinationPath: base + "/nowhere/x")
+        // A symlink inside cwd that points outside resolves outside, also for a file not there yet.
+        #expect(TopicCards.resolvedPath(cwd + "/leak/secret") == outside + "/secret")
+        #expect(TopicCards.resolvedPath(cwd + "/leak/new/file.md") == outside + "/new/file.md")
+        #expect(TopicCards.resolvedPath(cwd + "/etc/hosts") == "/private/etc/hosts")
+        // A plain file, a missing one, the folder itself, and "//".
+        #expect(TopicCards.resolvedPath(cwd + "/a.md") == cwd + "/a.md")
+        #expect(TopicCards.resolvedPath(cwd) == cwd)
+        #expect(TopicCards.resolvedPath(base + "//proj/") == cwd)
+        // A dangling link is never passed over (it could be made to point anywhere later).
+        #expect(TopicCards.resolvedPath(cwd + "/dangling") == nil)
+        #expect(TopicCards.resolvedPath(cwd + "/dangling/y") == nil)
+        #expect(TopicCards.resolvedPath("/") == "/")
+    }
+
+    @Test func resolvePathRefusesRelative() {
+        for path in ["", "a.md", "./a.md", "~/x", "proj/../etc", "/a/../etc", "/a/./b", "/a/b\u{0}c"] {
+            #expect(TopicCards.resolvedPath(path) == nil, "\(path)")
+        }
+        #expect(TopicCards.resolvedPath("/" + String(repeating: "a", count: 5000)) == nil)
+    }
 }

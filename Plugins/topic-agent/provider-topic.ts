@@ -21,7 +21,8 @@
 //     `permissions.defaultMode`, or auto mode, and a connector write could run without our card.
 //   - `canUseTool` (toolDecision below): Skill and the door pass (the door does its own checks);
 //     Read/Grep/Glob pass inside the topic's cwd, the threads folder and the account's folder
-//     (R-36); a connector tool passes only when its name reads like a read (R-27, R-34) and its
+//     (R-36), every path resolved by the app (`singularity.topic.resolvePath`, R-37: this sandbox
+//     can't follow the owner's symlinks); a connector tool passes only when its name reads like a read (R-27, R-34) and its
 //     server is a chosen connector (R-35); every other such call waits for the owner's card in the
 //     stream page (R-28, R-33); anything else is denied. Nothing is in `allowedTools`, so every call
 //     that asks comes to this one function (an entry there would answer before it).
@@ -42,8 +43,6 @@
 // the messages `system`/`init`, `stream_event` (text_delta), `assistant`, `user` (tool_result),
 // `result`.
 
-import { realpathSync } from "node:fs";
-import { basename as basenamePath, dirname as dirnamePath, join as joinPath, resolve as resolvePath } from "node:path";
 import packageInfo from "./package.json";
 
 /** The pinned SDK version. */
@@ -145,45 +144,49 @@ export function chosenServerNames(discovered: { name: string; url: string }[] | 
   return names;
 }
 
-/** A path with `..` resolved and symlinks followed as far as the path exists (and can be read). */
-export function realish(path: string): string {
-  let current = resolvePath(path);
-  const rest: string[] = [];
-  while (true) {
-    try {
-      const real = realpathSync(current);
-      return rest.length === 0 ? real : joinPath(real, ...rest.slice().reverse());
-    } catch {
-      const parent = dirnamePath(current);
-      if (parent === current) return resolvePath(path);
-      rest.push(basenamePath(current));
-      current = parent;
-    }
-  }
+/** Whether `target` is `root` or inside it (both absolute, resolved): a separator-aware prefix check. */
+export function insideRoot(target: string, root: string): boolean {
+  if (!target.startsWith("/") || !root.startsWith("/")) return false;
+  return target === root || target.startsWith(root.endsWith("/") ? root : root + "/");
 }
 
 /**
- * Whether a Read, Grep or Glob call stays inside `roots` (R-36): its `file_path` (Read) or `path`
- * (Grep, Glob) is absolute and, resolved, inside one of them. A missing or relative path asks, so
- * do a Glob `pattern` and a Grep `glob` that are absolute or climb with "..".
+ * Whether a Glob `pattern` or Grep `glob` could reach past its `path` (R-36, R-37): absolute, from
+ * "~", with ".." or with a "{" (a brace list can hold ".."). Such a call asks.
  */
-export function fileCallInside(toolName: string, input: Record<string, unknown>, roots: string[]): boolean {
-  const path = toolName === "Read" ? input.file_path : input.path;
-  if (typeof path !== "string" || !path.startsWith("/") || path.includes("\0")) return false;
-  for (const key of ["pattern", "glob"]) {
-    const value = input[key];
-    if (toolName !== "Read" && typeof value === "string" && (value.startsWith("/") || value.startsWith("~") || value.split(/[\\/]/).includes(".."))) return false;
-  }
-  const target = realish(path);
-  return roots.some((root) => {
-    if (typeof root !== "string" || !root.startsWith("/")) return false;
-    const base = realish(root);
-    return target === base || target.startsWith(base.endsWith("/") ? base : base + "/");
-  });
+export function patternMayLeave(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  return value.startsWith("/") || value.startsWith("~") || value.includes("..") || value.includes("{");
 }
 
-/** What a run knows when it decides: the chosen connectors' server names and the folders it may read. */
-export type ToolScope = { chosenServers: Set<string>; readRoots: string[] };
+/**
+ * Whether a Read, Grep or Glob call stays inside `scope.readRoots` (R-36, R-37): its `file_path`
+ * (Read) or `path` (Grep, Glob) is absolute and, resolved by the app (`scope.resolve`: symlinks
+ * followed, which this sandbox can't do), inside one of the roots (resolved by the app too). A
+ * missing or relative path, a refused or failed resolve, or a pattern that may leave asks.
+ */
+export async function fileCallInside(toolName: string, input: Record<string, unknown>, scope: ToolScope): Promise<boolean> {
+  const path = toolName === "Read" ? input.file_path : input.path;
+  if (typeof path !== "string" || !path.startsWith("/") || path.includes("\0")) return false;
+  if (toolName === "Glob" && patternMayLeave(input.pattern)) return false;
+  if (toolName === "Grep" && patternMayLeave(input.glob)) return false;
+  const roots = scope.readRoots.filter((root) => typeof root === "string" && root.startsWith("/"));
+  if (roots.length === 0) return false;
+  let target: string | null = null;
+  try {
+    target = await scope.resolve(path);
+  } catch {
+    target = null;
+  }
+  if (typeof target !== "string") return false;
+  return roots.some((root) => insideRoot(target!, root));
+}
+
+/**
+ * What a run knows when it decides: the chosen connectors' server names, the folders it may read
+ * (as the app resolved them) and the app's path resolver (null when it refused or failed).
+ */
+export type ToolScope = { chosenServers: Set<string>; readRoots: string[]; resolve: (path: string) => Promise<string | null> };
 
 /**
  * What canUseTool does with a call: run it, ask the owner on a card, or refuse it.
@@ -193,9 +196,9 @@ export type ToolScope = { chosenServers: Set<string>; readRoots: string[] };
  *   server is a chosen connector (R-35); else asks.
  * - Everything else is refused. Without a scope, every read asks.
  */
-export function toolDecision(toolName: string, input: Record<string, unknown> = {}, scope?: ToolScope): "allow" | "card" | "deny" {
+export async function toolDecision(toolName: string, input: Record<string, unknown> = {}, scope?: ToolScope): Promise<"allow" | "card" | "deny"> {
   if (toolName === "Skill") return "allow";
-  if (PATH_TOOLS.includes(toolName)) return scope && fileCallInside(toolName, input, scope.readRoots) ? "allow" : "card";
+  if (PATH_TOOLS.includes(toolName)) return scope && (await fileCallInside(toolName, input, scope)) ? "allow" : "card";
   if (toolName.startsWith(DOOR_PREFIX) && toolName.length > DOOR_PREFIX.length) return "allow";
   const parts = mcpParts(toolName);
   if (!parts || parts.server === "singularity") return "deny";
@@ -217,9 +220,10 @@ export function cleanLine(text: string, limit: number): string {
  * bidi characters (Cf, which holds the zero-width ones and the tag characters U+E0000–E007F),
  * line and paragraph separators, private-use, lone surrogates, unassigned code points, spaces other
  * than the plain one, variation selectors, the combining grapheme joiner and the Hangul and
- * braille fillers that draw as nothing.
+ * braille fillers that draw as nothing; and every default-ignorable code point (which also holds
+ * the Mongolian free variation selectors U+180B–180D and U+180F, combining marks no class above has).
  */
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cs}\p{Cn}\p{Zs}͏ᅟᅠ឴឵⠀ㅤﾠ︀-️\u{E0100}-\u{E01EF}]/gu;
+const HIDDEN = /[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cs}\p{Cn}\p{Zs}͏ᅟᅠ឴឵⠀ㅤﾠ︀-️\u{E0100}-\u{E01EF}]/gu;
 
 /**
  * JSON text with every character a card must not hide written as a visible `\u{XXXX}`. JSON never
@@ -233,6 +237,18 @@ export function showHidden(json: string, keepLineBreaks: boolean): string {
   });
 }
 
+/**
+ * `shown` cut to at most `limit` characters, "…" last when cut, never inside a `\u{…}` escape
+ * (the escape then goes whole).
+ */
+export function cutShown(shown: string, limit: number): string {
+  if (shown.length <= limit) return shown;
+  let cut = shown.slice(0, limit - 1);
+  const open = cut.lastIndexOf("\\u{");
+  if (open !== -1 && cut.indexOf("}", open) === -1) cut = cut.slice(0, open);
+  return cut + "…";
+}
+
 /** The card's one-line view of a call's input: its JSON with hidden characters shown, at most 300 characters. */
 export function permissionSummary(input: unknown): string {
   let json: string | undefined;
@@ -242,8 +258,7 @@ export function permissionSummary(input: unknown): string {
     json = undefined;
   }
   if (json === undefined) return "";
-  const shown = showHidden(json, false);
-  return shown.length > 300 ? shown.slice(0, 299) + "…" : shown;
+  return cutShown(showHidden(json, false), 300);
 }
 
 /** The most input text a card shows; a call with more is denied without one (R-29, measured on the shown text: R-33). */
@@ -552,9 +567,9 @@ export class TopicRun {
     if (typeof toolName !== "string" || input === null || typeof input !== "object") {
       return { behavior: "deny" as const, message: "The topic agent can't use that." };
     }
-    let decision: ReturnType<typeof toolDecision> = "deny";
+    let decision: Awaited<ReturnType<typeof toolDecision>> = "deny";
     try {
-      decision = toolDecision(toolName, input, this.options.scope());
+      decision = await toolDecision(toolName, input, this.options.scope());
     } catch (error) {
       this.deps.log?.("couldn't judge a tool call: " + errorText(error));
     }
@@ -568,8 +583,8 @@ export class TopicRun {
     }
     const parts = mcpParts(toolName);
     const card = {
-      tool: showHidden(parts?.name ?? toolName, false).slice(0, 200),
-      server: showHidden(parts?.server ?? "", false).slice(0, 200),
+      tool: cutShown(showHidden(parts?.name ?? toolName, false), 200),
+      server: cutShown(showHidden(parts?.server ?? "", false), 200),
       summary: permissionSummary(input),
       input: shown,
     };

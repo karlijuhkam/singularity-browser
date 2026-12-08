@@ -97,6 +97,8 @@ type Dependencies = {
       card(tabID: string): Promise<Answer>;
       stage(topicID: string, tabID: string): Promise<Answer>;
       context(topicID: string): Promise<Answer>;
+      /** R-37: where an absolute path really points, resolved by the app (symlinks followed). */
+      resolvePath?(topicID: string, path: string): Promise<Answer>;
       reportConnectors(topicID: string, list: { name: string; url: string }[]): Promise<Answer>;
       onChange?(handler: (change: { topicID: string; items: unknown[] }) => void): void;
     };
@@ -398,7 +400,17 @@ export function createTopicAgent(deps: Dependencies) {
       if (again !== null) return again;
     }
     const context = ready.context;
+    // The app resolved these (R-37); paths are resolved by the app at each call too.
     const readRoots = [context.cwd, context.threadsFolder, context.configFolder].filter((r): r is string => typeof r === "string" && r.startsWith("/"));
+    const resolve = async (path: string): Promise<string | null> => {
+      if (!api.resolvePath) return null;
+      try {
+        const answer = await api.resolvePath(topic.id, path);
+        return answer?.ok === true && typeof answer.path === "string" && answer.path.startsWith("/") ? answer.path : null;
+      } catch {
+        return null;
+      }
+    };
     const previousExit = Promise.all([...exiting]);
     let run: TopicRun | undefined;
     const current = () => run;
@@ -412,7 +424,7 @@ export function createTopicAgent(deps: Dependencies) {
         resume,
         askOwner: (card, signal) => askOwner(topic, current, card, signal),
         // Read when each call is judged: a discovery may finish later (discover{}).
-        scope: () => ({ chosenServers: chosenServerNames(discoveredSpaces.get(slug), context.connectors), readRoots }),
+        scope: () => ({ chosenServers: chosenServerNames(discoveredSpaces.get(slug), context.connectors), readRoots, resolve }),
       },
       (event) => {
         if (runs.get(topic.id) === run) onEvent(topic, run!, event);

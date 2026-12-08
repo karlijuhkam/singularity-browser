@@ -18,7 +18,7 @@ final class TopicCardMemory {
 
 /// The data a plugin with `topics` draws its stream page's cards from (plan 2, Task 7):
 /// `singularity.topic.items(topicID)`, `.card(tabID)`, `.stage(topicID, tabID)`,
-/// `.context(topicID)`, `.reportConnectors(topicID, list)` and `.onChange(cb)`.
+/// `.context(topicID)`, `.resolvePath(topicID, path)`, `.reportConnectors(topicID, list)` and `.onChange(cb)`.
 ///
 /// Every request needs `topics` approved (`PluginManager.answerTopicRequest`) and an open topic in
 /// a Space with Topics on (`topicProgramContext`, else "not a topic"). The tabs it reaches are the
@@ -110,22 +110,33 @@ extension AppState {
             // As `PluginProcess` names it when it starts the topic's program there.
             let dataURL = plugins.paths.pluginsDataDirectory(pluginID)
             let dataFolder = (try? PluginProcess.realPath(dataURL)) ?? dataURL.path
+            let cwd = context.directory(home: NSHomeDirectory(), dataFolder: dataFolder)
             var fields: [String: JSONValue] = [
                 "title": .string(InboxText.clean(thread.title, limit: TopicCards.titleLimit)),
                 "spaceSlug": .string(space.slug),
                 "connectors": .array(space.topicConnectors.map(JSONValue.string)),
-                "cwd": .string(context.directory(home: NSHomeDirectory(), dataFolder: dataFolder)),
-                // Where the topic agent may read files without asking (R-36), with its cwd.
-                "threadsFolder": .string(threads.folder.path),
+                // Resolved by the app (R-37): the plugin's sandbox can't follow the owner's links.
+                "cwd": .string(TopicCards.resolvedPath(cwd) ?? cwd),
             ]
+            // Where the topic agent may read files without asking (R-36), with its cwd; left out
+            // when the app can't resolve it (every read there then asks).
+            fields["threadsFolder"] = TopicCards.resolvedPath(threads.folder.path).map(JSONValue.string)
             // The Space account's folder: the one set, or ~/.claude for the default account
             // (left out when the setting can't be used: the program isn't started then anyway).
             switch context.configDirectory(home: NSHomeDirectory()) {
-            case .some(.some(let folder)): fields["configFolder"] = .string(folder)
-            case .some(.none): fields["configFolder"] = .string(NSHomeDirectory() + "/.claude")
+            case .some(.some(let folder)): fields["configFolder"] = TopicCards.resolvedPath(folder).map(JSONValue.string)
+            case .some(.none): fields["configFolder"] = TopicCards.resolvedPath(NSHomeDirectory() + "/.claude").map(JSONValue.string)
             case .none: break
             }
             return .object(["ok": .bool(true), "context": .object(fields)])
+        case "topic.resolvePath":
+            // R-37: where a path the topic agent wants to read really points (`TopicCards.resolvedPath`).
+            // Only answers a name; reads nothing in the file. Not logged.
+            guard let topic = uuid("topicID"), topicProgramContext(topic) != nil else { return refuse(Self.topicCardNotATopic) }
+            guard case .string(let path)? = fields["path"] else { return refuse("path must be a string") }
+            let resolved = await Task.detached { TopicCards.resolvedPath(path) }.value
+            guard let resolved else { return refuse("can't resolve that path") }
+            return .object(["ok": .bool(true), "path": .string(resolved)])
         case "topic.reportConnectors":
             guard let topic = uuid("topicID"), let context = topicProgramContext(topic) else { return refuse(Self.topicCardNotATopic) }
             guard case .array(let list)? = fields["connectors"] else { return refuse("connectors must be a list of {name, url}") }

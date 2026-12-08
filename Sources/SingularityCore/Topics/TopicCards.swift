@@ -258,3 +258,37 @@ extension ProgramTopicContext {
         return dataFolder
     }
 }
+
+// MARK: - Paths a topic agent reads (R-37)
+
+extension TopicCards {
+    /// `singularity.topic.resolvePath`: where an absolute `path` really points, as the app (outside
+    /// the plugin sandbox, which can't look at the owner's folders) sees it: the nearest existing
+    /// ancestor with every symlink followed (`realpath`), then the rest, which doesn't exist yet.
+    /// nil (the topic agent then asks on a card) for a path that isn't absolute, holds a NUL or a
+    /// "." or ".." part (the tool might resolve those differently), or can't be read all the way:
+    /// a part that exists but can't be resolved (a dangling link, no permission) is never skipped.
+    public static func resolvedPath(_ path: String) -> String? {
+        guard path.hasPrefix("/"), !path.contains("\0"), path.utf8.count <= 4096 else { return nil }
+        let parts = path.split(separator: "/").map(String.init)
+        if parts.contains(where: { $0 == "." || $0 == ".." }) { return nil }
+        var cut = parts.count
+        while cut >= 0 {
+            let prefix = "/" + parts[0..<cut].joined(separator: "/")
+            if let real = realpath(prefix, nil) {
+                let base = String(cString: real)
+                free(real)
+                let rest = parts[cut...]
+                if rest.isEmpty { return base }
+                return (base == "/" ? "" : base) + "/" + rest.joined(separator: "/")
+            }
+            guard errno == ENOENT || errno == ENOTDIR else { return nil }
+            // Only a part that isn't there at all is passed over: lstat sees a dangling link.
+            var info = stat()
+            if lstat(prefix, &info) == 0 { return nil }
+            guard errno == ENOENT || errno == ENOTDIR else { return nil }
+            cut -= 1
+        }
+        return nil
+    }
+}

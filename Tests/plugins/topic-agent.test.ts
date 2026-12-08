@@ -12,15 +12,17 @@
 //   TOPIC_AGENT_SDK=/path/to/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs Vendor/bun/bun test Tests/plugins/topic-agent.test.ts
 import { plugin } from "bun";
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeProgram } from "./assistant/fake-claude.ts";
 import { helloTurn, initializeResponse, result } from "./assistant/recording.ts";
 import {
   connectorCallNeedsCard,
+  cutShown,
   permissionInput,
   permissionSummary,
+  showHidden,
   sdkOptions,
   TOPIC_SYSTEM_PROMPT,
   toolDecision,
@@ -113,6 +115,27 @@ function fakeTopicSpawn(script: Script) {
     return fake;
   };
   return { spawn, programs, discoveries, refused };
+}
+
+/**
+ * A fake of the app's `topic.resolvePath` (R-37): refuses what the app refuses (relative, "." or
+ * ".." parts) and follows `links` (a link's path → where it points), longest first, as realpath would.
+ */
+function fakeResolve(links: Record<string, string> = {}) {
+  return (path: string): string | null => {
+    if (typeof path !== "string" || !path.startsWith("/") || path.includes("\0")) return null;
+    const parts = path.split("/").filter((p) => p !== "");
+    if (parts.some((p) => p === "." || p === "..")) return null;
+    let current = "/" + parts.join("/");
+    for (let i = 0; i < 40; i++) {
+      const link = Object.keys(links)
+        .sort((a, b) => b.length - a.length)
+        .find((from) => current === from || current.startsWith(from + "/"));
+      if (!link) return current;
+      current = links[link] + current.slice(link.length);
+    }
+    return null;
+  };
 }
 
 /** The options each query() got. */
@@ -298,6 +321,10 @@ type MakeOptions = {
   /** The Space's slug in the topic's context (default "gwb"). */
   spaceSlug?: string;
   threadsFolder?: string;
+  /** Symlinks the fake `topic.resolvePath` follows. */
+  links?: Record<string, string>;
+  /** `topic.resolvePath` refuses everything. */
+  resolveFails?: boolean;
 };
 
 function make(options: MakeOptions = {}) {
@@ -308,6 +335,7 @@ function make(options: MakeOptions = {}) {
   const reported: { topicID: string; list: unknown }[] = [];
   const staged: { topicID: string; tabID: string }[] = [];
   const logs: string[] = [];
+  const resolved: string[] = [];
   let changeHandler: ((change: { topicID: string; items: unknown[] }) => void) | null = null;
   const clock = options.clock ?? new FakeClock();
   const { spawn, programs, discoveries, refused } = fakeTopicSpawn(options.script ?? chat());
@@ -338,6 +366,11 @@ function make(options: MakeOptions = {}) {
           configFolder: "/Users/someone/.claude-gwb",
         },
       }),
+      resolvePath: async (topicID: string, path: string) => {
+        resolved.push(path);
+        const real = options.resolveFails ? null : fakeResolve(options.links)(path);
+        return real === null ? { ok: false, error: "can't resolve that path" } : { ok: true, path: real };
+      },
       reportConnectors: async (topicID: string, list: unknown) => {
         reported.push({ topicID, list });
         if (options.reportFails) throw new Error("the app said no");
@@ -348,7 +381,7 @@ function make(options: MakeOptions = {}) {
   };
   const agent = createTopicAgent({ singularity, spawn, loadQuery, dataFolder, clock, sdkVersion: "0.3.323", conversationDelayMs: 5 });
   const page = (topicID: string) => (payload: unknown) => agent.handle("topic:" + topicID, payload);
-  return { agent, page, posts, reported, staged, storage, programs, discoveries, refused, clock, logs, dataFolder, change: () => changeHandler };
+  return { agent, page, posts, reported, staged, storage, programs, discoveries, refused, clock, logs, dataFolder, resolved, change: () => changeHandler };
 }
 
 async function waitFor(check: () => boolean, what: string) {
@@ -679,32 +712,65 @@ test("connectorCallNeedsCard with real tool names", () => {
   ]) expect([name, connectorCallNeedsCard(name)]).toEqual([name, true]);
 });
 
-test("toolDecision: Skill and the door pass, reads in scope pass, other reads and connectors card, everything else is denied", () => {
-  const scope = { chosenServers: new Set(["claude_ai_Slack"]), readRoots: ["/work/plat"] };
-  for (const name of ["Skill", "mcp__singularity__topic_info", "mcp__singularity__work_read_page"]) expect([name, toolDecision(name, {}, scope)]).toEqual([name, "allow"]);
-  expect(toolDecision("Read", { file_path: "/work/plat/a.md" }, scope)).toBe("allow");
-  expect(toolDecision("Grep", { pattern: "x", path: "/work/plat" }, scope)).toBe("allow");
-  expect(toolDecision("Glob", { pattern: "**/*.md", path: "/work/plat/docs" }, scope)).toBe("allow");
+test("toolDecision: Skill and the door pass, reads in scope pass, other reads and connectors card, everything else is denied", async () => {
+  const resolver = fakeResolve({ "/work/plat/leak": "/etc" });
+  const scope = { chosenServers: new Set(["claude_ai_Slack"]), readRoots: ["/work/plat"], resolve: async (path: string) => resolver(path) };
+  for (const name of ["Skill", "mcp__singularity__topic_info", "mcp__singularity__work_read_page"]) expect([name, await toolDecision(name, {}, scope)]).toEqual([name, "allow"]);
+  expect(await toolDecision("Read", { file_path: "/work/plat/a.md" }, scope)).toBe("allow");
+  expect(await toolDecision("Grep", { pattern: "x", path: "/work/plat" }, scope)).toBe("allow");
+  expect(await toolDecision("Glob", { pattern: "**/*.md", path: "/work/plat/docs" }, scope)).toBe("allow");
   // Outside, relative, climbing out, or no path: a card. Without a scope every read asks.
-  expect(toolDecision("Read", { file_path: "/work/plat/../secrets" }, scope)).toBe("card");
-  expect(toolDecision("Read", { file_path: "/work/platform/a.md" }, scope)).toBe("card");
-  expect(toolDecision("Read", { file_path: "a.md" }, scope)).toBe("card");
-  expect(toolDecision("Grep", { pattern: "x" }, scope)).toBe("card");
-  expect(toolDecision("Glob", { pattern: "**/*" }, scope)).toBe("card");
-  expect(toolDecision("Glob", { pattern: "../../**", path: "/work/plat" }, scope)).toBe("card");
-  expect(toolDecision("Glob", { pattern: "/etc/*", path: "/work/plat" }, scope)).toBe("card");
-  expect(toolDecision("Grep", { pattern: "x", path: "/work/plat", glob: "~/.ssh/*" }, scope)).toBe("card");
-  expect(toolDecision("Read", { file_path: "/work/plat/a.md" })).toBe("card");
+  expect(await toolDecision("Read", { file_path: "/work/plat/../secrets" }, scope)).toBe("card");
+  expect(await toolDecision("Read", { file_path: "/work/platform/a.md" }, scope)).toBe("card");
+  expect(await toolDecision("Read", { file_path: "a.md" }, scope)).toBe("card");
+  expect(await toolDecision("Grep", { pattern: "x" }, scope)).toBe("card");
+  expect(await toolDecision("Glob", { pattern: "**/*" }, scope)).toBe("card");
+  expect(await toolDecision("Glob", { pattern: "../../**", path: "/work/plat" }, scope)).toBe("card");
+  expect(await toolDecision("Glob", { pattern: "/etc/*", path: "/work/plat" }, scope)).toBe("card");
+  expect(await toolDecision("Grep", { pattern: "x", path: "/work/plat", glob: "~/.ssh/*" }, scope)).toBe("card");
+  // R-37: a symlink out of the folder, a brace glob, a resolver that refuses or throws.
+  expect(await toolDecision("Read", { file_path: "/work/plat/leak/hosts" }, scope)).toBe("card");
+  expect(await toolDecision("Glob", { pattern: "{..,x}/secret", path: "/work/plat" }, scope)).toBe("card");
+  expect(await toolDecision("Grep", { pattern: "x", path: "/work/plat", glob: "{a,b}/*" }, scope)).toBe("card");
+  expect(await toolDecision("Read", { file_path: "/work/plat/a.md" }, { ...scope, resolve: async () => null })).toBe("card");
+  expect(await toolDecision("Read", { file_path: "/work/plat/a.md" }, { ...scope, resolve: async () => { throw new Error("x"); } })).toBe("card");
+  expect(await toolDecision("Read", { file_path: "/work/plat/a.md" }, { ...scope, readRoots: [] })).toBe("card");
+  expect(await toolDecision("Read", { file_path: "/work/plat/a.md" })).toBe("card");
   // A read from a chosen connector passes; from another server, or without a scope, a card.
-  expect(toolDecision("mcp__claude_ai_Slack__slack_read_channel", {}, scope)).toBe("allow");
-  expect(toolDecision("mcp__claude_ai_Notion__notion-search", {}, scope)).toBe("card");
-  expect(toolDecision("mcp__claude_ai_Slack__slack_read_channel")).toBe("card");
-  expect(toolDecision("mcp__claude_ai_Slack__slack_send_message", {}, scope)).toBe("card");
+  expect(await toolDecision("mcp__claude_ai_Slack__slack_read_channel", {}, scope)).toBe("allow");
+  expect(await toolDecision("mcp__claude_ai_Notion__notion-search", {}, scope)).toBe("card");
+  expect(await toolDecision("mcp__claude_ai_Slack__slack_read_channel")).toBe("card");
+  expect(await toolDecision("mcp__claude_ai_Slack__slack_send_message", {}, scope)).toBe("card");
   // Any other server is judged like a connector.
-  expect(toolDecision("mcp__singularityx__topic_info")).toBe("card");
+  expect(await toolDecision("mcp__singularityx__topic_info")).toBe("card");
   for (const name of ["Bash", "Write", "Edit", "WebFetch", "Task", "mcp__singularity_", "mcp__singularity__", "NotebookEdit"]) {
-    expect([name, toolDecision(name)]).toEqual([name, "deny"]);
+    expect([name, await toolDecision(name)]).toEqual([name, "deny"]);
   }
+});
+
+test("showHidden: every default-ignorable code point is shown, the Mongolian selectors too (R-33)", () => {
+  for (const c of ["\u180B", "\u180C", "\u180D", "\u180F", "\u115F", "\u3164", "\u034F", "\u200B", "\u2060", "\uFE0F", "\u{E0041}", "\u{E01EF}", "\u{E0FFF}", "\u17B4", "\u00AD"]) {
+    const code = c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0");
+    expect([code, permissionInput({ t: "a" + c + "b" })]).toEqual([code, '{\n  "t": "a\\u{' + code + '}b"\n}']);
+  }
+  // Plain text, accents and Mongolian letters stay as they are.
+  expect(permissionSummary({ t: "café ᠮᠣᠩ" })).toBe('{"t":"café ᠮᠣᠩ"}');
+});
+
+test("cutShown never cuts inside a \\u{…} escape (N-2)", () => {
+  const shown = showHidden("x".repeat(195) + "\u200B\u200Byz", false);
+  const cut = cutShown(shown, 200);
+  expect(cut).toBe("x".repeat(195) + "…");
+  expect(cut.length).toBeLessThanOrEqual(200);
+  expect(cutShown("abc", 200)).toBe("abc");
+  const both = cutShown("x".repeat(190) + "\\u{200B}" + "y".repeat(20), 200);
+  expect(both).toBe("x".repeat(190) + "\\u{200B}" + "y…");
+  // An escape that would end past the limit goes whole.
+  expect(cutShown("x".repeat(193) + "\\u{200B}" + "y".repeat(20), 200)).toBe("x".repeat(193) + "…");
+  // The summary's 300 too.
+  const summary = permissionSummary({ t: "x".repeat(285) + "\u200B".repeat(5) });
+  expect(/\\u\{[0-9A-F]*…$/.test(summary)).toBe(false);
+  expect(summary.length).toBeLessThanOrEqual(300);
 });
 
 test("permissionSummary is one clean line of at most 300 characters", () => {
@@ -753,18 +819,18 @@ test("a connector read runs without a card; Bash is denied without one", async (
 });
 
 test("cardShowsHiddenCharactersVisibly (R-33): the card shows them as \\u{…}; Allow sends the raw input", async () => {
-  const raw = { channel: "C1", text: "pay\u200Bme \u{E0041}\u{E0042} ok\u202Eevil" };
+  const raw = { channel: "C1", text: "pay\u200Bme \u{E0041}\u{E0042} ok\u202Eevil\u180B\u180F" };
   const t = make({ script: chat({ turn: (program, n) => (n === 1 ? askingTurn("mcp__claude_ai_Slack__slack_send_message", raw)(program) : program.say(...helloTurn("s"))) }) });
   await t.page(TOPIC_A)({ type: "send", text: "pay" });
   await waitFor(() => t.posts.some((p) => p.payload.type === "permission"), "the card");
   const card = t.posts.find((p) => p.payload.type === "permission")!.payload;
-  for (const shown of ["\\u{200B}", "\\u{E0041}", "\\u{E0042}", "\\u{202E}"]) {
+  for (const shown of ["\\u{200B}", "\\u{E0041}", "\\u{E0042}", "\\u{202E}", "\\u{180B}", "\\u{180F}"]) {
     expect(card.input).toContain(shown);
     expect(card.summary).toContain(shown);
   }
   expect(card.input).toContain("pay\\u{200B}me \\u{E0041}\\u{E0042} ok\\u{202E}evil");
   // Nothing hidden is left in what the page shows.
-  expect(/[\u200B\u202E]|[\u{E0000}-\u{E007F}]/u.test(card.input + card.summary + card.tool + card.server)).toBe(false);
+  expect(/\p{Default_Ignorable_Code_Point}|[\u202E]/u.test(card.input + card.summary + card.tool + card.server)).toBe(false);
   await t.page(TOPIC_A)({ type: "permit", id: card.id, allow: true });
   await waitFor(() => permissionAnswer(t.programs[0]) !== undefined, "the answer");
   expect(permissionAnswer(t.programs[0])!.updatedInput).toEqual(raw);
@@ -795,56 +861,84 @@ test("readFromUnchosenServerGetsCard (R-35): a read runs without a card only fro
   await waitFor(() => u.posts.some((p) => p.payload.type === "permission"), "the card without a discovery");
 });
 
-/** A topic folder, a threads folder and an outside folder, real ones (symlinks are followed). */
-function readFolders() {
-  const base = mkdtempSync(join(tmpdir(), "topic-agent-read-"));
-  folders.push(base);
-  const cwd = join(base, "plat");
-  const threads = join(base, "Threads");
-  const outside = join(base, "outside");
-  for (const dir of [cwd, threads, outside]) mkdirSync(dir);
-  writeFileSync(join(cwd, "a.md"), "a");
-  writeFileSync(join(outside, "secret"), "s");
-  symlinkSync(outside, join(cwd, "link"));
-  return { base, cwd, threads, outside };
+// R-36 / R-37: the folders the fake context gives, and a fake app resolver with links.
+const CWD = "/Users/someone/work/plat";
+const THREADS = "/Users/someone/Threads";
+const CONFIG = "/Users/someone/.claude-gwb";
+
+/** Sends one call that asks for `tool`, and waits until it ran (no card) or a card came. */
+async function oneFileCall(tool: string, input: object, options: MakeOptions = {}) {
+  const t = make({ ...options, script: chat({ turn: askingTurn(tool, input) }) });
+  await t.page(TOPIC_A)({ type: "send", text: "go" });
+  await waitFor(
+    () => t.posts.some((p) => p.payload.type === "permission") || (t.programs.length === 1 && permissionAnswer(t.programs[0]) !== undefined),
+    "an answer or a card for " + JSON.stringify(input),
+  );
+  const card = t.posts.find((p) => p.payload.type === "permission")?.payload;
+  return { t, card, answer: t.programs[0] ? permissionAnswer(t.programs[0]) : undefined };
 }
 
-test("readInsideCwdNoCard (R-36): Read, Grep and Glob inside the topic's folders run", async () => {
-  const f = readFolders();
+test("readInsideCwdNoCard (R-36): Read, Grep and Glob inside the topic's folders run, each path resolved by the app", async () => {
   for (const [tool, input] of [
-    ["Read", { file_path: join(f.cwd, "a.md") }],
-    ["Grep", { pattern: "a", path: f.cwd }],
-    ["Glob", { pattern: "**/*.md", path: f.cwd }],
-    ["Read", { file_path: join(f.threads, "t.md") }],
-    ["Read", { file_path: "/Users/someone/.claude-gwb/skills/x/SKILL.md" }],
+    ["Read", { file_path: CWD + "/a.md" }],
+    ["Grep", { pattern: "a", path: CWD }],
+    ["Glob", { pattern: "**/*.md", path: CWD }],
+    ["Read", { file_path: THREADS + "/t.md" }],
+    ["Read", { file_path: CONFIG + "/skills/x/SKILL.md" }],
+    // A link that stays inside is fine.
+    ["Read", { file_path: CWD + "/docs-link/b.md" }],
   ] as const) {
-    const t = make({ cwd: f.cwd, threadsFolder: f.threads, script: chat({ turn: askingTurn(tool, input) }) });
-    await t.page(TOPIC_A)({ type: "send", text: "go" });
-    await waitFor(() => t.programs.length === 1 && permissionAnswer(t.programs[0]) !== undefined, "the answer");
-    expect([tool, input, permissionAnswer(t.programs[0])!.behavior]).toEqual([tool, input, "allow"]);
-    expect(t.posts.some((p) => p.payload.type === "permission")).toBe(false);
+    const { t, card, answer } = await oneFileCall(tool, input, { links: { [CWD + "/docs-link"]: CWD + "/docs" } });
+    expect([tool, input, card, answer?.behavior]).toEqual([tool, input, undefined, "allow"]);
+    expect(t.resolved).toContain(tool === "Read" ? (input as any).file_path : (input as any).path);
   }
 });
 
-test("readOutsideTopicFoldersGetsCard (R-36): outside, through a symlink, climbing out, or without a path", async () => {
-  const f = readFolders();
+test("symlinkOutsideGetsCard (R-37): a link inside cwd that points out asks, as the app resolves it", async () => {
+  const links = { [CWD + "/leak"]: "/etc", [THREADS + "/vault"]: "/Users/someone/.ssh" };
   for (const [tool, input] of [
-    ["Read", { file_path: join(f.outside, "secret") }],
-    ["Read", { file_path: join(f.cwd, "link", "secret") }],
-    ["Read", { file_path: join(f.cwd, "..", "outside", "secret") }],
+    ["Read", { file_path: CWD + "/leak/hosts" }],
+    ["Grep", { pattern: "a", path: CWD + "/leak" }],
+    ["Glob", { pattern: "*", path: CWD + "/leak" }],
+    ["Read", { file_path: THREADS + "/vault/id_ed25519" }],
+  ] as const) {
+    const { card } = await oneFileCall(tool, input, { links });
+    expect([tool, input, card?.tool, card?.server]).toEqual([tool, input, tool, ""]);
+  }
+  // The app refusing (or failing) to resolve asks too, even for a path inside cwd.
+  const { card } = await oneFileCall("Read", { file_path: CWD + "/a.md" }, { resolveFails: true });
+  expect(card?.tool).toBe("Read");
+});
+
+test("braceGlobGetsCard (R-37): a Glob pattern or Grep glob with { or .., from / or ~, asks", async () => {
+  for (const [tool, input] of [
+    ["Glob", { pattern: "{..,x}/secret", path: CWD }],
+    ["Glob", { pattern: "src/{a,b}.ts", path: CWD }],
+    ["Glob", { pattern: "../outside/*", path: CWD }],
+    ["Glob", { pattern: "/etc/*", path: CWD }],
+    ["Glob", { pattern: "~/.ssh/*", path: CWD }],
+    ["Grep", { pattern: "a", path: CWD, glob: "{..,x}/*" }],
+  ] as const) {
+    const { t, card } = await oneFileCall(tool, input);
+    expect([tool, input, card?.tool]).toEqual([tool, input, tool]);
+    // Refused before anything is resolved.
+    expect(t.resolved).toEqual([]);
+  }
+});
+
+test("readOutsideTopicFoldersGetsCard (R-36): outside, climbing out, a sibling with the same start, or without a path", async () => {
+  for (const [tool, input] of [
+    ["Read", { file_path: "/Users/someone/outside/secret" }],
+    ["Read", { file_path: CWD + "/../outside/secret" }],
+    ["Read", { file_path: CWD + "form/a.md" }],
     ["Read", { file_path: "/etc/hosts" }],
     ["Read", { file_path: "a.md" }],
+    ["Read", { file_path: "~/a.md" }],
     ["Grep", { pattern: "a" }],
     ["Glob", { pattern: "**/*" }],
-    ["Glob", { pattern: "../outside/*", path: f.cwd }],
-    ["Grep", { pattern: "a", path: join(f.cwd, "link") }],
   ] as const) {
-    const t = make({ cwd: f.cwd, threadsFolder: f.threads, script: chat({ turn: askingTurn(tool, input) }) });
-    await t.page(TOPIC_A)({ type: "send", text: "go" });
-    await waitFor(() => t.posts.some((p) => p.payload.type === "permission"), "the card for " + JSON.stringify(input));
-    const card = t.posts.find((p) => p.payload.type === "permission")!.payload;
-    expect(card.tool).toBe(tool);
-    expect(card.server).toBe("");
+    const { card } = await oneFileCall(tool, input);
+    expect([tool, input, card?.tool, card?.server]).toEqual([tool, input, tool, ""]);
   }
 });
 

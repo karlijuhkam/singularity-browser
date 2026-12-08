@@ -596,7 +596,7 @@ final class PluginManager {
 
     // MARK: - A topic's card data (`singularity.topic.*`)
 
-    /// Answers `singularity.topic.items`, `.card`, `.stage`, `.context` and `.reportConnectors`
+    /// Answers `singularity.topic.items`, `.card`, `.stage`, `.context`, `.resolvePath` and `.reportConnectors`
     /// (`name` "topic.items" …) for the running plugin `id`. Refused unless the plugin is approved
     /// with `topics` (its manifest and its approval, read here whatever host.ts thought); the rest
     /// (an open topic in a Space with Topics on, the topic's own tabs, a page the plugin shows) is

@@ -252,7 +252,7 @@ Sources/
                      plugin's page for that topic, one page host per topic, the last six entered kept, with its
                      agent's approval cards; "Where I left off" while no plugin with `topics` is installed;
                      "Shown in another window" when another window has it live). `AppState+Topics` (entering, making and closing topics, the stage, a
-                     selection in topic mode, repin after a Space switch), `AppState+TopicCards` (`singularity.topic.items/card/stage/context/reportConnectors/onChange`: a topic agent's
+                     selection in topic mode, repin after a Space switch), `AppState+TopicCards` (`singularity.topic.items/card/stage/context/resolvePath/reportConnectors/onChange`: a topic agent's
                      tabs less what agents never see; stage is an agent's selection, R-24), `AppState+TopicCommands` (⌃⌘T,
                      Previous/Next Topic ⌃⌘[ ⌃⌘], Topic Above/Below ⌃⌘↑↓, palette items, Make Topic, Edit Space save)
     Split/           SplitViews (recursive panes + draggable gaps), PaneContainerView (hosts a tab's view; drop

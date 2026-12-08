@@ -47,6 +47,7 @@ private struct TopicCardWorkspace {
               if (typeof p.card === "string") return await singularity.topic.card(p.card);
               if (Array.isArray(p.stage)) return await singularity.topic.stage(p.stage[0], p.stage[1]);
               if (typeof p.context === "string") return await singularity.topic.context(p.context);
+              if (Array.isArray(p.resolve)) return await singularity.topic.resolvePath(p.resolve[0], p.resolve[1]);
               if (typeof p.report === "string") return await singularity.topic.reportConnectors(p.report, p.list);
               if (p.changes) return { changes };
               return { unknown: true };
@@ -441,9 +442,10 @@ struct TopicCardTests {
         // No project on the folder: the plugin's data folder, as its program starts there.
         let data = try PluginProcess.realPath(rig.ws.paths.pluginsDataDirectory(id))
         #expect(context["cwd"] == .string(data))
-        // R-36: the threads folder and the account folder (the default account here).
-        #expect(context["threadsFolder"] == .string(rig.state.threads.folder.path))
-        #expect(context["configFolder"] == .string(NSHomeDirectory() + "/.claude"))
+        // R-36: the threads folder and the account folder (the default account here), resolved (R-37).
+        #expect(context["threadsFolder"] == TopicCards.resolvedPath(rig.state.threads.folder.path).map(JSONValue.string))
+        #expect(context["threadsFolder"] != nil)
+        #expect(context["configFolder"] == TopicCards.resolvedPath(NSHomeDirectory() + "/.claude").map(JSONValue.string))
         #expect(await ask(rig, ["context": s(UUID())]) == refusal("not a topic"))
 
         let list: JSONValue = .array([
@@ -461,6 +463,24 @@ struct TopicCardTests {
         // Without the topics permission nothing is answered.
         #expect(await rig.manager.answerTopicRequest(pluginID: "nobody", name: "topic.context",
                                                      payload: .object(["topicID": s(rig.alpha)])) == .object(refusal("not allowed")))
+    }
+
+    /// R-37: `topic.resolvePath` follows a symlink out of a folder; refuses relative paths and non-topics.
+    @Test(.timeLimit(.minutes(2))) func resolvePathAnswersTheRealPath() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let base = TopicCards.resolvedPath(rig.appRoot.path)! + "/resolve"
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: base + "/proj", withIntermediateDirectories: true)
+        try fm.createDirectory(atPath: base + "/outside", withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: base + "/proj/leak", withDestinationPath: base + "/outside")
+        let answer = await ask(rig, ["resolve": .array([s(rig.alpha), .string(base + "/proj/leak/hosts")])])
+        #expect(answer == ["ok": .bool(true), "path": .string(base + "/outside/hosts")])
+        #expect(await ask(rig, ["resolve": .array([s(rig.alpha), .string("proj/leak")])]) == refusal("can't resolve that path"))
+        #expect(await ask(rig, ["resolve": .array([s(rig.alpha), .string(base + "/proj/../outside")])]) == refusal("can't resolve that path"))
+        #expect(await ask(rig, ["resolve": .array([s(UUID()), .string(base)])]) == refusal("not a topic"))
+        #expect(await rig.manager.answerTopicRequest(pluginID: "nobody", name: "topic.resolvePath",
+                                                     payload: .object(["topicID": s(rig.alpha), "path": .string(base)])) == .object(refusal("not allowed")))
     }
 
     // MARK: - Change events
