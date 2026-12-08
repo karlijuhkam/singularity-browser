@@ -12,7 +12,7 @@
 //   TOPIC_AGENT_SDK=/path/to/node_modules/@anthropic-ai/claude-agent-sdk/sdk.mjs Vendor/bun/bun test Tests/plugins/topic-agent.test.ts
 import { plugin } from "bun";
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeProgram } from "./assistant/fake-claude.ts";
@@ -295,6 +295,9 @@ type MakeOptions = {
   noDoor?: boolean;
   clock?: FakeClock;
   dataFolder?: string;
+  /** The Space's slug in the topic's context (default "gwb"). */
+  spaceSlug?: string;
+  threadsFolder?: string;
 };
 
 function make(options: MakeOptions = {}) {
@@ -326,7 +329,14 @@ function make(options: MakeOptions = {}) {
       },
       context: async (topicID: string) => ({
         ok: true,
-        context: { title: "PLAT-1", spaceSlug: "gwb", connectors: options.connectors ?? ["https://mcp.slack.com/*"], cwd: options.cwd ?? "/Users/someone/work/plat" },
+        context: {
+          title: "PLAT-1",
+          spaceSlug: options.spaceSlug ?? "gwb",
+          connectors: options.connectors ?? ["https://mcp.slack.com/*"],
+          cwd: options.cwd ?? "/Users/someone/work/plat",
+          threadsFolder: options.threadsFolder ?? "/Users/someone/Threads",
+          configFolder: "/Users/someone/.claude-gwb",
+        },
       }),
       reportConnectors: async (topicID: string, list: unknown) => {
         reported.push({ topicID, list });
@@ -626,7 +636,6 @@ test("connectorCallNeedsCard with real tool names", () => {
     "mcp__claude_ai_Atlassian__getJiraIssue",
     "mcp__claude_ai_GoWorkaBit_Tooling_Assistant__bitbucket_get_pr_diff",
     "mcp__claude_ai_Atlassian_Rovo__searchJiraIssuesUsingJql",
-    "mcp__claude_ai_Atlassian_Rovo__getTransitionsForJiraIssue",
     "mcp__claude_ai_GoWorkaBit_Tooling_Assistant__mysql_describe_table",
     // R-30: "-" splits words too.
     "mcp__claude_ai_Notion__notion-search",
@@ -644,6 +653,17 @@ test("connectorCallNeedsCard with real tool names", () => {
     "mcp__claude_ai_Notion__notion-create-pages",
     "mcp__claude_ai_Notion__notion-update-page",
     "mcp__claude_ai_Canva__get-design-then-delete",
+    // R-34: write verbs anywhere in the name, as substrings, and the added verbs.
+    "mcp__claude_ai_X__list_deleteall",
+    "mcp__claude_ai_X__get_SENDx",
+    "mcp__claude_ai_X__fetch_and_apply",
+    "mcp__claude_ai_X__cancel_list_x",
+    "mcp__claude_ai_Atlassian_Rovo__getTransitionsForJiraIssue",
+    "mcp__claude_ai_Gmail__get_thread_then_forward",
+    "mcp__claude_ai_Gmail__list_trash",
+    // R-34: a non-ASCII letter (here a Cyrillic "ѕ") means a card.
+    "mcp__claude_ai_X__list_\u0455end",
+    "mcp__claude_ai_X__get_x\u200B",
     // A read verb only in word 2 or later is not enough.
     "mcp__claude_ai_Slack__slack_channel_read",
     // No read verb.
@@ -659,10 +679,27 @@ test("connectorCallNeedsCard with real tool names", () => {
   ]) expect([name, connectorCallNeedsCard(name)]).toEqual([name, true]);
 });
 
-test("toolDecision: file tools and the door pass, connectors read or card, everything else is denied", () => {
-  for (const name of ["Read", "Grep", "Glob", "Skill", "mcp__singularity__topic_info", "mcp__singularity__work_read_page"]) expect([name, toolDecision(name)]).toEqual([name, "allow"]);
-  expect(toolDecision("mcp__claude_ai_Slack__slack_read_channel")).toBe("allow");
-  expect(toolDecision("mcp__claude_ai_Slack__slack_send_message")).toBe("card");
+test("toolDecision: Skill and the door pass, reads in scope pass, other reads and connectors card, everything else is denied", () => {
+  const scope = { chosenServers: new Set(["claude_ai_Slack"]), readRoots: ["/work/plat"] };
+  for (const name of ["Skill", "mcp__singularity__topic_info", "mcp__singularity__work_read_page"]) expect([name, toolDecision(name, {}, scope)]).toEqual([name, "allow"]);
+  expect(toolDecision("Read", { file_path: "/work/plat/a.md" }, scope)).toBe("allow");
+  expect(toolDecision("Grep", { pattern: "x", path: "/work/plat" }, scope)).toBe("allow");
+  expect(toolDecision("Glob", { pattern: "**/*.md", path: "/work/plat/docs" }, scope)).toBe("allow");
+  // Outside, relative, climbing out, or no path: a card. Without a scope every read asks.
+  expect(toolDecision("Read", { file_path: "/work/plat/../secrets" }, scope)).toBe("card");
+  expect(toolDecision("Read", { file_path: "/work/platform/a.md" }, scope)).toBe("card");
+  expect(toolDecision("Read", { file_path: "a.md" }, scope)).toBe("card");
+  expect(toolDecision("Grep", { pattern: "x" }, scope)).toBe("card");
+  expect(toolDecision("Glob", { pattern: "**/*" }, scope)).toBe("card");
+  expect(toolDecision("Glob", { pattern: "../../**", path: "/work/plat" }, scope)).toBe("card");
+  expect(toolDecision("Glob", { pattern: "/etc/*", path: "/work/plat" }, scope)).toBe("card");
+  expect(toolDecision("Grep", { pattern: "x", path: "/work/plat", glob: "~/.ssh/*" }, scope)).toBe("card");
+  expect(toolDecision("Read", { file_path: "/work/plat/a.md" })).toBe("card");
+  // A read from a chosen connector passes; from another server, or without a scope, a card.
+  expect(toolDecision("mcp__claude_ai_Slack__slack_read_channel", {}, scope)).toBe("allow");
+  expect(toolDecision("mcp__claude_ai_Notion__notion-search", {}, scope)).toBe("card");
+  expect(toolDecision("mcp__claude_ai_Slack__slack_read_channel")).toBe("card");
+  expect(toolDecision("mcp__claude_ai_Slack__slack_send_message", {}, scope)).toBe("card");
   // Any other server is judged like a connector.
   expect(toolDecision("mcp__singularityx__topic_info")).toBe("card");
   for (const name of ["Bash", "Write", "Edit", "WebFetch", "Task", "mcp__singularity_", "mcp__singularity__", "NotebookEdit"]) {
@@ -671,7 +708,8 @@ test("toolDecision: file tools and the door pass, connectors read or card, every
 });
 
 test("permissionSummary is one clean line of at most 300 characters", () => {
-  expect(permissionSummary({ channel: "C1", text: "hi\nthere‮evil\u0007" })).toBe('{"channel":"C1","text":"hi thereevil"}');
+  // R-33: hidden characters are shown, not dropped.
+  expect(permissionSummary({ channel: "C1", text: "hi\nthere\u202Eevil\u0007" })).toBe('{"channel":"C1","text":"hi\\nthere\\u{202E}evil\\u0007"}');
   const long = permissionSummary({ text: "x".repeat(1000) });
   expect(long.length).toBe(300);
   expect(long.endsWith("…")).toBe(true);
@@ -711,6 +749,102 @@ test("a connector read runs without a card; Bash is denied without one", async (
     await waitFor(() => t.programs.length === 1 && permissionAnswer(t.programs[0]) !== undefined, "the answer");
     expect(permissionAnswer(t.programs[0])!.behavior).toBe(behavior);
     expect(t.posts.some((p) => p.payload.type === "permission")).toBe(false);
+  }
+});
+
+test("cardShowsHiddenCharactersVisibly (R-33): the card shows them as \\u{…}; Allow sends the raw input", async () => {
+  const raw = { channel: "C1", text: "pay\u200Bme \u{E0041}\u{E0042} ok\u202Eevil" };
+  const t = make({ script: chat({ turn: (program, n) => (n === 1 ? askingTurn("mcp__claude_ai_Slack__slack_send_message", raw)(program) : program.say(...helloTurn("s"))) }) });
+  await t.page(TOPIC_A)({ type: "send", text: "pay" });
+  await waitFor(() => t.posts.some((p) => p.payload.type === "permission"), "the card");
+  const card = t.posts.find((p) => p.payload.type === "permission")!.payload;
+  for (const shown of ["\\u{200B}", "\\u{E0041}", "\\u{E0042}", "\\u{202E}"]) {
+    expect(card.input).toContain(shown);
+    expect(card.summary).toContain(shown);
+  }
+  expect(card.input).toContain("pay\\u{200B}me \\u{E0041}\\u{E0042} ok\\u{202E}evil");
+  // Nothing hidden is left in what the page shows.
+  expect(/[\u200B\u202E]|[\u{E0000}-\u{E007F}]/u.test(card.input + card.summary + card.tool + card.server)).toBe(false);
+  await t.page(TOPIC_A)({ type: "permit", id: card.id, allow: true });
+  await waitFor(() => permissionAnswer(t.programs[0]) !== undefined, "the answer");
+  expect(permissionAnswer(t.programs[0])!.updatedInput).toEqual(raw);
+});
+
+test("readFromUnchosenServerGetsCard (R-35): a read runs without a card only from a chosen connector", async () => {
+  const NOTION = { name: "claude.ai Notion", status: "connected", scope: "claudeai", config: { type: "claudeai-proxy", url: "https://mcp.notion.com/mcp", id: "n1" } };
+  const cases: [string, object[], string[], boolean][] = [
+    // Discovered but not chosen.
+    ["mcp__claude_ai_Notion__notion-search", [DOOR, SLACK, NOTION], ["https://mcp.slack.com/*"], true],
+    // Not in the discovery report at all.
+    ["mcp__claude_ai_Attio__list-records", [DOOR, SLACK, NOTION], ["https://*"], true],
+    // A server that isn't a connector (a user's own MCP server).
+    ["mcp__newrelic__get_entity", [DOOR, SLACK], ["https://mcp.slack.com/*"], true],
+    // Chosen: runs.
+    ["mcp__claude_ai_Notion__notion-search", [DOOR, SLACK, NOTION], ["https://mcp.notion.com/*"], false],
+    // No discovery (mcp_status failed): every read asks.
+  ];
+  for (const [tool, servers, connectors, card] of cases) {
+    const t = make({ connectors, script: chat({ mcpServers: servers, turn: askingTurn(tool, { query: "x" }) }) });
+    await t.page(TOPIC_A)({ type: "send", text: "go" });
+    if (card) await waitFor(() => t.posts.some((p) => p.payload.type === "permission"), "the card for " + tool);
+    else await waitFor(() => t.programs.length === 1 && permissionAnswer(t.programs[0]) !== undefined, "the answer for " + tool);
+    expect([tool, t.posts.some((p) => p.payload.type === "permission")]).toEqual([tool, card]);
+  }
+  const u = make({ script: chat({ statusFails: true, turn: askingTurn("mcp__claude_ai_Slack__slack_read_channel", { channel: "C1" }) }) });
+  await u.page(TOPIC_A)({ type: "send", text: "go" });
+  await waitFor(() => u.posts.some((p) => p.payload.type === "permission"), "the card without a discovery");
+});
+
+/** A topic folder, a threads folder and an outside folder, real ones (symlinks are followed). */
+function readFolders() {
+  const base = mkdtempSync(join(tmpdir(), "topic-agent-read-"));
+  folders.push(base);
+  const cwd = join(base, "plat");
+  const threads = join(base, "Threads");
+  const outside = join(base, "outside");
+  for (const dir of [cwd, threads, outside]) mkdirSync(dir);
+  writeFileSync(join(cwd, "a.md"), "a");
+  writeFileSync(join(outside, "secret"), "s");
+  symlinkSync(outside, join(cwd, "link"));
+  return { base, cwd, threads, outside };
+}
+
+test("readInsideCwdNoCard (R-36): Read, Grep and Glob inside the topic's folders run", async () => {
+  const f = readFolders();
+  for (const [tool, input] of [
+    ["Read", { file_path: join(f.cwd, "a.md") }],
+    ["Grep", { pattern: "a", path: f.cwd }],
+    ["Glob", { pattern: "**/*.md", path: f.cwd }],
+    ["Read", { file_path: join(f.threads, "t.md") }],
+    ["Read", { file_path: "/Users/someone/.claude-gwb/skills/x/SKILL.md" }],
+  ] as const) {
+    const t = make({ cwd: f.cwd, threadsFolder: f.threads, script: chat({ turn: askingTurn(tool, input) }) });
+    await t.page(TOPIC_A)({ type: "send", text: "go" });
+    await waitFor(() => t.programs.length === 1 && permissionAnswer(t.programs[0]) !== undefined, "the answer");
+    expect([tool, input, permissionAnswer(t.programs[0])!.behavior]).toEqual([tool, input, "allow"]);
+    expect(t.posts.some((p) => p.payload.type === "permission")).toBe(false);
+  }
+});
+
+test("readOutsideTopicFoldersGetsCard (R-36): outside, through a symlink, climbing out, or without a path", async () => {
+  const f = readFolders();
+  for (const [tool, input] of [
+    ["Read", { file_path: join(f.outside, "secret") }],
+    ["Read", { file_path: join(f.cwd, "link", "secret") }],
+    ["Read", { file_path: join(f.cwd, "..", "outside", "secret") }],
+    ["Read", { file_path: "/etc/hosts" }],
+    ["Read", { file_path: "a.md" }],
+    ["Grep", { pattern: "a" }],
+    ["Glob", { pattern: "**/*" }],
+    ["Glob", { pattern: "../outside/*", path: f.cwd }],
+    ["Grep", { pattern: "a", path: join(f.cwd, "link") }],
+  ] as const) {
+    const t = make({ cwd: f.cwd, threadsFolder: f.threads, script: chat({ turn: askingTurn(tool, input) }) });
+    await t.page(TOPIC_A)({ type: "send", text: "go" });
+    await waitFor(() => t.posts.some((p) => p.payload.type === "permission"), "the card for " + JSON.stringify(input));
+    const card = t.posts.find((p) => p.payload.type === "permission")!.payload;
+    expect(card.tool).toBe(tool);
+    expect(card.server).toBe("");
   }
 });
 
@@ -803,6 +937,31 @@ test("discover{} from a page reports again; refused while the topic's agent runs
   expect(t.reported.length).toBe(2);
 });
 
+test("a send while a page's discover{} runs is refused (M-2); no slug, no discovery (M-4)", async () => {
+  const t = make();
+  const discovering = t.page(TOPIC_A)({ type: "discover" });
+  const sent = await t.page(TOPIC_A)({ type: "send", text: "now" });
+  expect(sent.error).toContain("Looking for the account's connectors");
+  expect((await discovering).ok).toBe(true);
+  expect(t.programs.length).toBe(0);
+  expect((await t.page(TOPIC_A)({ type: "hello" })).messages).toEqual([]);
+
+  const u = make({ spaceSlug: "" });
+  await u.page(TOPIC_A)({ type: "send", text: "one" });
+  await waitFor(() => lastState(u.posts, TOPIC_A)?.status === "ready", "the answer");
+  expect(u.discoveries.length).toBe(0);
+});
+
+test("a failed discovery doesn't mark the Space: the next run looks again (M-4)", async () => {
+  const t = make({ script: chat({ statusFails: true }) });
+  await t.page(TOPIC_A)({ type: "send", text: "one" });
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "the answer");
+  await t.page(TOPIC_B)({ type: "send", text: "two" });
+  await waitFor(() => lastState(t.posts, TOPIC_B)?.status === "ready", "B's answer");
+  expect(t.discoveries.length).toBe(2);
+  expect(t.reported).toEqual([]);
+});
+
 test("a failed report or a failed status doesn't stop the run", async () => {
   for (const options of [{ reportFails: true }, { script: chat({ statusFails: true }) }]) {
     const t = make(options);
@@ -846,5 +1005,7 @@ test("oversizedConnectorInputDeniedWithoutCard", async () => {
   expect(answer.message).toContain("too large to show the owner");
   expect(t.posts.some((p) => p.payload.type === "permission")).toBe(false);
   expect(permissionInput({ text: "y".repeat(19_000) })).not.toBeNull();
-  expect(permissionInput({ text: "a\u202Eb\u0007" })).toBe('{\n  "text": "ab\\u0007"\n}');
+  expect(permissionInput({ text: "a\u202Eb\u0007" })).toBe('{\n  "text": "a\\u{202E}b\\u0007"\n}');
+  // The limit is on the shown text: 4000 hidden characters show as 32000.
+  expect(permissionInput({ text: "\u200B".repeat(4_000) })).toBeNull();
 });

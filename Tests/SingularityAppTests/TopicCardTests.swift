@@ -441,6 +441,9 @@ struct TopicCardTests {
         // No project on the folder: the plugin's data folder, as its program starts there.
         let data = try PluginProcess.realPath(rig.ws.paths.pluginsDataDirectory(id))
         #expect(context["cwd"] == .string(data))
+        // R-36: the threads folder and the account folder (the default account here).
+        #expect(context["threadsFolder"] == .string(rig.state.threads.folder.path))
+        #expect(context["configFolder"] == .string(NSHomeDirectory() + "/.claude"))
         #expect(await ask(rig, ["context": s(UUID())]) == refusal("not a topic"))
 
         let list: JSONValue = .array([

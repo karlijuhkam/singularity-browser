@@ -51,6 +51,7 @@ import {
   cleanLine,
   type QueryFunction,
   type RunEvent,
+  chosenServerNames,
   discoverConnectors,
   TopicRun,
   type TopicSpawn,
@@ -170,8 +171,14 @@ export function createTopicAgent(deps: Dependencies) {
   const exiting = new Set<Promise<void>>();
   /** Topics whose program slot a connector discovery is using. */
   const discovering = new Set<string>();
-  /** Spaces (by slug) whose connectors were looked for since the plugin started. */
-  const discoveredSpaces = new Set<string>();
+  /**
+   * The claude.ai connectors found per Space (by slug) since the plugin started (R-32). Only a
+   * result is kept (M-4): a Space whose discovery failed is looked at again at its next first run.
+   * The chosen ones among them are the servers whose reads run without a card (R-35).
+   */
+  const discoveredSpaces = new Map<string, { name: string; url: string }[]>();
+  /** Topics whose run is being started (between the send and the run), so discover{} waits (M-2). */
+  const starting = new Set<string>();
   let nextCardID = 1;
 
   const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -368,6 +375,15 @@ export function createTopicAgent(deps: Dependencies) {
    * returns an error text when it can't start.
    */
   async function startRun(topic: Topic, resume: string | undefined): Promise<string | null> {
+    starting.add(topic.id);
+    try {
+      return await startRunNow(topic, resume);
+    } finally {
+      starting.delete(topic.id);
+    }
+  }
+
+  async function startRunNow(topic: Topic, resume: string | undefined): Promise<string | null> {
     const ready = await prepare(topic);
     if (typeof ready === "string") return ready;
     if (runs.has(topic.id)) return null; // started meanwhile
@@ -375,13 +391,14 @@ export function createTopicAgent(deps: Dependencies) {
     if (room !== null) return room;
     // The first run for a Space finds the account's connectors first, in this topic's program slot.
     const slug = typeof ready.context.spaceSlug === "string" ? ready.context.spaceSlug : "";
-    if (!discoveredSpaces.has(slug)) {
-      discoveredSpaces.add(slug);
+    if (slug !== "" && !discoveredSpaces.has(slug)) {
       await discover(topic, ready.context, ready.browser);
       if (runs.has(topic.id)) return null;
       const again = makeRoom();
       if (again !== null) return again;
     }
+    const context = ready.context;
+    const readRoots = [context.cwd, context.threadsFolder, context.configFolder].filter((r): r is string => typeof r === "string" && r.startsWith("/"));
     const previousExit = Promise.all([...exiting]);
     let run: TopicRun | undefined;
     const current = () => run;
@@ -389,11 +406,13 @@ export function createTopicAgent(deps: Dependencies) {
       { spawn: deps.spawn, loadQuery: deps.loadQuery, log },
       {
         topicID: topic.id,
-        connectors: ready.context.connectors,
-        cwd: typeof ready.context.cwd === "string" ? ready.context.cwd : undefined,
+        connectors: context.connectors,
+        cwd: typeof context.cwd === "string" ? context.cwd : undefined,
         browser: ready.browser,
         resume,
         askOwner: (card, signal) => askOwner(topic, current, card, signal),
+        // Read when each call is judged: a discovery may finish later (discover{}).
+        scope: () => ({ chosenServers: chosenServerNames(discoveredSpaces.get(slug), context.connectors), readRoots }),
       },
       (event) => {
         if (runs.get(topic.id) === run) onEvent(topic, run!, event);
@@ -446,11 +465,16 @@ export function createTopicAgent(deps: Dependencies) {
     try {
       // Programs just stopped (to make room, or this topic's last) must be gone first.
       await Promise.race([Promise.all([...exiting]), new Promise((resolve) => setTimeout(resolve, 5000))]);
-      const list = await discoverConnectors(
+      const { connectors: list, exited } = await discoverConnectors(
         { spawn: deps.spawn, loadQuery: deps.loadQuery, log },
         { topicID: topic.id, cwd: typeof context.cwd === "string" ? context.cwd : undefined, browser },
       );
+      // A program slower to exit than the wait still holds the slot (M-3).
+      exiting.add(exited);
+      void exited.then(() => exiting.delete(exited));
       if (list !== null) {
+        const slug = typeof context.spaceSlug === "string" ? context.spaceSlug : "";
+        if (slug !== "") discoveredSpaces.set(slug, list);
         try {
           const answer = await api.reportConnectors(topic.id, list);
           if (!answer?.ok) log("the app didn't keep the reported connectors");
@@ -616,6 +640,8 @@ export function createTopicAgent(deps: Dependencies) {
         if (text === "") return { error: "There's nothing to send." };
         if (text.length > MAX_TEXT_LENGTH) return { error: "That message is too long." };
         if (topic.status === "answering") return { error: "Wait for the answer, or press Stop." };
+        // A page's discover{} is using this topic's program slot (M-2).
+        if (discovering.has(topic.id)) return { error: "Looking for the account's connectors; send again in a moment." };
         topic.messages.push({ role: "user", text });
         topic.conversation.update(topic.messages);
         // Saved now: a quit right after sending must not lose it (Claude's session has it).
@@ -691,14 +717,20 @@ export function createTopicAgent(deps: Dependencies) {
 
       case "discover": {
         // Edit Space asks which connectors the account has (Task 10). Uses this topic's slot.
-        if (runs.has(topic.id) || discovering.has(topic.id)) return { ok: false, error: "This topic's agent is running; try again when it has stopped." };
-        const ready = await prepare(topic);
+        const busy = () => runs.has(topic.id) || discovering.has(topic.id) || starting.has(topic.id) || topic.status === "answering";
+        if (busy()) return { ok: false, error: "This topic's agent is running; try again when it has stopped." };
+        // Held like a start, so a send meanwhile waits for the slot (M-2).
+        discovering.add(topic.id);
+        let ready: Awaited<ReturnType<typeof prepare>>;
+        try {
+          ready = await prepare(topic);
+        } finally {
+          discovering.delete(topic.id);
+        }
         if (typeof ready === "string") return { ok: false, error: ready };
-        if (runs.has(topic.id) || discovering.has(topic.id)) return { ok: false, error: "This topic's agent is running; try again when it has stopped." };
+        if (busy()) return { ok: false, error: "This topic's agent is running; try again when it has stopped." };
         const room = makeRoom();
         if (room !== null) return { ok: false, error: room };
-        const slug = typeof ready.context.spaceSlug === "string" ? ready.context.spaceSlug : "";
-        discoveredSpaces.add(slug);
         const list = await discover(topic, ready.context, ready.browser);
         return list === null ? { ok: false, error: "The connectors couldn't be read." } : { ok: true, connectors: list };
       }

@@ -19,12 +19,15 @@
 //     else from the account's MCP list. No `strictMcpConfig`: it drops every claude.ai connector.
 //   - `permissionMode: "default"`: left out, the program would take the account's
 //     `permissions.defaultMode`, or auto mode, and a connector write could run without our card.
-//   - `canUseTool` (toolDecision below): Read/Grep/Glob/Skill and the door pass (the door does its
-//     own checks); a connector tool passes only when its name reads like a read (R-27), every other
-//     connector call waits for the owner's card in the stream page (R-28); anything else is denied.
-//     Nothing is in `allowedTools`, so every call that asks comes to this one function (an entry
-//     there would answer before it). Known limit: the account's own
-//     `permissions.allow` rules still apply (settingSources "user") and are not ours to lift.
+//   - `canUseTool` (toolDecision below): Skill and the door pass (the door does its own checks);
+//     Read/Grep/Glob pass inside the topic's cwd, the threads folder and the account's folder
+//     (R-36); a connector tool passes only when its name reads like a read (R-27, R-34) and its
+//     server is a chosen connector (R-35); every other such call waits for the owner's card in the
+//     stream page (R-28, R-33); anything else is denied. Nothing is in `allowedTools`, so every call
+//     that asks comes to this one function (an entry there would answer before it).
+//     Known limits (not ours to lift with settingSources "user"): the account's own
+//     `permissions.allow` rules, and a skill's own `allowed-tools` (the owner's SKILL.md frontmatter),
+//     which can pre-approve tools while that skill runs, may let a call through without our card (I-2).
 //   - The system prompt is Claude Code's own (the spike's CLAUDE.md and skills were seen with it) with
 //     TOPIC_SYSTEM_PROMPT appended.
 // - The door is always there: without a stdio server in the MCP config the URL allow-list lets
@@ -39,6 +42,8 @@
 // the messages `system`/`init`, `stream_event` (text_delta), `assistant`, `user` (tool_result),
 // `result`.
 
+import { realpathSync } from "node:fs";
+import { basename as basenamePath, dirname as dirnamePath, join as joinPath, resolve as resolvePath } from "node:path";
 import packageInfo from "./package.json";
 
 /** The pinned SDK version. */
@@ -56,17 +61,21 @@ export const TOPIC_SYSTEM_PROMPT = [
   "Reply in the owner's language: the language of their latest message. Answer in plain Markdown.",
 ].join(" ");
 
-// ---- Tool permissions (R-4 as refined by R-27) ---------------------------------------------------
+// ---- Tool permissions (R-4 as refined by R-27, R-34, R-35, R-36) ----------------------------------
 
 export const READ_VERBS = new Set(["get", "search", "read", "list", "fetch", "lookup", "describe", "view"]);
 export const WRITE_VERBS = new Set([
   "send", "post", "create", "update", "delete", "remove", "merge", "approve", "decline", "write", "edit",
   "transition", "add", "schedule", "trigger", "execute", "set", "publish", "reply", "comment", "upload",
   "move", "invite", "archive",
+  // R-34
+  "forward", "trash", "mark", "label", "apply", "assign", "cancel", "close", "share", "rename", "replace",
+  "submit", "run", "start", "stop", "restore", "import", "link", "accept", "reject",
 ]);
 
 /** The file tools and the Skill tool the program has (`tools`). */
 const FILE_TOOLS = ["Read", "Grep", "Glob", "Skill"];
+const PATH_TOOLS = ["Read", "Grep", "Glob"];
 const DOOR_PREFIX = "mcp__singularity__";
 
 /** A tool's own name in lower-case words: split on "_", "-" and at camelCase humps ("getJiraIssue" → get, jira, issue). */
@@ -79,7 +88,11 @@ export function toolWords(name: string): string[] {
     .map((w) => w.toLowerCase());
 }
 
-/** `mcp__<server>__<name>` split, or null when it isn't one (exactly one "__" after the server). */
+/**
+ * `mcp__<server>__<name>` split, or null when it isn't one: exactly one "__" after the server.
+ * So a server whose normalised name itself holds "__" (a connector named with "  " or "._") has
+ * every tool denied rather than carded (M-5): unusable, never let through.
+ */
 export function mcpParts(toolName: string): { server: string; name: string } | null {
   if (!toolName.startsWith("mcp__")) return null;
   const parts = toolName.slice(5).split("__");
@@ -88,33 +101,106 @@ export function mcpParts(toolName: string): { server: string; name: string } | n
 }
 
 /**
- * Whether a connector call needs the owner's card (R-27). It runs without one only when it is an
- * `mcp__<server>__<name>` call of a server other than the door, whose `<name>`, split into
- * lower-case words on "_", "-" (R-30) and camelCase, has a read verb as word 0 or 1 and no write verb at all.
- * The write check also looks at the words split at every other non-alphanumeric ("x-delete"),
- * which can only ask more. Anything that isn't such a call asks (fails toward the owner).
+ * Whether a connector call needs the owner's card, by its name alone (R-27, R-30, R-34). It can run
+ * without one only when it is an `mcp__<server>__<name>` call of a server other than the door,
+ * whose `<name>`:
+ * - is plain ASCII (any other character: a card);
+ * - split into lower-case words on "_", "-" and camelCase, has a read verb as word 0 or 1;
+ * - holds no write verb anywhere, as a substring of the whole lower-cased name ("list_deleteall",
+ *   "get_SENDx" ask). That over-asks on purpose ("get_credit" holds "edit").
+ * Anything that isn't such a call asks (fails toward the owner).
  */
 export function connectorCallNeedsCard(toolName: string): boolean {
   const parts = mcpParts(toolName);
   if (!parts || parts.server === "singularity") return true;
+  if (/[^\x20-\x7e]/.test(toolName)) return true;
   const words = toolWords(parts.name);
-  const finer = words.flatMap((w) => w.split(/[^a-z0-9]+/)).filter((w) => w !== "");
   const startsWithRead = READ_VERBS.has(words[0] ?? "") || READ_VERBS.has(words[1] ?? "");
-  const writes = finer.some((w) => WRITE_VERBS.has(w));
+  const whole = parts.name.toLowerCase();
+  const writes = [...WRITE_VERBS].some((verb) => whole.includes(verb));
   return !startsWithRead || writes;
 }
 
+/** The normalised server name Claude Code gives a connector's tools ("claude.ai Slack" → "claude_ai_Slack"). */
+export function serverName(connectorName: string): string {
+  return connectorName.replace(/[^A-Za-z0-9_-]/g, "_");
+}
+
+/** Whether `url` matches a chosen connector pattern (`*` matches anything, as in allowedMcpServers). */
+export function urlMatches(pattern: string, url: string): boolean {
+  const source = pattern.split("*").map((piece) => piece.replace(/[.+?^${}()|[\]\\/]/g, "\\$&")).join(".*");
+  return new RegExp("^" + source + "$").test(url);
+}
+
 /**
- * What canUseTool does with a tool: run it, ask the owner on a card, or refuse it. The file tools
- * and the door run (the door does its own checks); any other MCP server's tool follows
- * connectorCallNeedsCard; every other tool is refused.
+ * The server names (as in tool names) of the discovered connectors whose URL is among the chosen
+ * patterns (R-35). Without a discovery result, none.
  */
-export function toolDecision(toolName: string): "allow" | "card" | "deny" {
-  if (FILE_TOOLS.includes(toolName)) return "allow";
+export function chosenServerNames(discovered: { name: string; url: string }[] | undefined, patterns: unknown): Set<string> {
+  const chosen = Array.isArray(patterns) ? patterns.filter((p): p is string => typeof p === "string") : [];
+  const names = new Set<string>();
+  for (const connector of discovered ?? []) {
+    if (chosen.some((pattern) => urlMatches(pattern, connector.url))) names.add(serverName(connector.name));
+  }
+  return names;
+}
+
+/** A path with `..` resolved and symlinks followed as far as the path exists (and can be read). */
+export function realish(path: string): string {
+  let current = resolvePath(path);
+  const rest: string[] = [];
+  while (true) {
+    try {
+      const real = realpathSync(current);
+      return rest.length === 0 ? real : joinPath(real, ...rest.slice().reverse());
+    } catch {
+      const parent = dirnamePath(current);
+      if (parent === current) return resolvePath(path);
+      rest.push(basenamePath(current));
+      current = parent;
+    }
+  }
+}
+
+/**
+ * Whether a Read, Grep or Glob call stays inside `roots` (R-36): its `file_path` (Read) or `path`
+ * (Grep, Glob) is absolute and, resolved, inside one of them. A missing or relative path asks, so
+ * do a Glob `pattern` and a Grep `glob` that are absolute or climb with "..".
+ */
+export function fileCallInside(toolName: string, input: Record<string, unknown>, roots: string[]): boolean {
+  const path = toolName === "Read" ? input.file_path : input.path;
+  if (typeof path !== "string" || !path.startsWith("/") || path.includes("\0")) return false;
+  for (const key of ["pattern", "glob"]) {
+    const value = input[key];
+    if (toolName !== "Read" && typeof value === "string" && (value.startsWith("/") || value.startsWith("~") || value.split(/[\\/]/).includes(".."))) return false;
+  }
+  const target = realish(path);
+  return roots.some((root) => {
+    if (typeof root !== "string" || !root.startsWith("/")) return false;
+    const base = realish(root);
+    return target === base || target.startsWith(base.endsWith("/") ? base : base + "/");
+  });
+}
+
+/** What a run knows when it decides: the chosen connectors' server names and the folders it may read. */
+export type ToolScope = { chosenServers: Set<string>; readRoots: string[] };
+
+/**
+ * What canUseTool does with a call: run it, ask the owner on a card, or refuse it.
+ * - Skill and the door run (the door does its own checks).
+ * - Read, Grep and Glob run inside the scope's folders, else ask (R-36).
+ * - Any other MCP server's tool runs only when connectorCallNeedsCard says it is a read and its
+ *   server is a chosen connector (R-35); else asks.
+ * - Everything else is refused. Without a scope, every read asks.
+ */
+export function toolDecision(toolName: string, input: Record<string, unknown> = {}, scope?: ToolScope): "allow" | "card" | "deny" {
+  if (toolName === "Skill") return "allow";
+  if (PATH_TOOLS.includes(toolName)) return scope && fileCallInside(toolName, input, scope.readRoots) ? "allow" : "card";
   if (toolName.startsWith(DOOR_PREFIX) && toolName.length > DOOR_PREFIX.length) return "allow";
   const parts = mcpParts(toolName);
   if (!parts || parts.server === "singularity") return "deny";
-  return connectorCallNeedsCard(toolName) ? "card" : "allow";
+  if (connectorCallNeedsCard(toolName)) return "card";
+  return scope?.chosenServers.has(parts.server) ? "allow" : "card";
 }
 
 /** Text the page shows as text: control, format, separator and bidi characters out, whitespace as one space. */
@@ -126,7 +212,28 @@ export function cleanLine(text: string, limit: number): string {
   return cleaned.length > limit ? cleaned.slice(0, limit - 1) + "…" : cleaned;
 }
 
-/** The card's one-line view of a call's input: its JSON, cleaned, at most 300 characters. */
+/**
+ * Characters a card must never hide (R-33): controls (but the layout's line breaks), format and
+ * bidi characters (Cf, which holds the zero-width ones and the tag characters U+E0000–E007F),
+ * line and paragraph separators, private-use, lone surrogates, unassigned code points, spaces other
+ * than the plain one, variation selectors, the combining grapheme joiner and the Hangul and
+ * braille fillers that draw as nothing.
+ */
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cs}\p{Cn}\p{Zs}͏ᅟᅠ឴឵⠀ㅤﾠ︀-️\u{E0100}-\u{E01EF}]/gu;
+
+/**
+ * JSON text with every character a card must not hide written as a visible `\u{XXXX}`. JSON never
+ * writes a lone backslash before "u{" (a backslash in the data is written "\\"), so the shown
+ * text stands for exactly one input.
+ */
+export function showHidden(json: string, keepLineBreaks: boolean): string {
+  return json.replace(HIDDEN, (c) => {
+    if (c === " " || (keepLineBreaks && c === "\n")) return c;
+    return "\\u{" + c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0") + "}";
+  });
+}
+
+/** The card's one-line view of a call's input: its JSON with hidden characters shown, at most 300 characters. */
 export function permissionSummary(input: unknown): string {
   let json: string | undefined;
   try {
@@ -135,17 +242,17 @@ export function permissionSummary(input: unknown): string {
     json = undefined;
   }
   if (json === undefined) return "";
-  // JSON escapes a line break as "\n": the card shows a space instead.
-  return cleanLine(json.replace(/\\[nrt]/g, " ").replace(/\\u00(?:0[0-9a-f]|1[0-9a-f]|7f)/gi, ""), 300);
+  const shown = showHidden(json, false);
+  return shown.length > 300 ? shown.slice(0, 299) + "…" : shown;
 }
 
-/** The most input text a card shows; a call with more is denied without one (R-29). */
+/** The most input text a card shows; a call with more is denied without one (R-29, measured on the shown text: R-33). */
 export const MAX_CARD_INPUT = 20_000;
 
 /**
- * The card's full view of a call's input: its JSON, pretty-printed, with every control, format,
- * separator, private-use and bidi character taken out except the line breaks of the layout. null
- * when it is longer than MAX_CARD_INPUT (the owner can't be shown it).
+ * The card's full view of a call's input (R-33): its JSON, pretty-printed, with every character a
+ * card must not hide written as `\u{XXXX}`. Allow sends the raw input this text stands for, unchanged.
+ * null when the shown text is longer than MAX_CARD_INPUT (the owner can't be shown it).
  */
 export function permissionInput(input: unknown): string | null {
   let json: string | undefined;
@@ -154,7 +261,7 @@ export function permissionInput(input: unknown): string | null {
   } catch {
     json = undefined;
   }
-  const text = (json ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cs}]/gu, (c) => (c === "\n" ? c : ""));
+  const text = showHidden(json ?? "null", true);
   return text.length > MAX_CARD_INPUT ? null : text;
 }
 
@@ -292,6 +399,8 @@ export type RunOptions = {
   resume?: string;
   /** Puts a card in front of the owner; resolves true only for Allow. Must resolve false on `signal`. */
   askOwner: (card: { tool: string; server: string; summary: string; input: string }, signal: AbortSignal | undefined) => Promise<boolean>;
+  /** What the decision needs now: the chosen connectors' server names and the readable folders. */
+  scope: () => ToolScope;
 };
 
 function errorText(error: unknown): string {
@@ -440,7 +549,15 @@ export class TopicRun {
   }
 
   async #canUseTool(toolName: string, input: Record<string, unknown>, signal: AbortSignal | undefined) {
-    const decision = toolDecision(toolName);
+    if (typeof toolName !== "string" || input === null || typeof input !== "object") {
+      return { behavior: "deny" as const, message: "The topic agent can't use that." };
+    }
+    let decision: ReturnType<typeof toolDecision> = "deny";
+    try {
+      decision = toolDecision(toolName, input, this.options.scope());
+    } catch (error) {
+      this.deps.log?.("couldn't judge a tool call: " + errorText(error));
+    }
     if (decision === "allow") return { behavior: "allow" as const, updatedInput: input };
     if (decision === "deny" || this.#ended) {
       return { behavior: "deny" as const, message: "The topic agent can't use " + cleanLine(toolName, 100) + "." };
@@ -451,8 +568,8 @@ export class TopicRun {
     }
     const parts = mcpParts(toolName);
     const card = {
-      tool: cleanLine(parts?.name ?? toolName, 100),
-      server: cleanLine(parts?.server ?? "", 100),
+      tool: showHidden(parts?.name ?? toolName, false).slice(0, 200),
+      server: showHidden(parts?.server ?? "", false).slice(0, 200),
       summary: permissionSummary(input),
       input: shown,
     };
@@ -654,17 +771,19 @@ const DISCOVERY_LIMIT_MS = 30_000;
 
 /**
  * Starts the account's `claude` under the topic's tag (so it gets the Space's account), with no
- * prompt turn, reads `mcpServerStatus()`, closes it and waits for the program to exit. Resolves with
- * the claude.ai connectors found, or null when it couldn't tell. Never rejects.
+ * prompt turn, reads `mcpServerStatus()`, closes it and waits (up to 5 s) for the program to exit.
+ * Resolves with the claude.ai connectors found (null when it couldn't tell) and `exited`, for a
+ * program slower to go than that (M-3). Never rejects.
  */
 export async function discoverConnectors(
   deps: RunDependencies,
   topic: { topicID: string; cwd?: string; browser: BrowserServer },
-): Promise<{ name: string; url: string }[] | null> {
+): Promise<{ connectors: { name: string; url: string }[] | null; exited: Promise<void> }> {
   let program: SpawnedProgram | null = null;
   let exited: Promise<void> = Promise.resolve();
   const input = new Input(); // never yields: no turn, nothing for the model to do
   let query: Query | null = null;
+  let connectors: { name: string; url: string }[] | null = null;
   try {
     const run = await deps.loadQuery();
     const options = discoveryOptions(topic);
@@ -687,16 +806,15 @@ export async function discoverConnectors(
         // ended
       }
     })();
-    if (typeof query.mcpServerStatus !== "function") return null;
+    if (typeof query.mcpServerStatus !== "function") throw new Error("this SDK can't tell");
     let timer: ReturnType<typeof setTimeout> | undefined;
     const statuses = await Promise.race([
       query.mcpServerStatus(),
       new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("no answer in time")), DISCOVERY_LIMIT_MS))),
     ]).finally(() => clearTimeout(timer));
-    return claudeAIConnectors(statuses);
+    connectors = claudeAIConnectors(statuses);
   } catch (error) {
     deps.log?.("connector discovery failed: " + errorText(error));
-    return null;
   } finally {
     input.close();
     try {
@@ -709,4 +827,5 @@ export async function discoverConnectors(
     // The topic's slot is free again only once the program is gone.
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, EXIT_WAIT_MS))]);
   }
+  return { connectors, exited };
 }

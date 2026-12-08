@@ -110,12 +110,22 @@ extension AppState {
             // As `PluginProcess` names it when it starts the topic's program there.
             let dataURL = plugins.paths.pluginsDataDirectory(pluginID)
             let dataFolder = (try? PluginProcess.realPath(dataURL)) ?? dataURL.path
-            return .object(["ok": .bool(true), "context": .object([
+            var fields: [String: JSONValue] = [
                 "title": .string(InboxText.clean(thread.title, limit: TopicCards.titleLimit)),
                 "spaceSlug": .string(space.slug),
                 "connectors": .array(space.topicConnectors.map(JSONValue.string)),
                 "cwd": .string(context.directory(home: NSHomeDirectory(), dataFolder: dataFolder)),
-            ])])
+                // Where the topic agent may read files without asking (R-36), with its cwd.
+                "threadsFolder": .string(threads.folder.path),
+            ]
+            // The Space account's folder: the one set, or ~/.claude for the default account
+            // (left out when the setting can't be used: the program isn't started then anyway).
+            switch context.configDirectory(home: NSHomeDirectory()) {
+            case .some(.some(let folder)): fields["configFolder"] = .string(folder)
+            case .some(.none): fields["configFolder"] = .string(NSHomeDirectory() + "/.claude")
+            case .none: break
+            }
+            return .object(["ok": .bool(true), "context": .object(fields)])
         case "topic.reportConnectors":
             guard let topic = uuid("topicID"), let context = topicProgramContext(topic) else { return refuse(Self.topicCardNotATopic) }
             guard case .array(let list)? = fields["connectors"] else { return refuse("connectors must be a list of {name, url}") }
