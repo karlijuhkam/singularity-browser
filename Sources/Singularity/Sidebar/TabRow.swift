@@ -220,11 +220,11 @@ struct TabContextMenu: View {
         }
 
         if offers.addToFavorites {
-            Button("Add to Favorites") { state.addFavorite(tab.id) }
+            Button("Add to Favorites") { state.addFavorite(tab.id, in: space.id) }
                 .disabled(!space.canAddFavorite(tab.id))
         }
         if offers.removeFromFavorites {
-            Button("Remove from Favorites") { state.removeFavorite(tab.id) }
+            Button("Remove from Favorites") { state.removeFavorite(tab.id, in: space.id) }
         }
 
         if offers.moveToFolder {

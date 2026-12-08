@@ -54,16 +54,21 @@ struct FavoritesGrid: View {
         .onReceive(NotificationCenter.default.publisher(for: TabDragSession.didEnd)) { _ in isDraggingTab = false }
     }
 
-    /// A drop at grid position `index`. The state's favorites rules refuse a terminal, a split or a
-    /// 13th; they act on the front window's Space, so a drop here counts only for that Space.
+    /// The grid position a drop on tile `index` asks `dropOnFavorites` for. A web tab goes in
+    /// before that tile; a dragged tile takes the slot of the tile it is dropped on
+    /// (`Space.moveFavorite` inserts after taking the tile out), so A onto B in A,B,C is B,A,C
+    /// and A onto C is B,C,A. `ids` is the grid's order, for a drop past the end.
+    static func slot(for payload: TabDragPayload, droppedOnTileAt index: Int, in ids: [UUID]) -> Int {
+        max(0, min(index, ids.count))
+    }
+
+    /// A drop at grid position `index` in the shown Space. The state's favorites rules refuse a
+    /// terminal, a split or a 13th.
     private func drop(_ dragged: TabDragPayload, at index: Int) {
-        guard let space = state.shownSpace(in: windowID), space.id == state.selectedSpaceID else { return }
-        var target = index
-        // Moving a tile forward: "before that tile" is one place earlier once it has left its own.
-        if case .favorite(let id) = dragged, let from = space.favorites.firstIndex(where: { $0.id == id }), from < index {
-            target = min(index, space.favorites.count) - 1
-        }
-        _ = state.dropOnFavorites(dragged, at: target)
+        guard let space = state.shownSpace(in: windowID) else { return }
+        let target = index == .max ? index
+            : Self.slot(for: dragged, droppedOnTileAt: index, in: space.favorites.map(\.id))
+        _ = state.dropOnFavorites(dragged, at: target, in: space.id)
     }
 }
 
@@ -102,7 +107,7 @@ struct FavoriteTile: View {
         }
         .help(tab.displayTitle) // the grid is below the title-bar strip, where `.help` is safe
         .contextMenu {
-            Button("Remove from Favorites") { state.removeFavorite(tab.id) }
+            Button("Remove from Favorites") { state.removeFavorite(tab.id, in: space.id) }
             if let url = tab.url {
                 Button("Copy Link") {
                     NSPasteboard.general.clearContents()

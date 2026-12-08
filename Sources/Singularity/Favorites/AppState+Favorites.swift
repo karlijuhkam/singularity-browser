@@ -8,8 +8,8 @@ extension AppState {
     /// built again: a favorite's configuration differs (`FavoriteKeepAlive`), and it can't change
     /// once the view exists. False when `Space.canAddFavorite` says no.
     @discardableResult
-    func addFavorite(_ tabID: UUID, at index: Int = .max) -> Bool {
-        guard let spaceID = selectedSpaceID, space(spaceID)?.canAddFavorite(tabID) == true else { return false }
+    func addFavorite(_ tabID: UUID, at index: Int = .max, in spaceID: UUID? = nil) -> Bool {
+        guard let spaceID = spaceID ?? selectedSpaceID, space(spaceID)?.canAddFavorite(tabID) == true else { return false }
         mutateSpace(spaceID) { $0.makeFavorite(tabID, at: index) }
         web.rebuild(tabID)
         followClassicTopics()
@@ -17,28 +17,28 @@ extension AppState {
     }
 
     /// Takes a favorite out of the grid: it becomes a pinned tab, with an ordinary web view again.
-    func removeFavorite(_ tabID: UUID) {
-        guard let spaceID = selectedSpaceID, space(spaceID)?.tab(tabID)?.isFavorite == true else { return }
+    func removeFavorite(_ tabID: UUID, in spaceID: UUID? = nil) {
+        guard let spaceID = spaceID ?? selectedSpaceID, space(spaceID)?.tab(tabID)?.isFavorite == true else { return }
         mutateSpace(spaceID) { $0.removeFavorite(tabID) }
         web.rebuild(tabID)
         inbox.removeSite(tabID: tabID)
         followClassicTopics()
     }
 
-    func moveFavorite(_ tabID: UUID, to index: Int) {
-        guard let spaceID = selectedSpaceID, space(spaceID)?.tab(tabID)?.isFavorite == true else { return }
+    func moveFavorite(_ tabID: UUID, to index: Int, in spaceID: UUID? = nil) {
+        guard let spaceID = spaceID ?? selectedSpaceID, space(spaceID)?.tab(tabID)?.isFavorite == true else { return }
         mutateSpace(spaceID) { $0.moveFavorite(tabID, to: index) }
     }
 
     /// A drop on the grid: a web tab joins the favorites at `index`; a favorite's own tile moves.
     /// Anything else (a terminal, a split, a 13th) is refused and nothing changes.
-    func dropOnFavorites(_ payload: TabDragPayload, at index: Int) -> Bool {
+    func dropOnFavorites(_ payload: TabDragPayload, at index: Int, in spaceID: UUID? = nil) -> Bool {
         switch payload {
         case .tab(let id):
-            return addFavorite(id, at: index)
+            return addFavorite(id, at: index, in: spaceID)
         case .favorite(let id):
-            guard selectedSpace?.tab(id)?.isFavorite == true else { return false }
-            moveFavorite(id, to: index)
+            guard (spaceID.flatMap { space($0) } ?? selectedSpace)?.tab(id)?.isFavorite == true else { return false }
+            moveFavorite(id, to: index, in: spaceID)
             return true
         case .split:
             return false

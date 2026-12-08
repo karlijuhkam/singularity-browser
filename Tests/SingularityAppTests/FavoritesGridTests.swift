@@ -100,6 +100,49 @@ extension AppTests {
         #expect(f.space.tab(web)?.isFavorite == false)
     }
 
+    /// What the grid does on a drop on tile `index`, through the same function the view calls.
+    func dropTile(_ f: Fixture, _ payload: TabDragPayload, onTile index: Int) {
+        _ = f.state.dropOnFavorites(payload, at: FavoritesGrid.slot(for: payload, droppedOnTileAt: index, in: f.space.favorites.map(\.id)))
+    }
+
+    @Test func aTileTakesTheSlotItIsDroppedOn() throws {
+        let f = try make()
+        defer { finish(f) }
+        let (a, b, c) = (f.tabs[0], f.tabs[1], f.tabs[2])
+        for id in [a, b, c] { #expect(f.state.addFavorite(id)) }
+        func order() -> [UUID] { f.space.favorites.map(\.id) }
+        dropTile(f, .favorite(a), onTile: 1)
+        #expect(order() == [b, a, c])
+        dropTile(f, .favorite(a), onTile: 2)
+        #expect(order() == [b, c, a])
+        dropTile(f, .favorite(a), onTile: 0)
+        #expect(order() == [a, b, c])
+        dropTile(f, .favorite(c), onTile: 0)
+        #expect(order() == [c, a, b])
+        // A web tab dropped on a tile goes in before it.
+        dropTile(f, .tab(f.tabs[3]), onTile: 1)
+        #expect(order() == [c, f.tabs[3], a, b])
+        // The space after the last tile appends.
+        _ = f.state.dropOnFavorites(.favorite(c), at: .max)
+        #expect(order() == [f.tabs[3], a, b, c])
+    }
+
+    @Test func theGridActsOnItsOwnSpace() throws {
+        let f = try make()
+        defer { finish(f) }
+        let otherTab = BrowserTab.web(URL(string: "https://other.example/")!, title: "O")
+        let workID = f.space.id
+        let other = f.state.createSpace(name: "Other", colorHex: "#E5534B", workingDirectory: "~")
+        f.state.mutateSpace(other.id) { $0.append(otherTab) }
+        f.state.selectSpace(workID) // Work stays the front Space
+        #expect(f.state.selectedSpaceID != other.id)
+        #expect(f.state.addFavorite(otherTab.id, in: other.id))
+        #expect(f.state.space(other.id)?.tab(otherTab.id)?.isFavorite == true)
+        #expect(f.space.favorites.isEmpty)
+        f.state.removeFavorite(otherTab.id, in: other.id)
+        #expect(f.state.space(other.id)?.tab(otherTab.id)?.isFavorite == false)
+    }
+
     // MARK: Menus
 
     @Test func aFavoritesMenuOffersNoSplitPinOrClose() throws {
