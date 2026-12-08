@@ -372,6 +372,22 @@ struct TopicProgramTests {
         #expect(log.events.count == 1)
     }
 
+    /// Final review #3: quit (the only synchronous leave, `threadsWillQuit`) writes the app's own
+    /// note but sends no `left`: a quiet turn started then would be killed with the app.
+    @Test func quitSendsNoLeftEvent() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let log = recordEvents(rig)
+        #expect(rig.state.enterTopic(rig.alpha, in: nil) == .entered)
+        log.move(to: 10)
+        rig.state.enterTopic(rig.beta, in: nil)          // alpha left at +10
+        rig.state.writeLeaveNotes([rig.alpha], synchronously: true)
+        // Written before the call returned: no await.
+        let text = try String(contentsOf: rig.appRoot.appending(path: "threads/alpha.md"), encoding: .utf8)
+        #expect(text.lowercased().contains("left off"))
+        #expect(log.events.isEmpty)
+    }
+
     /// Entering sends `entered` only after the topic was shown 5 s, never for topics stepped
     /// through, and not again within 10 minutes.
     @Test func enterSendsEnteredAfterDwell() async throws {

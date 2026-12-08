@@ -383,8 +383,10 @@ extension AppState {
         // before the visit that just ended (taken now, before anything moves on).
         let looks = patches.map { (id: $0.0, look: topicRefreshGate.lookBeforeVisit($0.0)) }
         if synchronously {
+            // Quit is the only synchronous caller: no `left` then. The plugin would start a quiet
+            // turn (resume the session, send LEAVE_PROMPT) that the app kills a moment later,
+            // possibly leaving a half-written turn in the session. The app's own note stays.
             for (id, patch) in patches { threads.applyNow(patch, to: id) }
-            sendLeftEvents(looks)
             return
         }
         let threads = self.threads
