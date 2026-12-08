@@ -266,7 +266,7 @@ Plan 1 built the topic view (no agent). It overrides the design where they diffe
 - **`TopicPlace` holds only the stage** (`stageTabID`, `stageOpen`). Draft and scroll live in the
   agent's page (plan 2), so plan 1 does not keep them.
 - **Entering a topic does not stamp `moved`.** Entering is not a move; the sidebar order stays put, so
-  ⌃⌘↑/↓ do not jump. Leave notes are the agent's, in plan 3.
+  ⌃⌘↑/↓ do not jump. Leave notes are the agent's, in plan 3 (built, see As built (plan 3)).
 - **One place per tab.** A topic stage whose tab is live in another window draws a native
   "Shown in another window" placeholder (with a button to bring it here); a window in topic mode never
   shows a tab outside its topic on the stage. The snapshot card is plan 2's.
@@ -277,7 +277,7 @@ Plan 1 built the topic view (no agent). It overrides the design where they diffe
   ("Not in this topic") with Show in Classic and Move to This Topic. In topic mode ⌘T makes (or
   reuses) a home inside the topic, an address from the palette opens in the topic, and a link or
   pop-up opened from a topic's page stays in that topic; a home in a topic folder is a strip item.
-  One-off pages inside a topic are plan 3.
+  One-off pages inside a topic are plan 3 (built, see As built (plan 3)).
 - **The shipped topic agent is offered where it is missing** (0.23.1): while no plugin with `topics`
   is installed (or the shipped one waits for approval), the stream column shows "Add the topic agent"
   (the same Add / Review… row as Settings → Plugins) above "Where I left off", and Edit Space shows the
@@ -473,9 +473,9 @@ Assistant" or the home's Ask row offers.
 - Connector tools were seen listed directly (51 tools on gwb, no ToolSearch); not checked for
   accounts with many more, where Claude Code might defer them behind ToolSearch (the plugin doesn't
   name ToolSearch).
-- Still plan 3: leave notes and the on-entry refresh (the lift of "the Assistant does nothing between
+- Plan 3: leave notes and the on-entry refresh (the lift of "the Assistant does nothing between
   the owner's messages"), one-off pages, the offer to switch herdr-core terminals on, and the inbox
-  hook per account folder.
+  hook per account folder (built, see As built (plan 3)).
 
 **Left for the owner's hands** (only fakes, fixtures and off-screen tests ran; the real `claude` ran
 only in the spike and the R-31 check):
@@ -808,7 +808,26 @@ overrides the design where they differ.
   only when: the topic has a stored session, no owner turn is being answered, no other quiet turn
   runs, no card waits, no start or discovery is under way, and a slot is free or an idle run can be
   stopped. It never stops a busy run. It goes through the same `canUseTool`, cards and scope as any
-  turn, so a connector write in a quiet turn still asks on a card. An owner's message may take a
+  turn, so a connector write in a quiet turn still asks on a card, with one narrowing (final
+  review, ruling): during a quiet turn `canUseTool` refuses the door's `topic_send`, `topic_key`,
+  `topic_start_terminal`, `topic_show` and the browser's acting tools (`open`, `navigate`, `close`,
+  `click`, `type`, `press_key`, `hover`, `drag`, `handle_dialog`, `file_upload`). It keeps
+  `topic_info`, `topic_terminals`, `topic_read_terminal`, `topic_update`, `list_spaces` and the
+  browser's reads (`list_tabs`, `read_page`, `find`, `screenshot`, `wait_for`, `read_console`,
+  `read_network`), plus the file reads and connector reads as in any turn (`quietMayUse`, an
+  allow-list: a new door tool is refused in a quiet turn until named there). So a refresh can only
+  report, never act, and untrusted content it reads can't drive an uncarded terminal tool while
+  nobody watches.
+- **`LEAVE_PROMPT` doesn't ask to keep one-offs** (final review, ruling; a change from the plan's
+  prompt): one-offs are dropped before `left` is sent, so by the leave turn only the ones still on
+  screen or selected are left, and those survive anyway. It asks for `left_off`, `next` and `stage`.
+  `keep` stays in `topic_update` for turns where the owner talks about pages.
+- **The agent's `stage` applies on return** (final review, ruling). `topic_update`'s `stage` is
+  also put into the topic's memory place (which beats the file's `stage` on entry) while no window
+  shows the topic, as `topic_show` already did. While a window still shows it, the owner's live
+  view wins: the stage is only written to the file, and the memory place keeps the owner's.
+- **No `left` at quit** (final review). Quit still writes the app's own notes synchronously and
+  drops one-offs, but sends no `left` event: a quiet turn started then would be killed with the app. An owner's message may take a
   quiet run's slot. On `left` the plugin stores `lastLook` (its own clock) in `conversation.json`;
   the refresh uses the app's `lastLook`, else the stored one, else "unknown". An error in a quiet
   turn only logs. A quiet turn whose resume fails does not grey out the messages or forget the
@@ -857,18 +876,18 @@ overrides the design where they differ.
   alive for a terminal that ended seconds ago, warming reaches the session start, which runs
   `hc run` for it. This is what showing the tab would do; it is off the main actor. A strict
   attach-only start is left for later.
-- **The quiet-turn interrupt is untested with the real SDK.** With the fake Claude program the
-  interrupted turn ends at once. If the real one doesn't end, the 5 s fallback stops the run and
-  resends; that fallback, a quiet-turn error with a queued owner message, and Stop with a queued
-  message have no tests.
+- **The quiet-turn interrupt is untested with the real SDK.** If the real one doesn't end the turn,
+  the 5 s fallback stops the run and resends; that fallback, a quiet-turn error with a queued owner
+  message, and Stop with a queued message are tested with the fake Claude program only.
 - **Stop with a waiting owner message:** the message stays in the stream and on disk but never
   reaches Claude's session. If the resend after a quiet turn is refused, the message also stays
   shown and unsent, the draft is not restored, and the refusal shows as the topic's error status.
 - **A quiet turn that never ends** has no timeout: it holds a slot until an owner message takes it.
 - **A quick leave and return gets no refresh** when the `entered` event arrives while the same
   topic's leave note still runs (it is dropped, not queued).
-- **`left` events go out at quit** (quit writes leave notes synchronously). A run the plugin starts
-  then is killed with the app.
+- **The agent's stage after an app-switch or idle leave:** the window still shows the topic, so
+  the agent's `stage` from that leave turn goes only into the file and the owner's stage stays in
+  memory; it applies after a relaunch or a later leave inside the app that writes it again.
 - **Coming back from idle** is noticed at the next 30 s tick unless a selection or activation comes
   first, so a visit can start up to about 30 s late.
 - **A herdr picture that doesn't list a live terminal yet** (the listener just started) leaves that
