@@ -15,7 +15,8 @@ import SingularityCore
 /// - `topic_show`: a tab of the topic on the topic's stage (see `AppState.showTopicTab`).
 /// - `topic_update`: the topic's own file (title, next, holder, waiting-on, where I left off, stage,
 ///   sources), cleaned, at most one write per 10 s (`TopicToolRules`); a title also renames the
-///   topic's folder.
+///   topic's folder. Its `badges` (counts on the strip's pills) and `keep` (one-off pages kept)
+///   are not in the file and are applied at once, to the topic's own tabs only.
 ///
 /// It reaches only its topic's tabs (`topicAllows`, checked first for every tab: a tab elsewhere
 /// or one that doesn't exist gets "That tab is not in this topic."), and the Assistant's terminal
@@ -99,7 +100,8 @@ extension AgentToolbox {
                     + "other = someone else), waiting_on (who, when other), left_off (where you left off), stage (a tab_id "
                     + "of your topic), sources (links or references, one line each, at most 50). Give only what changes; an "
                     + "empty next or waiting_on removes it. Texts are one line. At most one write per 10 seconds: changes "
-                    + "made sooner are written together.",
+                    + "made sooner are written together. "
+                    + "badges: counts of new things per tab of this topic, 0 clears; keep: one-off pages to keep.",
                  inputSchema: Self.schema([
                      "title": text("The topic's name (renames its heading and folder)."),
                      "next": text("The next step."),
@@ -108,6 +110,10 @@ extension AgentToolbox {
                      "left_off": text("Where you left off."),
                      "stage": tabID,
                      "sources": .object(["type": "array", "items": .object(["type": "string"])]),
+                     "badges": .object(["type": "object", "description": "Tab id of your topic → a count of new things (0 clears).",
+                                        "additionalProperties": .object(["type": "integer"])]),
+                     "keep": .object(["type": "array", "description": "Tab ids of one-off pages of your topic to keep.",
+                                      "items": .object(["type": "string"])]),
                  ]),
                  annotations: .init(readOnlyHint: false)),
         ]
@@ -215,7 +221,8 @@ extension AgentToolbox {
         let board = state.threadFacts.board
         // The strip, less any tab another topic (nested inside) or a hidden kind owns.
         let current = state.space(space.id) ?? space
-        let items = TopicRules.strip(folderID: folderID, space: current, board: board).filter { item in
+        let items = TopicRules.strip(folderID: folderID, space: current, board: board,
+                                     badges: state.topicMemory.badges[topic] ?? [:]).filter { item in
             allowed.contains(item.tabID) && current.tab(item.tabID).map { tabIsVisible($0, in: current, to: record.caller) } == true
         }
         var info: [String: Any] = ["title": cut(thread.title)]
@@ -233,6 +240,7 @@ extension AgentToolbox {
             var entry: [String: Any] = ["tab_id": item.tabID.uuidString.lowercased(), "kind": Self.kindName(item.kind),
                                         "title": cut(item.title)]
             if item.isOneOff { entry["one_off"] = true }
+            if let badge = item.badge { entry["badge"] = badge }
             if case .terminal = item.kind {
                 entry["state"] = (item.board?.state ?? .unknown).rawValue
                 entry["running"] = state.terminalHandle(item.tabID)?.isRunning ?? false
@@ -242,6 +250,26 @@ extension AgentToolbox {
         record.logResult = "\(items.count) items"
         // The file is anyone's to write (the phone, another program): all of it is data.
         return UntrustedContent.wrap(try Self.json(info), source: "topic")
+    }
+
+    /// `badges`' value: an object of tab id → whole number. A count that isn't one (a fraction, a
+    /// string) refuses the call; a huge one is cut before it becomes an `Int`, never a crash. The
+    /// counts are clamped and the ids checked afterwards (`TopicToolRules.cleanBadges`, the topic's tabs).
+    private static func badgeCounts(_ value: Value) throws -> [String: Int] {
+        let refusal = ToolError("badges must map tab ids to whole numbers.")
+        guard case .object(let entries) = value else { throw refusal }
+        var counts: [String: Int] = [:]
+        for (key, count) in entries {
+            if let number = count.intValue {
+                counts[key] = number
+            } else if let number = count.doubleValue, number.rounded() == number {
+                // Clamped before converting: Int(1e300) would trap.
+                counts[key] = number > 1000 ? 1000 : number < 0 ? 0 : Int(number)
+            } else {
+                throw refusal
+            }
+        }
+        return counts
     }
 
     private static func kindName(_ kind: TabKind) -> String {
@@ -382,7 +410,7 @@ extension AgentToolbox {
         guard let state else { throw ToolError("Browser is shutting down.") }
         let args = Arguments(arguments)
         // The log keeps which fields, never their texts.
-        let known = ["title", "next", "holder", "waiting_on", "left_off", "stage", "sources"]
+        let known = ["title", "next", "holder", "waiting_on", "left_off", "stage", "sources", "badges", "keep"]
         record.args = ["fields": known.filter { arguments[$0] != nil }.joined(separator: ",")]
         var stage: UUID?
         if arguments["stage"] != nil {
@@ -392,10 +420,13 @@ extension AgentToolbox {
             stage = id
         }
         let sources = arguments["sources"] == nil ? nil : try args.strings("sources")
+        let badges = try arguments["badges"].map(Self.badgeCounts)
+        let keep = arguments["keep"] == nil ? nil : try args.strings("keep")
         let update: TopicToolRules.Update
         switch TopicToolRules.update(next: arguments["next"]?.stringValue, holder: arguments["holder"]?.stringValue,
                                      waitingOn: arguments["waiting_on"]?.stringValue, leftOff: arguments["left_off"]?.stringValue,
-                                     stage: stage, sources: sources, title: arguments["title"]?.stringValue) {
+                                     stage: stage, sources: sources, title: arguments["title"]?.stringValue,
+                                     badges: badges, keep: keep) {
         case .success(let value): update = value
         case .failure(let refusal): throw ToolError(refusal.message)
         }
@@ -403,7 +434,22 @@ extension AgentToolbox {
         if update.title != nil, !state.topicIsUntitledChat(topic) { throw ToolError(Self.titleRefused) }
         try await authorizeTopicAction(space, record)
         guard topicStillHolds(space, nil, record) else { throw Self.unknownTool(record.tool) }
-        switch await state.offerTopicUpdate(update, topic: topic) {
+        // Badges and keep: at once, never through the 10 s merge, only on the topic's own tabs
+        // (the same predicate as every tab of this connection); other ids are left out silently.
+        if update.badges != nil || update.keep != nil, let current = state.space(space.id) {
+            let allowed = state.topicTabIDs(topic, spaceID: space.id) ?? []
+            func ownTab(_ id: UUID) -> Bool {
+                guard allowed.contains(id), let tab = current.tab(id) else { return false }
+                return tabIsVisible(tab, in: current, to: record.caller)
+            }
+            if let badges = update.badges?.filter({ ownTab($0.key) }), !badges.isEmpty {
+                state.topicMemory.setBadges(badges, topic: topic)
+            }
+            for id in update.keep ?? [] where ownTab(id) { state.keepOneOff(id) }
+        }
+        let fileUpdate = update.fileUpdate
+        guard fileUpdate != TopicToolRules.Update() else { return "Saved." }
+        switch await state.offerTopicUpdate(fileUpdate, topic: topic) {
         case .written: return "Saved."
         case .merged: return Self.updateMerged
         case .failed: throw ToolError("The topic's file couldn't be written.")

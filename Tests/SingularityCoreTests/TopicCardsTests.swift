@@ -114,6 +114,30 @@ import Testing
         ]))
     }
 
+    @Test func itemsCarryBadge() {
+        let page = UUID(), term = UUID()
+        let items = [
+            TopicItem(tabID: page, kind: .web(url: URL(string: "https://a.test")!), title: "PR", isOneOff: false, board: nil, badge: 2),
+            TopicItem(tabID: term, kind: .terminal(workingDirectory: "~"), title: "claude", isOneOff: false, board: nil),
+        ]
+        #expect(TopicCards.itemsJSON(items) == .array([
+            .object(["tabID": .string(page.uuidString.lowercased()), "kind": .string("web"), "title": .string("PR"),
+                     "badge": .number(2)]),
+            .object(["tabID": .string(term.uuidString.lowercased()), "kind": .string("terminal"), "title": .string("claude"),
+                     "state": .string("unknown")]),
+        ]))
+        // The strip carries the topic's badges.
+        var space = Space(name: "W", slug: "w", colorHex: "#000000")
+        let folder = Folder(name: "F")
+        space.folders = [folder]
+        var tab = BrowserTab.web(URL(string: "https://a.test")!, title: "PR")
+        tab.folderID = folder.id
+        space.tabs = [tab]
+        let strip = TopicRules.strip(folderID: folder.id, space: space, board: [:], badges: [tab.id: 3])
+        #expect(strip.map(\.badge) == [3])
+        #expect(TopicRules.strip(folderID: folder.id, space: space, board: [:]).map(\.badge) == [nil])
+    }
+
     @Test func cardMemoAnswersOncePerSecond() {
         var memo = TopicCards.CardMemo()
         let tab = UUID()

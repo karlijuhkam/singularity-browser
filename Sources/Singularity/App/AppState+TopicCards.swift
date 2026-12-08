@@ -196,7 +196,8 @@ extension AppState {
               let thread = threads.threads.first(where: { $0.id == topic }),
               case .resolved(_, let folderID) = thread.pointer,
               let allowed = topicTabIDs(topic, spaceID: space.id) else { return nil }
-        return TopicRules.strip(folderID: folderID, space: space, board: threadFacts.board).filter { item in
+        return TopicRules.strip(folderID: folderID, space: space, board: threadFacts.board,
+                                badges: topicMemory.badges[topic] ?? [:]).filter { item in
             guard allowed.contains(item.tabID), let tab = space.tab(item.tabID) else { return false }
             return topicCardMayShow(tab, in: space, pluginID: pluginID)
         }

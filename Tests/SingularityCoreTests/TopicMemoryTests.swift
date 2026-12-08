@@ -74,4 +74,22 @@ import Testing
         #expect(m.places[a]?.stageOpen == true)
         #expect(m.places[b] == TopicPlace(stageTabID: nil, stageOpen: false))
     }
+
+    /// Badges per topic and tab: a count sets, 0 removes that tab only; forgetting the topic drops them.
+    @Test func zeroBadgeRemoves() {
+        var m = TopicMemory()
+        let t1 = UUID(), t2 = UUID()
+        m.setBadges([t1: 2, t2: 5], topic: a)
+        m.setBadges([t1: 1], topic: b)
+        #expect(m.badges[a] == [t1: 2, t2: 5])
+        m.setBadges([t1: 0, t2: 7], topic: a)
+        #expect(m.badges[a] == [t2: 7])
+        #expect(m.badges[b] == [t1: 1])
+        m.clearBadge(tab: t2, topic: a)
+        #expect(m.badges[a] == nil)
+        m.setBadges([t1: 0], topic: c)
+        #expect(m.badges[c] == nil)
+        m.forget(b)
+        #expect(m.badges[b] == nil)
+    }
 }

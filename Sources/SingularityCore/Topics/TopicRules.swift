@@ -20,6 +20,8 @@ public struct TopicItem: Equatable, Sendable {
     public var title: String
     public var isOneOff: Bool
     public var board: TerminalBoard.Row?
+    /// The count of new things the topic's agent set on this tab (`topic_update`'s `badges`); nil: none.
+    public var badge: Int? = nil
 }
 
 public enum TopicRules {
@@ -100,10 +102,13 @@ public enum TopicRules {
 
     /// The folder's tabs (and its subfolders') in sidebar order, kept ones first, one-off last.
     /// A home tab in the folder is an item too: ⌘T in topic mode makes the home inside the topic.
-    public static func strip(folderID: UUID, space: Space, board: [UUID: TerminalBoard.Row]) -> [TopicItem] {
+    /// `badges`: the topic's badges (`TopicMemory.badges`), carried on the items.
+    public static func strip(folderID: UUID, space: Space, board: [UUID: TerminalBoard.Row],
+                             badges: [UUID: Int] = [:]) -> [TopicItem] {
         let inFolder = Set(ThreadRules.tabs(inFolder: folderID, of: space))
         let items = space.tabsInSidebarOrder.filter { inFolder.contains($0.id) }.map { tab in
-            TopicItem(tabID: tab.id, kind: tab.kind, title: tab.displayTitle, isOneOff: tab.isOneOff, board: board[tab.id])
+            TopicItem(tabID: tab.id, kind: tab.kind, title: tab.displayTitle, isOneOff: tab.isOneOff, board: board[tab.id],
+                      badge: badges[tab.id])
         }
         return items.filter { !$0.isOneOff } + items.filter(\.isOneOff)
     }

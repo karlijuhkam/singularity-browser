@@ -148,8 +148,9 @@ public enum TopicCards {
         }
     }
 
-    /// The strip as a plugin gets it: `[{tabID, kind, title, oneOff?, state?}]`, titles cleaned
-    /// to one line, `state` only for a terminal (its board row, else "unknown").
+    /// The strip as a plugin gets it: `[{tabID, kind, title, oneOff?, state?, badge?}]`, titles
+    /// cleaned to one line, `state` only for a terminal (its board row, else "unknown"), `badge`
+    /// only when the topic's agent set one.
     public static func itemsJSON(_ items: [TopicItem]) -> JSONValue {
         .array(items.map { item in
             var entry: [String: JSONValue] = [
@@ -158,6 +159,7 @@ public enum TopicCards {
                 "title": .string(InboxText.clean(item.title, limit: titleLimit)),
             ]
             if item.isOneOff { entry["oneOff"] = .bool(true) }
+            if let badge = item.badge { entry["badge"] = .number(Double(badge)) }
             if case .terminal = item.kind { entry["state"] = .string((item.board?.state ?? .unknown).rawValue) }
             return .object(entry)
         })

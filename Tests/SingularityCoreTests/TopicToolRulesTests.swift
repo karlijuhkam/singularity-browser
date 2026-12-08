@@ -67,6 +67,49 @@ import Testing
         #expect(patch.heading == nil)
     }
 
+    /// `badges` and `keep` (plan 3): ids that aren't UUIDs dropped, counts clamped to 0...99, at
+    /// most 50 entries each (the first 50 by id, so the cut never depends on a dictionary's order).
+    @Test func badgesOnlyForTopicTabsAndClamped() throws {
+        let a = UUID(), b = UUID(), c = UUID()
+        let update = try TopicToolRules.update(next: nil, holder: nil, waitingOn: nil, leftOff: nil, stage: nil, sources: nil,
+                                               badges: [a.uuidString: 500, b.uuidString.lowercased(): -3, c.uuidString: 2,
+                                                        "not-a-tab": 4, "": 1],
+                                               keep: ["nope", a.uuidString.lowercased(), a.uuidString, b.uuidString]).get()
+        #expect(update.badges == [a: 99, b: 0, c: 2])
+        #expect(update.keep == [a, b])
+        #expect(TopicToolRules.badgeLimit == 99)
+        // The same id in two spellings is one entry, never a crash.
+        let twice = TopicToolRules.cleanBadges([a.uuidString: 1, a.uuidString.lowercased(): 1])
+        #expect(twice == [a: 1])
+        // 60 entries: 50 kept, the first 50 by id.
+        let ids = (0..<60).map { _ in UUID() }
+        let many = TopicToolRules.cleanBadges(Dictionary(uniqueKeysWithValues: ids.map { ($0.uuidString, 1) }))
+        #expect(many.count == 50)
+        let sorted = ids.map(\.uuidString).sorted()
+        #expect(Set(many.keys.map(\.uuidString)) == Set(sorted.prefix(50)))
+        #expect(TopicToolRules.cleanKeep(ids.map(\.uuidString)) == Array(ids.prefix(50)))
+        // Only bad ids: nothing left, so nothing to update.
+        #expect(TopicToolRules.update(next: nil, holder: nil, waitingOn: nil, leftOff: nil, stage: nil, sources: nil,
+                                      badges: ["x": 1], keep: ["y"]) == .failure("Nothing to update."))
+    }
+
+    /// A call with only `badges` or only `keep` is an update; neither is written to the file.
+    @Test func badgesAndKeepAloneAreAnUpdate() throws {
+        let tab = UUID()
+        let badges = try TopicToolRules.update(next: nil, holder: nil, waitingOn: nil, leftOff: nil, stage: nil, sources: nil,
+                                               badges: [tab.uuidString: 2]).get()
+        #expect(badges.badges == [tab: 2])
+        #expect(badges.patch == ThreadPatch())
+        #expect(badges.fileUpdate == TopicToolRules.Update())
+        let keep = try TopicToolRules.update(next: nil, holder: nil, waitingOn: nil, leftOff: nil, stage: nil, sources: nil,
+                                             keep: [tab.uuidString]).get()
+        #expect(keep.keep == [tab])
+        #expect(keep.patch == ThreadPatch())
+        let both = try TopicToolRules.update(next: "n", holder: nil, waitingOn: nil, leftOff: nil, stage: nil, sources: nil,
+                                             badges: [tab.uuidString: 1], keep: [tab.uuidString]).get()
+        #expect(both.fileUpdate == TopicToolRules.Update(next: "n"))
+    }
+
     /// `title`: one line (newlines, tabs, control and invisible characters gone, spaces collapsed),
     /// at most 80 characters, nil when nothing is left; written as the heading and the `folder` key.
     @Test func updateTitleIsCleanedAndRenamesHeadingAndFolderKey() throws {

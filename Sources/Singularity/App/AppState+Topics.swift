@@ -146,7 +146,8 @@ extension AppState {
     private func topicItems(_ topic: ThreadSummary) -> (space: Space, items: [TopicItem])? {
         guard case .resolved(let spaceID, let folderID) = topic.pointer, let space = space(spaceID),
               space.folder(folderID) != nil else { return nil }
-        return (space, TopicRules.strip(folderID: folderID, space: space, board: threadFacts.board))
+        return (space, TopicRules.strip(folderID: folderID, space: space, board: threadFacts.board,
+                                        badges: topicMemory.badges[topic.id] ?? [:]))
     }
 
     /// The topic's stage item: where it was left, else the file's `stage`, else its first kept item.
@@ -229,6 +230,11 @@ extension AppState {
             topicMemory.places[id] = TopicPlace(stageTabID: stage, stageOpen: stage != nil)
         }
 
+        // The owner comes (back) to the topic with its stage open: what is on it has been seen.
+        // Not for an agent's select that made the window follow (`agentSelectedTabID`).
+        if let stage, topicMemory.places[id]?.stageOpen == true, agentSelectedTabID != stage {
+            ownerStaged(stage, topic: id)
+        }
         if front {
             if let stage {
                 selectTab(stage)
@@ -266,6 +272,7 @@ extension AppState {
               items.contains(where: { $0.tabID == tabID }) else { return }
         topicMemory.places[topic.id, default: TopicPlace()].stageTabID = tabID
         topicMemory.places[topic.id]?.stageOpen = true
+        ownerStaged(tabID, topic: topic.id)
         guard let target = windowShowingTopic(topic.id) else { return }
         if isFront(target) {
             leaveOverview(in: target)
@@ -273,6 +280,13 @@ extension AppState {
         } else {
             selectInBackground(tabID, spaceID: space.id, windowID: target)
         }
+    }
+
+    /// The owner put `tabID` on the topic's stage (a pill, back/forward, selecting it in the topic
+    /// view): its badge is gone. Never called for an agent's select (`topic_show`, R-24).
+    func ownerStaged(_ tabID: UUID, topic topicID: UUID) {
+        guard topicMemory.badges[topicID]?[tabID] != nil else { return }
+        topicMemory.clearBadge(tab: tabID, topic: topicID)
     }
 
     /// The stage closes; the stage item stays the window's selected tab (and the topic's stage).
@@ -741,6 +755,7 @@ extension AppState {
         if let topic = selectedTopic(in: window), topicItems(topic)?.items.contains(where: { $0.tabID == selected }) == true {
             topicMemory.places[topic.id, default: TopicPlace()].stageTabID = selected
             topicMemory.places[topic.id]?.stageOpen = true
+            if agentSelectedTabID != selected { ownerStaged(selected, topic: topic.id) }
             return
         }
         let other = TopicRules.topics(in: space, threads: threads.threads).first { topic in
@@ -788,6 +803,7 @@ extension AppState {
                 guard !threadsChanged, topicMemory.places[holder.id]?.stageTabID != selected else { return }
                 topicMemory.places[holder.id, default: TopicPlace()].stageTabID = selected
                 topicMemory.places[holder.id]?.stageOpen = true
+                if agentSelectedTabID != selected { ownerStaged(selected, topic: holder.id) }
                 return
             }
             topicMemory.places[holder.id, default: TopicPlace()].stageTabID = selected

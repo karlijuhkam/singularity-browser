@@ -732,6 +732,117 @@ extension AppTests {
 
     // MARK: - Read-only
 
+    // MARK: - Badges and keep (plan 3)
+
+    /// `badges` lands on the topic's own tabs only: a tab of another topic, one outside every
+    /// topic and a tab that doesn't exist are left out, the rest applied at once (no 10 s merge,
+    /// nothing in the file).
+    @Test func topicUpdateSetsBadgesOnTopicTabsOnly() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let before = rig.file("alpha.md")
+        let result = await rig.call("topic_update", ["badges": .object([
+            rig.alphaWeb.uuidString.lowercased(): .int(2), rig.alphaTerm.uuidString: .int(500),
+            rig.betaTerm.uuidString: .int(3), rig.classicWeb.uuidString: .int(1), UUID().uuidString: .int(4),
+            "not-a-tab": .int(1),
+        ])])
+        #expect(result.isError != true && text(result) == "Saved.", "got \(text(result))")
+        #expect(rig.state.topicMemory.badges[rig.alpha] == [rig.alphaWeb: 2, rig.alphaTerm: 99])
+        #expect(rig.state.topicMemory.badges[rig.beta] == nil)
+        #expect(rig.file("alpha.md") == before)
+        // Applied at once, also right after a file write (no merge), and 0 clears.
+        let next = await rig.call("topic_update", ["next": "Look"])
+        #expect(text(next) == "Saved.")
+        let again = await rig.call("topic_update", ["badges": .object([rig.alphaWeb.uuidString: .int(0)])])
+        #expect(text(again) == "Saved.", "got \(text(again))")
+        #expect(rig.state.topicMemory.badges[rig.alpha] == [rig.alphaTerm: 99])
+        // The strip, topic_info and the plugin's items carry the badge.
+        let info = text(await rig.call("topic_info"))
+        #expect(info.contains("\"badge\""), "got \(info)")
+        let items = try #require(rig.state.topicCardItems(rig.alpha, pluginID: TopicToolsWorkspace.id))
+        #expect(items.first { $0.tabID == rig.alphaTerm }?.badge == 99)
+        #expect(items.first { $0.tabID == rig.alphaWeb }?.badge == nil)
+        // A count that isn't a whole number refuses the call.
+        let bad = await rig.call("topic_update", ["badges": .object([rig.alphaWeb.uuidString: .string("lots")])])
+        #expect(bad.isError == true)
+        let entry = try #require(rig.log().last { $0.tool == "topic_update" && $0.decision == "auto" })
+        #expect(entry.args["fields"] == "badges")
+    }
+
+    /// `keep` clears `isOneOff` on the named one-off pages of this topic only.
+    @Test func keepClearsOneOff() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        rig.state.mutateSpace(rig.workID) { space in
+            for index in space.tabs.indices where [rig.alphaWeb, rig.classicWeb].contains(space.tabs[index].id) {
+                space.tabs[index].isOneOff = true
+            }
+        }
+        let result = await rig.call("topic_update", ["keep": [id(rig.alphaWeb), id(rig.classicWeb), "nope"]])
+        #expect(result.isError != true && text(result) == "Saved.", "got \(text(result))")
+        #expect(rig.work.tab(rig.alphaWeb)?.isOneOff == false)
+        #expect(rig.work.tab(rig.classicWeb)?.isOneOff == true)
+        let info = text(await rig.call("topic_info"))
+        #expect(!info.contains("one_off"))
+    }
+
+    /// `topic_update` stays refused in a read-only Space, badges and keep too: nothing changes.
+    @Test func badgesRefusedInReadOnly() async throws {
+        let rig = try await Rig(policy: .readOnly)
+        defer { rig.tearDown() }
+        rig.state.mutateSpace(rig.workID) { space in
+            if let index = space.tabs.firstIndex(where: { $0.id == rig.alphaWeb }) { space.tabs[index].isOneOff = true }
+        }
+        let result = await rig.call("topic_update", ["badges": .object([rig.alphaWeb.uuidString: .int(2)]),
+                                                     "keep": [id(rig.alphaWeb)]])
+        #expect(result.isError == true && text(result) == AgentApprovalRules.readOnlyReason, "got \(text(result))")
+        #expect(rig.state.topicMemory.badges[rig.alpha] == nil)
+        #expect(rig.work.tab(rig.alphaWeb)?.isOneOff == true)
+    }
+
+    /// The owner putting a tab on the stage (a pill, back/forward, selecting it in the classic
+    /// topic view) clears its badge; the agent's `topic_show` doesn't.
+    @Test func ownerStagingClearsBadge() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let state = rig.state
+        func badge(_ tab: UUID) async {
+            let result = await rig.call("topic_update", ["badges": .object([tab.uuidString: .int(2)])])
+            #expect(text(result) == "Saved.", "got \(text(result))")
+        }
+        state.setWindowMode(.topics, in: nil)
+        #expect(state.enterTopic(rig.alpha, in: nil) == .entered)
+        await badge(rig.alphaWeb)
+        await badge(rig.alphaTerm)
+        // The agent's select in the front window: on the stage, badge kept.
+        let shown = await rig.call("topic_show", ["tab_id": id(rig.alphaWeb)])
+        #expect(text(shown) == AgentToolbox.stageShown)
+        #expect(state.shownTabIDs(in: state.frontWindowID) == [rig.alphaWeb])
+        #expect(state.topicMemory.badges[rig.alpha]?[rig.alphaWeb] == 2)
+        // A pill: gone.
+        state.putOnStage(rig.alphaWeb, in: nil)
+        #expect(state.topicMemory.badges[rig.alpha]?[rig.alphaWeb] == nil)
+        #expect(state.topicMemory.badges[rig.alpha]?[rig.alphaTerm] == 2)
+        // Back/forward: the stage the owner comes back to.
+        state.putOnStage(rig.alphaTerm, in: nil)
+        await badge(rig.alphaTerm)
+        #expect(state.enterTopic(rig.beta, in: nil) == .entered)
+        #expect(state.topicMemory.badges[rig.alpha]?[rig.alphaTerm] == 2)
+        state.topicBack(in: nil)
+        #expect(state.stageTabID(in: nil) == rig.alphaTerm)
+        #expect(state.topicMemory.badges[rig.alpha]?[rig.alphaTerm] == nil)
+        // Classic: selecting the tab (the sidebar) in the classic topic view.
+        state.setWindowMode(.classic, in: nil)
+        await badge(rig.alphaWeb)
+        state.selectTab(rig.alphaWeb)
+        #expect(state.topicMemory.badges[rig.alpha]?[rig.alphaWeb] == nil)
+        // The agent's select in classic keeps it.
+        await badge(rig.alphaTerm)
+        let again = await rig.call("topic_show", ["tab_id": id(rig.alphaTerm)])
+        #expect(text(again) == AgentToolbox.stageShown, "got \(text(again))")
+        #expect(state.topicMemory.badges[rig.alpha]?[rig.alphaTerm] == 2)
+    }
+
     @Test func readOnlySpaceRefusesTopicActions() async throws {
         let rig = try await Rig(policy: .readOnly)
         defer { rig.tearDown() }

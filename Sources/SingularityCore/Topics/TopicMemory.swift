@@ -20,6 +20,10 @@ public struct TopicMemory: Sendable {
 
     public var places: [UUID: TopicPlace] = [:]
 
+    /// Per topic, per tab: the count of new things its agent set (`topic_update`'s `badges`).
+    /// Only counts above 0 are kept. The owner putting the tab on the stage clears it.
+    public var badges: [UUID: [UUID: Int]] = [:]
+
     /// One browser-style history per window: visited topics, oldest first, and the current position.
     private struct History: Sendable {
         var entries: [UUID] = []
@@ -66,9 +70,22 @@ public struct TopicMemory: Sendable {
         return histories[window]!.entries[histories[window]!.index]
     }
 
-    /// A closed topic: out of the places and out of every window's history.
+    /// Sets the topic's badges tab by tab: a count above 0 replaces that tab's, 0 removes it.
+    /// Tabs not named keep theirs.
+    public mutating func setBadges(_ counts: [UUID: Int], topic: UUID) {
+        var topicBadges = badges[topic] ?? [:]
+        for (tab, count) in counts { topicBadges[tab] = count > 0 ? count : nil }
+        badges[topic] = topicBadges.isEmpty ? nil : topicBadges
+    }
+
+    public mutating func clearBadge(tab: UUID, topic: UUID) {
+        setBadges([tab: 0], topic: topic)
+    }
+
+    /// A closed topic: out of the places, its badges and every window's history.
     public mutating func forget(_ topicID: UUID) {
         places[topicID] = nil
+        badges[topicID] = nil
         for (window, h) in histories {
             var kept: [UUID] = []
             var index = -1

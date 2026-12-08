@@ -218,6 +218,24 @@ extension AppTests {
         #expect(f.state.topicStrip(in: nil).allSatisfy { !$0.isOneOff })
     }
 
+    /// A badge the topic's agent set is drawn on its pill: the number after the title, and the
+    /// pill's accessibility label ends with ", <n> new".
+    @Test func pillDrawsBadge() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topic = try await enterTopic(f)
+        f.state.topicMemory.setBadges([f.terminal: 2], topic: topic)
+        let items = f.state.topicStrip(in: nil)
+        #expect(items.first { $0.tabID == f.terminal }?.badge == 2)
+        #expect(items.first { $0.tabID == f.page }?.badge == nil)
+        #expect(TopicStrip.pillLabel(title: "claude", badge: 2) == "claude, 2 new")
+        #expect(TopicStrip.pillLabel(title: "claude", badge: nil) == "claude")
+        #expect(TopicStrip.pillLabel(title: "PR\u{202E} 3004", badge: 99).hasSuffix(", 99 new"))
+        let (window, host) = try await render(f)
+        defer { close(window) }
+        _ = host
+    }
+
     @Test func pillClickPutsOnStage() async throws {
         let f = try make()
         defer { finish(f) }

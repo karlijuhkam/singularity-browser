@@ -14,6 +14,10 @@ public enum TopicToolRules {
     /// An untitled topic's heading is this and the time New Chat made it ("New chat 14:05").
     public static let newChatPrefix = "New chat "
     public static let maxSources = 50
+    /// `badges`: a count is at most this (and at least 0); at most `maxMarks` entries in
+    /// `badges` and in `keep`.
+    public static let badgeLimit = 99
+    public static let maxMarks = 50
     /// At most this many `topic_start_terminal`s a minute per topic.
     public static let startsPerMinute = 5
     /// `topic_update`: at most one write in this many seconds per topic; later ones are merged.
@@ -77,9 +81,15 @@ public enum TopicToolRules {
         /// The topic's new name (one line, 80 characters at most, never empty): the file's `# heading`,
         /// its `folder` key, and (by the app) the topic folder's name.
         public var title: String?
+        /// Counts of new things per tab (0 clears that tab's). Never written to the file and never
+        /// merged: the app applies them at once, to tabs of the topic only.
+        public var badges: [UUID: Int]?
+        /// One-off pages to keep (their `isOneOff` cleared). Like `badges`: at once, never in the file.
+        public var keep: [UUID]?
 
         public init(next: String? = nil, holder: String? = nil, waitingOn: String? = nil, leftOff: String? = nil,
-                    stage: UUID? = nil, sources: [String]? = nil, title: String? = nil) {
+                    stage: UUID? = nil, sources: [String]? = nil, title: String? = nil,
+                    badges: [UUID: Int]? = nil, keep: [UUID]? = nil) {
             self.next = next
             self.holder = holder
             self.waitingOn = waitingOn
@@ -87,6 +97,16 @@ public enum TopicToolRules {
             self.stage = stage
             self.sources = sources
             self.title = title
+            self.badges = badges
+            self.keep = keep
+        }
+
+        /// What goes to the file (through the 10 s merge): this update less `badges` and `keep`.
+        public var fileUpdate: Update {
+            var update = self
+            update.badges = nil
+            update.keep = nil
+            return update
         }
 
         /// `later`'s values over this one's.
@@ -122,12 +142,17 @@ public enum TopicToolRules {
 
     /// The arguments of `topic_update`, cleaned: texts to one line (`InboxText.clean`; 1000
     /// characters, `left_off` 4000), `holder` one of me / agent / other (any case), sources as
-    /// `cleanSources`, `title` as `cleanTitle` (empty after cleaning: left out). `stage` is checked
-    /// by the app (a tab of the topic). Fails with the text for the agent.
+    /// `cleanSources`, `title` as `cleanTitle` (empty after cleaning: left out), `badges` as
+    /// `cleanBadges` and `keep` as `cleanKeep` (nothing left: left out). `stage`, and which tabs
+    /// `badges` and `keep` name, are checked by the app (tabs of the topic). Fails with the text
+    /// for the agent.
     public static func update(next: String?, holder: String?, waitingOn: String?, leftOff: String?, stage: UUID?,
-                              sources: [String]?, title: String? = nil) -> Result<Update, Refusal> {
+                              sources: [String]?, title: String? = nil,
+                              badges: [String: Int]? = nil, keep: [String]? = nil) -> Result<Update, Refusal> {
         var update = Update()
         update.title = title.flatMap(cleanTitle)
+        update.badges = badges.map(cleanBadges).flatMap { $0.isEmpty ? nil : $0 }
+        update.keep = keep.map(cleanKeep).flatMap { $0.isEmpty ? nil : $0 }
         update.next = next.map { InboxText.clean($0, limit: textLimit) }
         update.waitingOn = waitingOn.map { InboxText.clean($0, limit: textLimit) }
         update.leftOff = leftOff.map { InboxText.clean($0, limit: leftOffLimit) }
@@ -140,6 +165,30 @@ public enum TopicToolRules {
         update.sources = sources.map(cleanSources)
         guard update != Update() else { return .failure("Nothing to update.") }
         return .success(update)
+    }
+
+    /// `badges`' entries: ids that aren't UUIDs dropped (the same id spelt twice is one entry),
+    /// counts clamped to 0...99, at most 50 entries: the first 50 by id, so which are kept never
+    /// depends on a dictionary's order.
+    public static func cleanBadges(_ raw: [String: Int]) -> [UUID: Int] {
+        var badges: [UUID: Int] = [:]
+        for key in raw.keys.sorted() {
+            guard badges.count < maxMarks, let id = UUID(uuidString: key.trimmingCharacters(in: .whitespaces)),
+                  let count = raw[key] else { continue }
+            badges[id] = min(max(count, 0), badgeLimit)
+        }
+        return badges
+    }
+
+    /// `keep`'s ids: UUIDs only, each once, in the order given, at most 50.
+    public static func cleanKeep(_ raw: [String]) -> [UUID] {
+        var ids: [UUID] = []
+        for text in raw {
+            guard ids.count < maxMarks, let id = UUID(uuidString: text.trimmingCharacters(in: .whitespaces)),
+                  !ids.contains(id) else { continue }
+            ids.append(id)
+        }
+        return ids
     }
 
     /// A topic's new name: newlines, tabs and other control or invisible characters gone

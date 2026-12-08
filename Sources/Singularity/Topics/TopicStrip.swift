@@ -42,6 +42,13 @@ struct TopicStrip: View {
         return clean.count > titleLimit ? String(clean.prefix(titleLimit - 1)) + "…" : clean
     }
 
+    /// A pill's accessibility label: the (cleaned) title, and ", <n> new" with a badge.
+    static func pillLabel(title: String, badge: Int?) -> String {
+        let title = pillTitle(title)
+        guard let badge else { return title }
+        return "\(title), \(badge) new"
+    }
+
     /// The terminal's state dot (as in the inbox's Running list): accent while working, orange
     /// while it waits for the owner, green when done, grey otherwise.
     static func dotColor(_ state: TerminalBoard.State?) -> Color {
@@ -54,8 +61,9 @@ struct TopicStrip: View {
     }
 }
 
-/// One pill. A page: its favicon and title. A terminal: its state dot and title. A one-off page has
-/// a dashed border and, while the pointer is over it, a "Keep" button.
+/// One pill. A page: its favicon and title. A terminal: its state dot and title. Then the badge
+/// its topic's agent set, if any (a small accent capsule with the count). A one-off page has a
+/// dashed border and, while the pointer is over it, a "Keep" button.
 private struct TopicPill: View {
     @Environment(AppState.self) private var state
     @Environment(\.browserWindowID) private var windowID
@@ -80,10 +88,20 @@ private struct TopicPill: View {
                     }
                     Text(verbatim: TopicStrip.pillTitle(item.title))
                         .lineLimit(1)
+                    if let badge = item.badge {
+                        // At most 99 (`TopicToolRules.badgeLimit`), so no "99+".
+                        Text(verbatim: String(badge))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .frame(minWidth: 16, minHeight: 16)
+                            .background(Color.accentColor, in: Capsule())
+                    }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(Text(verbatim: TopicStrip.pillLabel(title: item.title, badge: item.badge)))
             if item.isOneOff && hovering {
                 Button("Keep") { state.keepOneOff(item.tabID) }
                     .buttonStyle(.plain)
