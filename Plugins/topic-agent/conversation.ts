@@ -5,9 +5,9 @@
 // the plugin only keeps that session's id, in storage as session:<topic id>.)
 //
 // One file, <topic folder>/conversation.json:  { "version": 1, "messages": [ { role, text, stale?, tools? } ] }
-// `tools` are the lines shown for the tools that message used, { text, status }, in order. They
-// are built from the tool's name only (provider-topic.ts, toolLine); nothing a tool answered is
-// ever stored.
+// `tools` are the lines shown for the tools that message used, { text, status, tabID? }, in order.
+// They are built from the tool's name only (provider-topic.ts, toolLine); of what a tool answered
+// only the id of the topic item it showed, started or opened is kept (tabNamedBy), for its card.
 // - written whole to a temporary file that is then renamed over the old one, so a crash leaves
 //   the old copy or the new one, never half a file;
 // - while an answer streams, at most once a second; at the end of an answer at once (`flush`);
@@ -18,7 +18,10 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 /** Added to a tool line whose call never ended well. */
 export const FAILED_SUFFIX = " — not done";
 
-export type ToolLine = { text: string; status: string };
+/** `tabID`: the topic item the tool showed, started or opened (a lower-case UUID), for the stream's card. */
+export type ToolLine = { text: string; status: string; tabID?: string };
+
+const TAB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export type Message = { role: "user" | "assistant"; text: string; stale?: boolean; tools?: ToolLine[] };
 
 export const MAX_MESSAGES = 400;
@@ -47,7 +50,9 @@ function parseTools(value: unknown): ToolLine[] {
   for (const item of value) {
     const line = item as Partial<ToolLine> | null;
     if (line === null || typeof line !== "object" || typeof line.text !== "string" || typeof line.status !== "string") continue;
-    lines.push(line.status === "running" ? { text: line.text + FAILED_SUFFIX, status: "failed" } : { text: line.text, status: line.status });
+    if (line.status === "running") lines.push({ text: line.text + FAILED_SUFFIX, status: "failed" });
+    else if (typeof line.tabID === "string" && TAB_ID.test(line.tabID)) lines.push({ text: line.text, status: line.status, tabID: line.tabID });
+    else lines.push({ text: line.text, status: line.status });
   }
   return lines;
 }

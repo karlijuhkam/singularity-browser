@@ -28,11 +28,16 @@
 //   { type: "state", ...state }        after every other change
 //   { type: "cards", items }           the topic's strip (singularity.topic.items)
 //   { type: "card", tabID, data }      one item's card (singularity.topic.card)
+//   { type: "permissionEnded", id, outcome }   a card ended: "allowed", "denied", "timedOut" or "stopped"
+//                                      (its run stopped: Stop, idle, New Chat, the app ended it)
 //   { type: "permission", id, tool, server, summary, input }   a connector call waiting for the owner:
 //                                      `summary` one line of at most 300 characters, `input` the whole
 //                                      input as pretty JSON (at most 20 000; a larger one is denied
 //                                      without a card, R-29). Both cleaned, untrusted: draw as text.
-// The state: { topicID, messages, status, error, draft, scroll, permissions, version, sdkVersion }.
+// The state: { topicID, title, messages, status, error, draft, scroll, permissions, discovering, version,
+// sdkVersion }. `title` is the topic's (topic.context, read at hello and at a strip change);
+// `discovering` is true while a connector discovery uses the topic's slot. A tool line may carry
+// `tabID`, the topic item it showed, started or opened (provider-topic.ts, tabNamedBy).
 // `status`: "stopped" (no run; the next message starts one), "answering", "ready", or an error
 // ("signedOut", "limit", "programEnded", "programsOff", "error").
 //
@@ -114,11 +119,15 @@ type Dependencies = {
 };
 
 type Status = "stopped" | "answering" | "ready" | "signedOut" | "limit" | "programEnded" | "programsOff" | "error";
-type Card = { id: string; tool: string; server: string; summary: string; input: string; settle: (allow: boolean) => void };
+/** How a card ended, as the page is told (`permissionEnded`). */
+type Outcome = "allowed" | "denied" | "timedOut" | "stopped";
+type Card = { id: string; tool: string; server: string; summary: string; input: string; settle: (allow: boolean, outcome: Outcome) => void };
 
 /** One topic as the background knows it (made at its page's first message). */
 type Topic = {
   id: string;
+  /** The topic's title (topic.context), for the page's placeholder; "" until known. */
+  title: string;
   conversation: ConversationFile;
   loading: Promise<void> | null;
   messages: Message[];
@@ -196,6 +205,7 @@ export function createTopicAgent(deps: Dependencies) {
     if (!topic) {
       topic = {
         id,
+        title: "",
         conversation: new ConversationFile(deps.dataFolder + "/topics/" + id, { delayMs: deps.conversationDelayMs }),
         loading: null,
         messages: [],
@@ -244,12 +254,15 @@ export function createTopicAgent(deps: Dependencies) {
   function state(topic: Topic) {
     return {
       topicID: topic.id,
+      title: topic.title,
       messages: fitMessages(topic.messages),
       status: topic.status,
       error: topic.error,
       draft: topic.draft,
       scroll: topic.scroll,
       permissions: [...topic.cards.values()].map(({ id, tool, server, summary, input }) => ({ id, tool, server, summary, input })),
+      /** A connector discovery is using this topic's slot ("Looking for connectors…", M-8). */
+      discovering: discovering.has(topic.id),
       version: topic.version,
       sdkVersion: deps.sdkVersion,
     };
@@ -304,7 +317,7 @@ export function createTopicAgent(deps: Dependencies) {
       const entry: Card = {
         id,
         ...card,
-        settle: (allow) => {
+        settle: (allow, outcome) => {
           if (!topic.cards.has(id)) return;
           topic.cards.delete(id);
           clock.clearTimeout(timer);
@@ -312,12 +325,14 @@ export function createTopicAgent(deps: Dependencies) {
           resolve(allow);
           touch(topic);
           changed(topic);
+          // The page shows how it ended (its card stays, with the decision); nothing is saved.
+          post(topic, { type: "permissionEnded", id, outcome });
           postState(topic);
         },
       };
-      const onAbort = () => entry.settle(false);
+      const onAbort = () => entry.settle(false, "stopped");
       signal?.addEventListener("abort", onAbort, { once: true });
-      timer = clock.setTimeout(() => entry.settle(false), CARD_TIMEOUT_MS);
+      timer = clock.setTimeout(() => entry.settle(false, "timedOut"), CARD_TIMEOUT_MS);
       topic.cards.set(id, entry);
       touch(topic);
       changed(topic);
@@ -327,7 +342,7 @@ export function createTopicAgent(deps: Dependencies) {
   }
 
   function denyCards(topic: Topic): void {
-    for (const card of [...topic.cards.values()]) card.settle(false);
+    for (const card of [...topic.cards.values()]) card.settle(false, "stopped");
   }
 
   // ---- Runs ----
@@ -474,6 +489,8 @@ export function createTopicAgent(deps: Dependencies) {
    */
   async function discover(topic: Topic, context: Record<string, any>, browser: BrowserServer): Promise<{ name: string; url: string }[] | null> {
     discovering.add(topic.id);
+    changed(topic);
+    postState(topic);
     try {
       // Programs just stopped (to make room, or this topic's last) must be gone first.
       await Promise.race([Promise.all([...exiting]), new Promise((resolve) => setTimeout(resolve, 5000))]);
@@ -497,6 +514,8 @@ export function createTopicAgent(deps: Dependencies) {
       return list;
     } finally {
       discovering.delete(topic.id);
+      changed(topic);
+      postState(topic);
     }
   }
 
@@ -517,9 +536,11 @@ export function createTopicAgent(deps: Dependencies) {
         let line = topic.runningTools.get(event.id);
         if (line) {
           line.status = event.status;
+          if (event.tabID !== undefined && event.status === "done") line.tabID = event.tabID;
           if (event.status !== "running") topic.runningTools.delete(event.id);
         } else {
           line = { text: event.name, status: event.status };
+          if (event.tabID !== undefined && event.status === "done") line.tabID = event.tabID;
           if (event.status === "running") topic.runningTools.set(event.id, line);
           const last = topic.messages.at(-1);
           if (last && last.role === "assistant" && !last.stale) topic.messages[topic.messages.length - 1] = { ...last, tools: [...(last.tools ?? []), line] };
@@ -605,6 +626,19 @@ export function createTopicAgent(deps: Dependencies) {
     return null;
   }
 
+  /** Reads the topic's title from the app (topic.context); true when it changed. */
+  async function readTitle(topic: Topic): Promise<boolean> {
+    try {
+      const answer = await api.context(topic.id);
+      const title = answer?.ok && typeof answer.context?.title === "string" ? cleanLine(answer.context.title, 200) : null;
+      if (title === null || title === topic.title) return false;
+      topic.title = title;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   // ---- The strip's cards ----
 
   async function sendCards(topic: Topic, items?: unknown[]): Promise<void> {
@@ -643,6 +677,7 @@ export function createTopicAgent(deps: Dependencies) {
     await load(topic);
     switch (message.type) {
       case "hello":
+        await readTitle(topic);
         void sendCards(topic);
         return state(topic);
 
@@ -751,7 +786,7 @@ export function createTopicAgent(deps: Dependencies) {
         if (typeof message.id !== "string" || typeof message.allow !== "boolean") return { error: "unknown request" };
         const card = topic.cards.get(message.id);
         if (!card) return { error: "That card is no longer waiting." };
-        card.settle(message.allow === true);
+        card.settle(message.allow === true, message.allow === true ? "allowed" : "denied");
         return state(topic);
       }
 
@@ -763,7 +798,15 @@ export function createTopicAgent(deps: Dependencies) {
   // A strip changed: the page gets the new list and its cards.
   api.onChange?.(({ topicID, items }) => {
     if (typeof topicID !== "string" || !TOPIC_TAB.test("topic:" + topicID)) return;
-    void sendCards(topicFor(topicID.toLowerCase()), Array.isArray(items) ? items : []);
+    const topic = topicFor(topicID.toLowerCase());
+    void sendCards(topic, Array.isArray(items) ? items : []);
+    // A renamed topic: the page's placeholder follows.
+    void readTitle(topic).then((renamed) => {
+      if (renamed) {
+        changed(topic);
+        postState(topic);
+      }
+    });
   });
 
   return { handle, runs };

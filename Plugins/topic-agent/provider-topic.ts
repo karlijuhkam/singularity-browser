@@ -56,6 +56,7 @@ export const TOPIC_SYSTEM_PROMPT = [
   "Never try to answer a permission prompt of a program in a terminal (for example Claude Code asking to edit a file or run a command): those are the owner's to answer.",
   "After meaningful progress, keep the topic file current with topic_update: the next step, who holds it, and where it was left off.",
   "Put what the owner should look at on the stage with topic_show.",
+  "To show the owner one of the topic's items as a card in this conversation, write [[tab:<tab_id>]] on a line of its own, with a tab_id from topic_info; nothing else on that line.",
   "Writing through a connector (sending a message, commenting, changing a ticket, merging) waits for the owner's OK; if it is refused, say so and stop.",
   "Reply in the owner's language: the language of their latest message. Answer in plain Markdown.",
 ].join(" ");
@@ -280,6 +281,39 @@ export function permissionInput(input: unknown): string | null {
   return text.length > MAX_CARD_INPUT ? null : text;
 }
 
+const TAB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * The topic item a door tool put on the stage, started or opened, for the stream's card: the
+ * `tab_id` of `topic_show`'s input, or the id at the very start of `topic_start_terminal`'s and
+ * `<slug>.open`'s answer ("Started a terminal in your topic: tab_id …", "Opened tab_id …"; never
+ * from the page summary after it). Lower-case; undefined for any other tool or answer. Only an id
+ * travels; the page draws a card only for an id among the topic's items (singularity.topic.items).
+ */
+export function tabNamedBy(toolName: string, input: unknown, answer: string): string | undefined {
+  if (!toolName.startsWith(DOOR_PREFIX)) return undefined;
+  const tool = toolName.slice(DOOR_PREFIX.length);
+  let found: string | undefined;
+  if (tool === "topic_show") {
+    const id = (input as { tab_id?: unknown } | null)?.tab_id;
+    found = typeof id === "string" ? id : undefined;
+  } else if (tool === "topic_start_terminal") {
+    found = /^Started a terminal in your topic: tab_id ([0-9A-Fa-f-]{36})\./.exec(answer)?.[1];
+  } else if (/^[^_].*_open$/.test(tool)) {
+    found = /^Opened tab_id ([0-9A-Fa-f-]{36})\./.exec(answer)?.[1];
+  }
+  const id = found?.toLowerCase();
+  return id !== undefined && TAB_ID.test(id) ? id : undefined;
+}
+
+/** The text of a tool_result block's content (a string, or text blocks). */
+function resultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const first = content.find((b: any) => b?.type === "text" && typeof b.text === "string");
+  return first ? first.text : "";
+}
+
 /** What a tool line in the stream says: the tool's name only, never its input or answer. */
 export function toolLine(toolName: string): string {
   if (toolName.startsWith(DOOR_PREFIX)) return cleanLine(toolName.slice(DOOR_PREFIX.length), 80);
@@ -394,7 +428,8 @@ export type QueryFunction = (params: { prompt: AsyncIterable<unknown>; options: 
 
 export type RunEvent =
   | { type: "text"; delta: string }
-  | { type: "tool"; id: string; name: string; status: "running" | "done" | "failed" }
+  /** `tabID`: the topic item it showed, started or opened (tabNamedBy), on `done` only. */
+  | { type: "tool"; id: string; name: string; status: "running" | "done" | "failed"; tabID?: string }
   | { type: "done" }
   /** Any error ends the run (the background starts a new one, resuming, at the next message). */
   | { type: "error"; kind: "signedOut" | "limit" | "programEnded" | "programsOff" | "other"; message: string; resumeFailed?: true }
@@ -493,7 +528,7 @@ export class TopicRun {
   #textThisTurn = false;
   #turnSucceeded = false;
   #session: string | null = null;
-  #tools = new Map<string, string>();
+  #tools = new Map<string, { line: string; toolName: string; input: unknown }>();
   #programExited: Promise<void>;
   #markExited: () => void = () => {};
 
@@ -665,7 +700,7 @@ export class TopicRun {
     for (const block of content) {
       if (block?.type !== "tool_use" || typeof block.id !== "string" || typeof block.name !== "string") continue;
       const name = toolLine(block.name);
-      this.#tools.set(block.id, name);
+      this.#tools.set(block.id, { line: name, toolName: block.name, input: block.input });
       this.#emit({ type: "tool", id: block.id, name, status: "running" });
     }
   }
@@ -675,10 +710,17 @@ export class TopicRun {
     if (message.parent_tool_use_id || !Array.isArray(content)) return;
     for (const block of content) {
       if (block?.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
-      const name = this.#tools.get(block.tool_use_id);
-      if (name === undefined) continue;
+      const used = this.#tools.get(block.tool_use_id);
+      if (used === undefined) continue;
       this.#tools.delete(block.tool_use_id);
-      this.#emit({ type: "tool", id: block.tool_use_id, name, status: block.is_error === true ? "failed" : "done" });
+      if (block.is_error === true) {
+        this.#emit({ type: "tool", id: block.tool_use_id, name: used.line, status: "failed" });
+        continue;
+      }
+      const tabID = tabNamedBy(used.toolName, used.input, resultText(block.content));
+      this.#emit(tabID === undefined
+        ? { type: "tool", id: block.tool_use_id, name: used.line, status: "done" }
+        : { type: "tool", id: block.tool_use_id, name: used.line, status: "done", tabID });
     }
   }
 

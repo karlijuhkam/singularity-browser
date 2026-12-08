@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeProgram } from "./assistant/fake-claude.ts";
 import { helloTurn, initializeResponse, result } from "./assistant/recording.ts";
+import { parseConversation } from "../../Plugins/topic-agent/conversation.ts";
 import {
   connectorCallNeedsCard,
   cutShown,
@@ -1102,4 +1103,117 @@ test("oversizedConnectorInputDeniedWithoutCard", async () => {
   expect(permissionInput({ text: "a\u202Eb\u0007" })).toBe('{\n  "text": "a\\u{202E}b\\u0007"\n}');
   // The limit is on the shown text: 4000 hidden characters show as 32000.
   expect(permissionInput({ text: "\u200B".repeat(4_000) })).toBeNull();
+});
+
+// ---- What the stream page needs (Task 9) -----------------------------------------------------------
+
+const TAB_1 = "aaaaaaaa-1111-4111-8111-111111111111";
+const TAB_2 = "bbbbbbbb-2222-4222-8222-222222222222";
+const TAB_3 = "cccccccc-3333-4333-8333-333333333333";
+
+/** A turn that uses the door's tools, each answered as the app answers them, then says "Done.". */
+function doorTurn(session: string) {
+  const message = (content: object[], n: number) => ({
+    type: "assistant",
+    message: { id: "msg_" + n, type: "message", role: "assistant", model: "m", content, stop_reason: null, stop_sequence: null, usage: {} },
+    parent_tool_use_id: null,
+    uuid: `00000000-0000-4000-8000-00000000030${n}`,
+    session_id: session,
+  });
+  const answer = (id: string, text: string, isError = false) => ({
+    type: "user",
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text }], is_error: isError }] },
+    parent_tool_use_id: null,
+    session_id: session,
+  });
+  return [
+    message([{ type: "tool_use", id: "u1", name: "mcp__singularity__topic_show", input: { tab_id: TAB_1.toUpperCase() } }], 1),
+    answer("u1", "Shown."),
+    message([{ type: "tool_use", id: "u2", name: "mcp__singularity__topic_start_terminal", input: { command: "claude" } }], 2),
+    answer("u2", `Started a terminal in your topic: tab_id ${TAB_2}. It is not shown to the owner by itself.`),
+    message([{ type: "tool_use", id: "u3", name: "mcp__singularity__gwb-2_open", input: { url: "https://example.com" } }], 3),
+    answer("u3", `Opened tab_id ${TAB_3}.\nTitle: tab_id ${TAB_1}`),
+    // A failed show names nothing; a page summary that mentions an id names nothing either.
+    message([{ type: "tool_use", id: "u4", name: "mcp__singularity__topic_show", input: { tab_id: TAB_2 } }], 4),
+    answer("u4", "That tab is not in this topic.", true),
+    message([{ type: "tool_use", id: "u5", name: "mcp__singularity__gwb_read_page", input: { tab_id: TAB_3 } }], 5),
+    answer("u5", `Opened tab_id ${TAB_2}.`),
+    ...resultOnly(session, "Done."),
+  ];
+}
+
+function resultOnly(session: string, text: string) {
+  return [result(session, { subtype: "success", is_error: false, result: text })];
+}
+
+test("tool lines name the item a door tool showed, started or opened (the stream's cards)", async () => {
+  const t = make({ script: chat({ turn: (program) => program.say(...doorTurn("s")) }) });
+  await t.page(TOPIC_A)({ type: "send", text: "show me" });
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "the answer");
+  const state = await t.page(TOPIC_A)({ type: "hello" });
+  const tools = state.messages.flatMap((m: any) => m.tools ?? []);
+  expect(tools.map((l: any) => [l.text, l.status, l.tabID])).toEqual([
+    ["topic_show", "done", TAB_1],
+    ["topic_start_terminal", "done", TAB_2],
+    ["gwb-2_open", "done", TAB_3],
+    ["topic_show", "failed", undefined],
+    ["gwb_read_page", "done", undefined],
+  ]);
+  // Kept across a restart of the plugin.
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const again = make({ dataFolder: t.dataFolder, storage: t.storage });
+  const saved = (await again.page(TOPIC_A)({ type: "hello" })).messages.flatMap((m: any) => m.tools ?? []);
+  expect(saved.map((l: any) => l.tabID)).toEqual([TAB_1, TAB_2, TAB_3, undefined, undefined]);
+});
+
+test("a saved tool line keeps only a well-formed tab id", () => {
+  const text = JSON.stringify({ version: 1, messages: [{ role: "assistant", text: "", tools: [
+    { text: "topic_show", status: "done", tabID: TAB_1 },
+    { text: "topic_show", status: "done", tabID: "<img src=x>" },
+    { text: "topic_show", status: "done", tabID: 5 },
+  ] }] });
+  expect(parseConversation(text)[0].tools).toEqual([
+    { text: "topic_show", status: "done", tabID: TAB_1 },
+    { text: "topic_show", status: "done" },
+    { text: "topic_show", status: "done" },
+  ]);
+});
+
+test("the system prompt says how to mark an item for a card", () => {
+  expect(TOPIC_SYSTEM_PROMPT).toContain("[[tab:<tab_id>]]");
+});
+
+test("a card's end is reported to the page: allowed, denied, timed out, stopped", async () => {
+  const ended = (posts: { payload: any }[]) => posts.filter((p) => p.payload.type === "permissionEnded").map((p) => p.payload);
+  const asking = () => make({ script: chat({ turn: askingTurn("mcp__claude_ai_Slack__slack_send_message") }) });
+  for (const [how, outcome] of [["allow", "allowed"], ["deny", "denied"], ["timeout", "timedOut"], ["stop", "stopped"]] as const) {
+    const t = asking();
+    const a = t.page(TOPIC_A);
+    await a({ type: "send", text: "tell them" });
+    await waitFor(() => t.posts.some((p) => p.payload.type === "permission"), "the card");
+    const id = t.posts.find((p) => p.payload.type === "permission")!.payload.id;
+    if (how === "allow") await a({ type: "permit", id, allow: true });
+    else if (how === "deny") await a({ type: "permit", id, allow: false });
+    else if (how === "timeout") t.clock.advance(300_000);
+    else await a({ type: "stop" });
+    await waitFor(() => ended(t.posts).length > 0, "the end of the card");
+    expect(ended(t.posts)).toEqual([{ type: "permissionEnded", id, outcome }]);
+  }
+});
+
+test("discovery shows in the state while it runs (M-8)", async () => {
+  const t = make();
+  await t.page(TOPIC_A)({ type: "send", text: "one" });
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "the answer");
+  const states = t.posts.filter((p) => p.topicID === TOPIC_A && p.payload.type === "state").map((p) => p.payload);
+  const first = states.findIndex((s) => s.discovering === true);
+  expect(first).toBeGreaterThanOrEqual(0);
+  expect(states.slice(first).some((s) => s.discovering === false)).toBe(true);
+  expect(states.at(-1).discovering).toBe(false);
+  expect((await t.page(TOPIC_A)({ type: "hello" })).discovering).toBe(false);
+});
+
+test("the state names the topic (for the input's placeholder)", async () => {
+  const t = make();
+  expect((await t.page(TOPIC_A)({ type: "hello" })).title).toBe("PLAT-1");
 });

@@ -599,3 +599,208 @@ struct TopicPageTests {
     }
 }
 }
+
+// MARK: - The topic agent's real stream page (opt-in)
+
+/// Opt-in, never part of `scripts/test.sh`: the bundled topic agent's own stream page
+/// (`Plugins/topic-agent/stream.tsx`) with the REAL Preact, in a real `PluginPageHost` (WKWebView),
+/// against a fake background. Like `RealAssistantPageTests` it needs the network (npm) and starts
+/// no program: no `claude`, no plugin background.
+///
+///     source scripts/env.sh && SINGULARITY_REAL_TOPIC_PAGE=1 swift test --filter RealTopicPageTests
+///
+/// It copies `Plugins/topic-agent` to `/private/tmp/sg-rtp-<8 hex>/topic-agent`, installs its
+/// packages there as approval does (`PluginPackages.install`), shows the page in an off-screen window
+/// that never becomes key, and checks: the placeholder and the stylesheet; a page card and a terminal
+/// card for items the agent named, with hostile titles drawn as text and the one picture only as a
+/// `data:image/jpeg;base64,` address; a click that asks for the stage and a refusal shown; the draft
+/// sent after typing; a permission card whose hostile input is text, and Allow once. The temporary
+/// folder is removed afterwards.
+private let realTopicPageRequested = ProcessInfo.processInfo.environment["SINGULARITY_REAL_TOPIC_PAGE"] == "1"
+private let pluginHostFolder = repoRoot.appending(path: "Resources/plugin-host", directoryHint: .isDirectory)
+
+extension AppTests {
+    @MainActor
+    @Suite(.serialized, .enabled(if: realTopicPageRequested, "opt-in: set SINGULARITY_REAL_TOPIC_PAGE=1 (installs the topic agent's packages from npm)"))
+    struct RealTopicPageTests {
+        static let pageTab = "aaaaaaaa-1111-4111-8111-111111111111"
+        static let terminalTab = "bbbbbbbb-2222-4222-8222-222222222222"
+        static let hostile = #"<img src=x onerror="document.title='pwned'">"#
+
+        @Test(.timeLimit(.minutes(5)))
+        func theRealStreamPageRendersWithRealPreact() async throws {
+            guard hasBun else {
+                Issue.record("Vendor/bun/bun is missing (run scripts/fetch-bun.sh)")
+                return
+            }
+            MainRunLoopGuard.start
+            let files = FileManager.default
+            let root = URL(filePath: "/private/tmp/sg-rtp-\(UUID().uuidString.prefix(8).lowercased())", directoryHint: .isDirectory)
+            try files.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            defer { try? files.removeItem(at: root) }
+            let folder = root.appending(path: "topic-agent", directoryHint: .isDirectory)
+            try files.copyItem(at: repoRoot.appending(path: "Plugins/topic-agent", directoryHint: .isDirectory), to: folder)
+            try? files.removeItem(at: folder.appending(path: "node_modules"))
+
+            let install = await PluginPackages.install(folder: folder, runtime: bunPath, hostFolder: pluginHostFolder,
+                                                       stagingRoot: root.appending(path: "staging", directoryHint: .isDirectory))
+            print("real-topic-page: \(install.message)")
+            guard install.outcome == .installed else {
+                Issue.record("installing the packages failed: \(install.message)\n\(install.output)")
+                return
+            }
+
+            // The fake background: hello gets a stopped topic whose last answer named both items.
+            let manifest = try PluginManifest.load(from: folder)
+            var received: [JSONValue] = []
+            let scripts = ArtifactScriptService(runtime: bunPath, hostFolder: pluginHostFolder)
+            var permissions: [JSONValue] = []
+            let host = PluginPageHost(pluginID: "topic-agent", folder: folder, manifest: manifest,
+                                      compile: { await scripts.javascript(for: $0) }) { payload in
+                received.append(payload)
+                guard case .object(let fields) = payload, case .string(let type)? = fields["type"] else {
+                    return .object(["error": .string("unknown request")])
+                }
+                switch type {
+                case "hello": return Self.state(version: 1, permissions: permissions)
+                case "draft": return .object(["ok": .bool(true)])
+                case "stage": return .object(["ok": .bool(false), "error": .string("This Space is read-only for agents.")])
+                case "permit":
+                    permissions = []
+                    return Self.state(version: 3, permissions: [])
+                default: return .object(["error": .string("unknown request")])
+                }
+            }
+            let window = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: 480, height: 700),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            host.webView.frame = NSRect(x: 0, y: 0, width: 480, height: 700)
+            window.contentView!.addSubview(host.webView)
+            window.orderFront(nil)
+            defer {
+                host.tearDown()
+                window.close()
+            }
+
+            let placeholder = await wait("the input") {
+                await evaluate(host, "document.querySelector('textarea')?.placeholder ?? ''") as? String == "Write to PLAT-1…"
+            }
+            if !placeholder {
+                let html = try? await host.webView.evaluateJavaScript("document.documentElement.outerHTML") as? String
+                print("real-topic-page: page HTML: \(html?.prefix(2000) ?? "none")")
+                Issue.record("the real page didn't render")
+                return
+            }
+            #expect(received.first == .object(["type": .string("hello")]))
+            #expect(await wait("the stylesheet") {
+                await evaluate(host, "getComputedStyle(document.querySelector('.app')).display") as? String == "flex"
+            })
+
+            // The strip and its cards, as the background posts them.
+            let jpeg = try #require(Self.tinyJPEG()).base64EncodedString()
+            host.post(.object(["type": .string("cards"), "items": .array([
+                .object(["tabID": .string(Self.pageTab), "kind": .string("page"), "title": .string(Self.hostile)]),
+                .object(["tabID": .string(Self.terminalTab), "kind": .string("terminal"), "title": .string("claude"), "state": .string("working")]),
+            ])]))
+            host.post(.object(["type": .string("card"), "tabID": .string(Self.pageTab), "data": .object([
+                "kind": .string("page"), "title": .string(Self.hostile), "host": .string(Self.hostile), "jpeg": .string(jpeg)])]))
+            host.post(.object(["type": .string("card"), "tabID": .string(Self.terminalTab), "data": .object([
+                "kind": .string("terminal"), "title": .string(Self.hostile), "state": .string("working"),
+                "rows": .array([.string("✻ Drafting…"), .string("<b>not bold</b>")])])]))
+            #expect(await wait("both cards") {
+                await evaluate(host, "document.querySelectorAll('.card').length") as? Int == 2
+            })
+            #expect(await text(host, ".card.page .card-title") == Self.hostile)
+            #expect(await text(host, ".card.page .card-host") == Self.hostile)
+            #expect(await text(host, ".card.terminal pre.rows") == "✻ Drafting…\n<b>not bold</b>")
+            #expect(await evaluate(host, "document.querySelectorAll('img').length") as? Int == 1)
+            #expect(await evaluate(host, "document.querySelectorAll('b').length") as? Int == 0)
+            let src = await evaluate(host, "document.querySelector('.card.page img').getAttribute('src')") as? String ?? ""
+            #expect(src == "data:image/jpeg;base64," + jpeg)
+            // The picture is a real JPEG the page could decode.
+            #expect(await wait("the picture to load") {
+                await evaluate(host, "document.querySelector('.card.page img').naturalWidth > 0") as? Bool == true
+            })
+            #expect(await evaluate(host, "document.title") as? String != "pwned")
+
+            // A click asks for the stage; the refusal is shown.
+            _ = await evaluate(host, "document.querySelector('.card.page').click(), 1")
+            #expect(await wait("the refusal") {
+                await text(host, ".problem") == "Couldn't show it on the stage: This Space is read-only for agents."
+            })
+            #expect(received.contains(.object(["type": .string("stage"), "tabID": .string(Self.pageTab)])))
+
+            // Typing: the draft goes to the background after 300 ms.
+            _ = await evaluate(host, """
+                (() => { const t = document.querySelector('textarea'); t.value = 'half a thought';
+                         t.dispatchEvent(new Event('input', { bubbles: true })); return 1; })()
+                """)
+            #expect(await wait("the draft") {
+                received.contains(.object(["type": .string("draft"), "text": .string("half a thought")]))
+            })
+
+            // A permission card: the whole input as text, then Allow once.
+            let input = "{\n  \"text\": \"\(Self.hostile.replacingOccurrences(of: "\"", with: "\\\""))\"\n}"
+            let card: [String: JSONValue] = ["id": .string("card-1"), "tool": .string("slack_send_message"), "server": .string("claude_ai_Slack"),
+                                             "summary": .string(Self.hostile), "input": .string(input)]
+            permissions = [.object(card)]
+            var posted = card
+            posted["type"] = .string("permission")
+            host.post(.object(posted))
+            #expect(await wait("the permission card") { await text(host, ".permission pre.input") == input })
+            #expect(await text(host, ".permission .permission-summary") == Self.hostile)
+            #expect(await evaluate(host, "document.querySelectorAll('img').length") as? Int == 1)
+            try? await Task.sleep(for: .milliseconds(600))
+            _ = await evaluate(host, "[...document.querySelectorAll('.permission button')].find((b) => b.textContent === 'Allow once').click(), 1")
+            #expect(await wait("the decision") { await text(host, ".permission .outcome") == "Allowed once" })
+            #expect(received.contains(.object(["type": .string("permit"), "id": .string("card-1"), "allow": .bool(true)])))
+            #expect(await evaluate(host, "document.title") as? String != "pwned")
+        }
+
+        /// What background.ts answers `hello` with (its `state()`): an answer that named both items.
+        private static func state(version: Int, permissions: [JSONValue]) -> JSONValue {
+            .object([
+                "topicID": .string("11111111-1111-4111-8111-111111111111"), "title": .string("PLAT-1"),
+                "messages": .array([
+                    .object(["role": .string("user"), "text": .string("What's new?")]),
+                    .object(["role": .string("assistant"), "text": .string(""), "tools": .array([
+                        .object(["text": .string("topic_show"), "status": .string("done"), "tabID": .string(pageTab)])])]),
+                    .object(["role": .string("assistant"), "text": .string("The agent:\n[[tab:\(terminalTab)]]")]),
+                ]),
+                "status": .string("stopped"), "error": .null, "draft": .string(""), "scroll": .null,
+                "permissions": .array(permissions), "discovering": .bool(false),
+                "version": .number(Double(version)), "sdkVersion": .string("0.3.323"),
+            ])
+        }
+
+        /// A 16×10 JPEG made the way `topic.card` makes them.
+        private static func tinyJPEG() -> Data? {
+            guard let context = CGContext(data: nil, width: 16, height: 10, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+            context.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 16, height: 10))
+            return context.makeImage().flatMap { TopicCards.fitJPEG($0) }
+        }
+
+        private func text(_ host: PluginPageHost, _ selector: String) async -> String {
+            let result = try? await host.webView.callAsyncJavaScript(
+                "return document.querySelector(selector)?.textContent ?? ''", arguments: ["selector": selector],
+                in: nil, contentWorld: .page)
+            return result as? String ?? ""
+        }
+
+        private func evaluate(_ host: PluginPageHost, _ script: String) async -> Any? {
+            try? await host.webView.evaluateJavaScript(script)
+        }
+
+        private func wait(_ what: String, seconds: Double = 30, until condition: () async -> Bool) async -> Bool {
+            let deadline = Date().addingTimeInterval(seconds)
+            while Date() < deadline {
+                if await condition() { return true }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            print("real-topic-page: timed out waiting for \(what)")
+            return false
+        }
+    }
+}
