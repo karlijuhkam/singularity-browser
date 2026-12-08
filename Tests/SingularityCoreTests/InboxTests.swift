@@ -92,6 +92,7 @@ import Testing
         case .question: "question"
         case .waiting: "waiting"
         case .done: "done"
+        case .site: "site"
         }
     }
     func approval() -> InboxApproval { InboxApproval(actor: "Claude Code", action: "click", detail: "Buy") }

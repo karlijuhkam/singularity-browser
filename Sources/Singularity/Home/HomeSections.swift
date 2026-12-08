@@ -57,6 +57,8 @@ enum HomeOverview {
                 if line.isEmpty { line = "is waiting" }
             case .done:
                 if line.isEmpty { line = "is done" }
+            case .site:
+                break   // never reached: `visible` leaves site entries out
             }
             let firstLine = line.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
             return WaitingRow(entry: entry, source: InboxText.clean(source, limit: 60),

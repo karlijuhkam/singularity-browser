@@ -9,6 +9,8 @@ import Foundation
 /// - level 2 (`.question`, `.permission`): a Claude Code hook request the app is holding open
 ///   ("held"). Several per tab are possible. While a tab has one, its level-1 entry is hidden.
 /// - `.approval`: a browser approval. Leaves by answer, timeout or tab close only.
+/// - `.site`: a favorite's web notification. One per favorite; after every agent entry, newest
+///   first; counted in the tray and the panel only (not in `visible`).
 public struct Inbox: Equatable, Sendable {
     public private(set) var entries: [InboxEntry] = []      // storage order = arrival
     public private(set) var workingTabs: Set<UUID> = []
@@ -28,35 +30,53 @@ public struct Inbox: Equatable, Sendable {
 
     // MARK: Reading
 
-    /// Approvals, then held, then waiting, then done; oldest first in each group.
+    /// Approvals, then held, then waiting, then done, oldest first in each group; then site
+    /// entries, newest first (a new notice moves its entry up).
     public var ordered: [InboxEntry] {
         func rank(_ e: InboxEntry) -> Int {
-            if case .approval = e.kind { return 0 }
-            if e.isHeld { return 1 }
-            if case .waiting = e.kind { return 2 }
-            return 3
+            switch e.kind {
+            case .approval: 0
+            case .question, .permission: 1
+            case .waiting: 2
+            case .done: 3
+            case .site: 4
+            }
         }
-        // The storage index breaks ties, so equal times keep arrival order.
+        // The storage index breaks ties, so equal times keep arrival order (reversed for site
+        // entries, which `noteSite` moves to the end of storage when they change).
         return entries.enumerated()
             .sorted { a, b in
                 let (ra, rb) = (rank(a.element), rank(b.element))
                 if ra != rb { return ra < rb }
-                if a.element.arrived != b.element.arrived { return a.element.arrived < b.element.arrived }
-                return a.offset < b.offset
+                let newestFirst = ra == 4
+                if a.element.arrived != b.element.arrived {
+                    return newestFirst ? a.element.arrived > b.element.arrived : a.element.arrived < b.element.arrived
+                }
+                return newestFirst ? a.offset > b.offset : a.offset < b.offset
             }
             .map(\.element)
     }
 
-    /// `ordered` minus level-1 entries of tabs that have a held entry.
+    /// The agent entries the owner sees: `ordered` minus level-1 entries of tabs that have a held
+    /// entry, and minus site entries (they count in the tray and the panel only: not in "needs
+    /// you", the sidebar marks, the home, the overview or the Dock).
     public var visible: [InboxEntry] {
         let heldTabs = Set(entries.filter(\.isHeld).compactMap(\.tabID))
         return ordered.filter { entry in
+            if Inbox.isSite(entry) { return false }
             guard Inbox.isLevelOne(entry), let tabID = entry.tabID else { return true }
             return !heldTabs.contains(tabID)
         }
     }
 
-    public var count: Int { visible.count }
+    /// Favorites' site entries, newest first.
+    public var siteEntries: [InboxEntry] { ordered.filter(Inbox.isSite) }
+
+    /// What the inbox panel lists: the agent entries, then the site entries.
+    public var panelEntries: [InboxEntry] { visible + siteEntries }
+
+    /// The tray button's number: everything in the panel.
+    public var count: Int { panelEntries.count }
 
     /// What a Space circle in the rail counts: the Space's visible entries that need the owner to
     /// react (questions, permissions, approvals, waiting agents). "Done" entries are left out: they
@@ -229,6 +249,44 @@ public struct Inbox: Equatable, Sendable {
         if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].deadline = deadline }
     }
 
+    // MARK: Site entries
+
+    /// A favorite's page raised a web notification.
+    /// - Favorite looked at: nothing (no entry, no number), `.none`.
+    /// - Its entry has the same non-empty tag: title and body replaced, no count, `.changed`.
+    /// - Its entry otherwise: text replaced, count + 1, `arrived` = now, moved to the top of the
+    ///   site entries, `.added` (same id).
+    /// - No entry yet: a new one with count 1, `.added`.
+    public mutating func noteSite(_ notice: FavoriteNotice, siteName: String, tab: TabFacts, now: Date) -> Change {
+        guard !tab.isLookedAt else { return .none }
+        guard let i = entries.firstIndex(where: { $0.tabID == tab.tabID && Inbox.isSite($0) }),
+              case .site(var shown) = entries[i].kind else {
+            let entry = InboxEntry(kind: .site(SiteNotice(title: notice.title, body: notice.body, count: 1,
+                                                          tag: notice.tag, pageID: notice.pageID)),
+                                   spaceID: tab.spaceID, tabID: tab.tabID, agent: siteName, message: nil, arrived: now)
+            entries.append(entry)
+            return .added(entry)
+        }
+        if let tag = notice.tag, tag == shown.tag {
+            shown.title = notice.title
+            shown.body = notice.body
+            entries[i].kind = .site(shown)
+            return .changed
+        }
+        var updated = entries.remove(at: i)
+        updated.kind = .site(SiteNotice(title: notice.title, body: notice.body, count: shown.count + 1,
+                                        tag: notice.tag, pageID: notice.pageID))
+        updated.arrived = now
+        updated.agent = siteName
+        entries.append(updated)
+        return .added(updated)
+    }
+
+    /// Removes the favorite's site entry (it stopped being a favorite, or the owner went there).
+    public mutating func removeSite(tabID: UUID) {
+        entries.removeAll { $0.tabID == tabID && Inbox.isSite($0) }
+    }
+
     // MARK: Leaving
 
     /// Removes one entry (answered, dismissed, timed out, connection dropped).
@@ -238,18 +296,18 @@ public struct Inbox: Equatable, Sendable {
         return entries.remove(at: i)
     }
 
-    /// The owner went to the tab: removes its level-1 and held entries (never approvals).
+    /// The owner went to the tab: removes its level-1, held and site entries (never approvals).
     /// Returns the removed held entries so the caller can reply "no decision" to each.
     public mutating func wentToTerminal(_ tabID: UUID) -> [InboxEntry] {
         let held = entries.filter { $0.tabID == tabID && $0.isHeld }
-        entries.removeAll { $0.tabID == tabID && ($0.isHeld || Inbox.isLevelOne($0)) }
+        entries.removeAll { $0.tabID == tabID && ($0.isHeld || Inbox.isLevelOne($0) || Inbox.isSite($0)) }
         return held
     }
 
     /// Tab closed: like `wentToTerminal`, plus approvals for that tab and all bookkeeping.
-    /// Returns the removed held and approval entries.
+    /// Returns the removed held and approval entries (site entries just go).
     public mutating func tabClosed(_ tabID: UUID) -> [InboxEntry] {
-        let gone = entries.filter { $0.tabID == tabID && !Inbox.isLevelOne($0) }
+        let gone = entries.filter { $0.tabID == tabID && ($0.isHeld || Inbox.isApproval($0)) }
         entries.removeAll { $0.tabID == tabID }
         workingTabs.remove(tabID)
         speaksStatus.remove(tabID)
@@ -264,6 +322,14 @@ public struct Inbox: Equatable, Sendable {
         case .waiting, .done: true
         default: false
         }
+    }
+
+    private static func isSite(_ e: InboxEntry) -> Bool {
+        if case .site = e.kind { true } else { false }
+    }
+
+    private static func isApproval(_ e: InboxEntry) -> Bool {
+        if case .approval = e.kind { true } else { false }
     }
 
     private func levelOneIndex(of tabID: UUID, excluding: UUID? = nil) -> Int? {

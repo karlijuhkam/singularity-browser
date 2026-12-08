@@ -152,7 +152,8 @@ public enum InboxNotificationText {
 
     /// Title "<agent> · <Space name>" (just the agent when there is no Space name). Body by kind:
     /// question → the first question; permission → "Wants to use <tool>"; approval → "Wants to
-    /// <action>"; waiting → the message or "Waiting for you"; done → the message or "Finished".
+    /// <action>"; waiting → the message or "Waiting for you"; done → the message or "Finished";
+    /// site (agent = the site's name) → "<title>: <body>", or whichever of the two isn't empty.
     public static func make(_ entry: InboxEntry, spaceName: String) -> (title: String, body: String) {
         let agent = InboxText.clean(entry.agent, limit: titlePartLimit)
         let space = InboxText.clean(spaceName, limit: titlePartLimit)
@@ -165,6 +166,8 @@ public enum InboxNotificationText {
         case .approval(let approval): raw = "Wants to \(approval.action)"
         case .waiting: raw = entry.message ?? "Waiting for you"
         case .done: raw = entry.message ?? "Finished"
+        case .site(let notice):
+            raw = [notice.title, notice.body].filter { !$0.isEmpty }.joined(separator: ": ")
         }
         var body = InboxText.clean(raw, limit: InboxText.notificationLimit)
         if body.isEmpty { body = entry.isHeld ? "Waiting for you" : "Finished" }

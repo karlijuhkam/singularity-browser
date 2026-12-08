@@ -56,6 +56,25 @@ public struct InboxApproval: Equatable, Sendable {
     }
 }
 
+/// A favorite's web notification, as its `site` entry shows it. Title and body come from the page:
+/// cleaned and cut by `FavoriteNotice`. `count` is how many notices the entry stands for since the
+/// owner last went to the favorite; `tag` and `pageID` belong to the notice shown.
+public struct SiteNotice: Equatable, Sendable {
+    public var title: String
+    public var body: String
+    public var count: Int
+    public var tag: String?
+    public var pageID: Int?
+
+    public init(title: String, body: String, count: Int, tag: String?, pageID: Int?) {
+        self.title = title
+        self.body = body
+        self.count = count
+        self.tag = tag
+        self.pageID = pageID
+    }
+}
+
 public enum InboxWaitingReason: String, Sendable { case question, permission, auth, error, attention }
 
 public enum InboxKind: Equatable, Sendable {
@@ -67,6 +86,8 @@ public enum InboxKind: Equatable, Sendable {
     case approval(InboxApproval)                     // browser approval
     case waiting(InboxWaitingReason)                 // level 1
     case done                                        // level 1
+    /// A favorite's web notification: one per favorite, counted in the tray and panel only.
+    case site(SiteNotice)
 }
 
 public struct InboxEntry: Identifiable, Equatable, Sendable {

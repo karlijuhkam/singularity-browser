@@ -326,6 +326,7 @@ struct InboxCard: View {
         case .permission:
             if let shown = InboxPermissionText(entry) { InboxPermissionBody(shown: shown) }
         case .approval(let approval): InboxApprovalBody(approval: approval)
+        case .site: EmptyView()   // the site card comes with the panel's site section
         }
     }
 }
@@ -819,6 +820,8 @@ private struct InboxStateChip: View {
             InboxChip(text: "permission", tint: .orange)
         case .waiting:
             InboxChip(text: "waiting", tint: .orange)
+        case .site:
+            EmptyView()   // the site card's chip comes with the panel's site section
         }
     }
 }

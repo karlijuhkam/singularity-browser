@@ -466,7 +466,7 @@ extension AppState {
             guard let tabID = entry.tabID, ids.contains(tabID) else { continue }
             let kind: String
             switch entry.kind {
-            case .done: continue
+            case .done, .site: continue   // .site: never in `visible`
             case .question: kind = "question"
             case .permission: kind = "permission"
             case .approval: kind = "approval"
