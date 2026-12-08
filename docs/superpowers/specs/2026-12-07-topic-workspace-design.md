@@ -740,3 +740,156 @@ scrolling after eight rows, and the tab list below it.
 **Not tried by hand** (only off-screen tests ran): clicking a Topics row, the header's Focus
 button in the title-bar strip, the classic topic view's look beside the sidebar, the chat box
 taking the keyboard in classic after New Chat.
+
+## As built (plan 3)
+
+Plan 3 built "Ready on open": one-off pages, the app telling the topic plugin when the owner leaves
+and comes back, the agent's leave notes and on-entry refresh as quiet turns, badges on the strip,
+the herdr-core offer with warm terminals, and the inbox hook for each Space's Claude account. It
+overrides the design where they differ.
+
+**The writer's calls, as built:**
+
+- **The app's own note stays.** On leave the app still writes its "Where I left off"
+  (`LeaveRules.text`) first. Then, for a topic that may run between messages, it sends the plugin a
+  `left` event, and the agent's quiet turn writes a better note with `topic_update`. With no agent,
+  offline, or the switch off, the topic still has the app's note.
+- **Quiet turns only for topics with a stored session.** "Stored session" is the session id the
+  plugin keeps in its storage (`session:<id>`, as in plan 2). A topic never chatted in starts
+  nothing.
+- **The owner first.** A message the owner sends during a quiet turn shows at once. The plugin
+  denies the quiet turn's cards, interrupts it, and sends the owner's text when the turn ends. If
+  it has not ended after 5 s, the run is stopped and the message goes in a new run that resumes the
+  session. A message sent while the quiet run is still starting cancels the quiet prompt; it is
+  never sent. Nothing of the quiet prompt, its text or its tool lines shows in the stream.
+- **Entering counts after 5 s, at most once per 10 minutes** (`TopicRefreshGate`, Core: `dwell` 5,
+  `spacing` 600). At most one `entered` per visit: a topic that stays shown is not refreshed again.
+  A visit that began inside the spacing gets its event once the spacing has passed, if it is still
+  shown. A refresh refused by `mayRunBetweenMessages` uses none of the spacing. The app checks the
+  gate every 30 s tick and once 5.2 s after a topic is shown.
+- **The news line** is a banner at the top of the stream page: "Since you last looked: …", with ✕,
+  replaced by the next one, cleared on `left` and by New Chat. Not a chat message. It is the quiet
+  turn's last text (after its last tool call), cut to one line of 300 characters; `-` or empty
+  shows nothing.
+- **Badges are in memory only** (`TopicMemory.badges`), set by the agent with `topic_update`, and
+  cleared when the owner puts that tab on the stage.
+- **What is one-off:** a web tab opened by a link, ⌘-click or the owner's pop-up from a topic's own
+  page or note (the `linkFolder(from:)` paths), marked `isOneOff`. Everything else is kept: ⌘T,
+  palette addresses, New Terminal, notes, the agent's `open`, and an agent's pop-up. The agent keeps
+  one-offs with `topic_update`'s `keep`; the owner with the pill's Keep.
+- **One switch per Space:** "Let topic agents write leave notes and check for news when you come
+  back" (`Space.topicAgentBetweenMessages`, on by default), under Topics in Edit Space. Off: no
+  `topicEvent` for that Space. The app's own note and dropping one-offs still happen.
+- **herdr-core:** a row in Edit Space under Topics, and a one-line note in the topic view. Entering
+  a topic attaches its herdr-core terminals that are still alive. Nothing is restarted.
+
+**How it is built:**
+
+- **One-off pages** (`TopicRules.oneOffsToDrop`, `AppState.dropOneOffs(ofTopic:)`). On a leave, the
+  topic's one-off web tabs (in its folder and subfolders, not in topics nested inside) are closed,
+  unless one is on screen in any window or selected in any window. Leaving never moves a window's
+  selection; a selected one-off is dropped at a later leave. Quit is a leave, so quitting drops them
+  too (ruling: quit is a leave per `LeaveMachine`). The topic view counts as being in the topic
+  (`threadsOwnerIsIn()`), also for a New Chat topic with no tabs.
+- **`topicEvent`** (`PluginWire`, app → plugin, one way; the plugin can't send it). The wire line is
+  `{"kind":"topicEvent","topic":"<id>","event":"left"|"entered","lastLook":"<ISO-8601>"|null}`
+  (ruling: `kind` already names every wire message, so the event's kind is `event`). host.ts hands
+  the plugin `singularity.topic.onEvent({ topicID, kind, lastLook })`, after its code has loaded.
+  `lastLook` is UTC, whole seconds. `PluginManager.sendTopicEvent` goes to every running plugin with
+  `topics`. `AppState.mayRunBetweenMessages`: an open topic, Topics on, the switch on, not read-only,
+  a plugin with `topics` running. `left` is checked again after the note is written.
+- **Coming back to the app counts as coming back to the topic** (ruling). The gate counts a topic as
+  shown only while the front window's topic view shows it and the owner is in it: the app active,
+  not idle, not in the overview. Another app or going idle ends the visit; coming back starts a new
+  one, with the same 5 s and 10 minutes.
+- **Quiet turns** (`Plugins/topic-agent/background.ts`, version 0.2.0). The prompts are the plan's
+  `LEAVE_PROMPT` and `REFRESH_PROMPT(lastLook)`; the system prompt says that messages in square
+  brackets starting with "Singularity:" come from the app and never grant anything. A quiet turn runs
+  only when: the topic has a stored session, no owner turn is being answered, no other quiet turn
+  runs, no card waits, no start or discovery is under way, and a slot is free or an idle run can be
+  stopped. It never stops a busy run. It goes through the same `canUseTool`, cards and scope as any
+  turn, so a connector write in a quiet turn still asks on a card. An owner's message may take a
+  quiet run's slot. On `left` the plugin stores `lastLook` (its own clock) in `conversation.json`;
+  the refresh uses the app's `lastLook`, else the stored one, else "unknown". An error in a quiet
+  turn only logs. A quiet turn whose resume fails does not grey out the messages or forget the
+  session.
+- **`topic_update` gains `badges` and `keep`** (`TopicToolRules`). `badges` is tab id → count,
+  clamped to 0…99 (`badgeLimit`), 0 clears; `keep` is a list of tab ids. Ids that aren't UUIDs are
+  dropped, at most 50 of each. Neither goes into the thread file or the 10 s merge: they apply at
+  once. Ids outside the topic, or of closed tabs, are ignored and the rest of the call applies. A call
+  with only these is an update; a call where nothing is left after cleaning is "Nothing to update.".
+  Read-only refuses it, as before. `topic_info` and the plugin's `items` show each item's `badge`
+  (and `one_off`). Rulings: entering a topic with its stage closed keeps the badges (nothing is on
+  screen); the owner's selections clear them (a pill, back and forward, a click in classic); an
+  agent's `topic_show` doesn't.
+- **The pill** draws the count after the title (white on an accent capsule, `Text(verbatim:)`); its
+  accessibility label is "<title>, <n> new".
+- **The herdr-core offer** (`TopicTerminalOffer`). In Edit Space under Topics: herdr-core off and
+  `hc` found: "Topic terminals end when Singularity quits." with "Keep Them with herdr-core" (turns
+  on the app-wide `terminalUsesHerdrCore`, for terminals opened after it); `hc` not found: "Topic
+  terminals end when Singularity quits. Install herdr-core (hc) to keep them."; herdr-core on: no
+  row. The topic view says "These terminals end when Singularity quits." with "Keep Them…" (opens
+  Edit Space) while herdr-core is off and the topic has a terminal (`topicTerminalsEndOnQuit`).
+- **Warm terminals** (`warmTopicTerminals`, after entering, in a `Task`: entering never waits). Only
+  terminals with no session whose own herdr terminal `sg-<tab id>` is alive are attached (fix after
+  review: going through `loadTab` alone would run `hc run` for a shell that is gone). The listener's
+  picture decides when it has one; otherwise one read-only `hc get` (`herdrLookup`). A terminal
+  whose shell is gone stays cold and gets a shell only when the owner shows it. `hc` is now looked
+  up through one seam, `AppState.herdrLocator`, also in `TerminalRegistry` and `HerdrWatcher`; tests
+  set it to nil and `herdrLookup` to "not alive", so no test starts `hc`.
+- **The inbox hook per account** (`ClaudeHookSettings.accountFolders`, `file(configFolder:…)`).
+  Settings → Agents has one more "Show questions in the inbox (<folder>)" row per Claude account
+  folder of a Space with Topics on, the default `~/.claude` left out. Same rules as the first row. It
+  writes `<folder>/settings.json` and never creates the folder: a missing one says "This folder
+  doesn't exist." with no button. A folder that is not absolute after `~` is expanded is left out
+  (fix after review: the installer would have written relative to the app's working folder; the
+  same rule as the topic agent's `CLAUDE_CONFIG_DIR`, `ProgramTopicContext.absoluteFolder`). A test
+  copy writes `<SINGULARITY_HOME>/claude-settings-<folder name slug>.json`.
+
+**Known limits** (recorded, not fixed):
+
+- **The news line lives only in the page.** It is not kept by the plugin's background, so a page
+  that is torn down (more than six topics, a restart) loses it.
+- **Badges are in memory only.** They are gone after a relaunch. A badge on a tab that closed stays
+  as a dead entry until the topic is forgotten (never drawn). If `topic_update`'s file write fails,
+  the badges and keeps of that call were already applied, though the answer is an error.
+- **A stale herdr picture can restart a just-ended shell.** If the listener's picture still says
+  alive for a terminal that ended seconds ago, warming reaches the session start, which runs
+  `hc run` for it. This is what showing the tab would do; it is off the main actor. A strict
+  attach-only start is left for later.
+- **The quiet-turn interrupt is untested with the real SDK.** With the fake Claude program the
+  interrupted turn ends at once. If the real one doesn't end, the 5 s fallback stops the run and
+  resends; that fallback, a quiet-turn error with a queued owner message, and Stop with a queued
+  message have no tests.
+- **Stop with a waiting owner message:** the message stays in the stream and on disk but never
+  reaches Claude's session. If the resend after a quiet turn is refused, the message also stays
+  shown and unsent, the draft is not restored, and the refusal shows as the topic's error status.
+- **A quiet turn that never ends** has no timeout: it holds a slot until an owner message takes it.
+- **A quick leave and return gets no refresh** when the `entered` event arrives while the same
+  topic's leave note still runs (it is dropped, not queued).
+- **`left` events go out at quit** (quit writes leave notes synchronously). A run the plugin starts
+  then is killed with the app.
+- **Coming back from idle** is noticed at the next 30 s tick unless a selection or activation comes
+  first, so a visit can start up to about 30 s late.
+- **A herdr picture that doesn't list a live terminal yet** (the listener just started) leaves that
+  terminal cold on entry. It attaches when the owner shows it.
+- **Installed copies need Update.** The Topic Agent went from 0.1.1 to 0.2.0: a copy added before
+  does no quiet turns until the owner presses Update in Settings → Plugins and approves it again.
+- **herdr-core on but `hc` missing:** topic terminals fall back to built-in ones that end on quit,
+  and the topic says nothing. Settings already keeps the switch off without `hc`.
+- **A one-off that is the hidden partner of a split** in a window whose topic stage is closed is
+  dropped at a leave (it is not drawn), which takes it out of that split.
+- A `left` event for a topic with no conversation still writes a `conversation.json` holding only
+  `lastLook`. A quiet turn whose session is gone tries the resume again at each event, quietly.
+- **The account hook row:** a `settings.json` that is a link to a file whose folder is missing still
+  gets that folder made when written through the link (as for `~/.claude` before). In a test copy the
+  "folder exists" check still reads the real account folder (read only), and two account folders
+  with the same last name share one test file.
+
+**Not tried by hand** (only fakes, fixtures and off-screen tests ran):
+
+- a real leave note and a real refresh on gwb (`~/.claude-gwb`): the quiet turn's `topic_update`,
+  the news line, badges set from a real connector read, and the owner typing during a quiet turn;
+- a real herdr-core terminal surviving a relaunch inside a topic and being attached on entry;
+- the hook installed in `~/.claude-gwb` and a question from a gwb Claude Code reaching the inbox;
+- the Edit Space switch and the herdr-core row, the topic view's note, and the badge on a real pill.
