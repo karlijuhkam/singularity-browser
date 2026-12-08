@@ -1085,6 +1085,13 @@ extension AppState {
                     if let index = space.folders.firstIndex(where: { $0.id == folderID }) { space.folders[index].name = title }
                 }
             }
+            // The agent's stage (its leave note's "what comes first") applies on the next entry,
+            // as `topic_show` does: the memory place beats the file's `stage`. Only while no
+            // window shows the topic: the owner's live view is never moved (R-24), and then the
+            // stage is only in the file. `stageOpen` stays as it is.
+            if let stage = update.stage, windowShowingTopic(topicID) == nil {
+                topicMemory.places[topicID, default: TopicPlace()].stageTabID = stage
+            }
             return true
         default: return false
         }

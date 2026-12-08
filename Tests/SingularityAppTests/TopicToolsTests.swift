@@ -535,6 +535,38 @@ extension AppTests {
         #expect(rig.fakes[rig.alphaTerm]?.pasted.isEmpty == true)
     }
 
+    /// Final review #1: `topic_update`'s `stage` (the leave note's "what comes first") applies on
+    /// the next entry while no window shows the topic, as `topic_show` does. While a window still
+    /// shows the topic (a leave by going to another app or idle), the owner's live view wins: the
+    /// memory place is unchanged and the agent's stage is only in the file.
+    @Test func updateStageAppliesOnReturnOnlyWhenNotShown() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let state = rig.state
+        rig.state.topicTools.updateWindow = 0
+        state.setWindowMode(.topics, in: nil)
+        #expect(state.enterTopic(rig.alpha, in: nil) == .entered)
+        state.putOnStage(rig.alphaWeb, in: nil)
+        #expect(state.stageTabID(in: nil) == rig.alphaWeb)
+
+        // Shown: the agent's stage goes to the file, not the owner's live view.
+        let shown = await rig.call("topic_update", ["stage": id(rig.alphaTerm)])
+        #expect(text(shown) == "Saved.", "got \(text(shown))")
+        #expect(state.topicMemory.places[rig.alpha]?.stageTabID == rig.alphaWeb)
+        #expect(state.stageTabID(in: nil) == rig.alphaWeb)
+
+        // Left (the window shows a tab in no topic): the agent's stage is remembered for the return.
+        state.setWindowMode(.classic, in: nil)
+        state.selectTab(rig.classicWeb)
+        #expect(state.windowShowingTopic(rig.alpha) == nil)
+        let left = await rig.call("topic_update", ["stage": id(rig.alphaTerm)])
+        #expect(text(left) == "Saved.", "got \(text(left))")
+        #expect(state.topicMemory.places[rig.alpha]?.stageTabID == rig.alphaTerm)
+        state.setWindowMode(.topics, in: nil)
+        #expect(state.enterTopic(rig.alpha, in: nil) == .entered)
+        #expect(state.stageTabID(in: nil) == rig.alphaTerm)
+    }
+
     /// One predicate with `list_tabs`: a page of the topic on a site the plugin is switched off
     /// for, and a note in the topic, are not the agent's (info leaves them out; show and stage refuse).
     @Test func switchedOffSiteAndNotesStayHidden() async throws {
