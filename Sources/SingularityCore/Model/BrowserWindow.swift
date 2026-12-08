@@ -15,11 +15,11 @@ public struct WindowFrame: Codable, Equatable, Sendable {
     }
 }
 
-/// One browser window as `state.json` keeps it (spec 2026-11-18-multi-window-design.md).
-///
 /// What a window shows in its content area: the classic tab view or the topic view.
 public enum WindowMode: String, Codable, Sendable { case classic, topics }
 
+/// One browser window as `state.json` keeps it (spec 2026-11-18-multi-window-design.md).
+///
 /// Tabs belong to Spaces, never to windows: a window only says which Space it shows, which tab
 /// it has selected in each Space it showed, whether its sidebar is hidden, and where it was.
 /// While a window is the front one, the app's live fields (`AppState.selectedSpaceID`, each

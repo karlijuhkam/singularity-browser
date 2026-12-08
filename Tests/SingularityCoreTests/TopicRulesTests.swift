@@ -103,6 +103,32 @@ import Testing
         #expect(g[0].topics.map(\.title) == ["b", "a"])
     }
 
+    /// Equal move dates: title, then file path, decide (the sort alone is not stable).
+    @Test func groupsTieBreakOnTitleThenPath() {
+        let w = world()
+        func t(_ name: String, _ path: String, _ holder: String?) -> ThreadSummary {
+            var s = topic(name, holder.map { [.holder: $0] } ?? [:], space: w.space, folder: w.folder.id)
+            s.path = path
+            return s
+        }
+        for holder in [nil, "other"] as [String?] {
+            let items = [t("b", "2.md", holder), t("a", "9.md", holder), t("b", "1.md", holder), t("c", "0.md", holder)]
+            for order in [items, items.reversed(), [items[2], items[0], items[3], items[1]]] {
+                let g = TopicRules.groups(order, space: w.space, facts: ThreadFacts())
+                #expect(g[0].topics.map(\.path) == ["9.md", "1.md", "2.md", "0.md"])
+            }
+        }
+    }
+
+    /// "Where I left off" without the plugin: Markdown markers drop out, the words stay.
+    @Test func plainMarkdownDropsMarkers() {
+        #expect(TopicRules.plainMarkdown("*waiting on* **Mart** for `PLAT-7`") == "waiting on Mart for PLAT-7")
+        #expect(TopicRules.plainMarkdown("## Next\n* item one\n- item _two_\n~~old~~ new") == "Next\n- item one\n- item two\nold new")
+        #expect(TopicRules.plainMarkdown("see [the PR](https://x.test/1) and __this__") == "see the PR and this")
+        // Not emphasis: a lone star, a star between spaces, snake_case and arithmetic stay.
+        #expect(TopicRules.plainMarkdown("2 * 3 = 6, my_var_name, a*") == "2 * 3 = 6, my_var_name, a*")
+    }
+
     @Test func stripPutsOneOffLastAndSkipsHome() {
         var w = world()
         let sub = Folder(name: "Sub", parentID: w.folder.id)

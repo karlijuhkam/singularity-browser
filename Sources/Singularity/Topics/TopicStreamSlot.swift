@@ -60,7 +60,7 @@ struct TopicStreamSlot: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(verbatim: "Where I left off")
                     .font(.headline)
-                // Written by anyone who can write the file: shown as text, never parsed.
+                // Written by anyone who can write the file: shown as plain text, never rendered.
                 Text(verbatim: Self.leftOff(topic))
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
@@ -75,7 +75,9 @@ struct TopicStreamSlot: View {
         // Without the "*<date> · written by Singularity*" stamp line, as the overview's second line.
         let lines = (topic?.leftOff ?? "").split(separator: "\n", omittingEmptySubsequences: false)
             .filter { !OverviewModel.isStampLine($0.trimmingCharacters(in: .whitespaces)) }
-        let text = InboxText.cleanBlock(lines.joined(separator: "\n"), limit: 4000).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Markdown markers (`*…*`, `**`, `#`) dropped: drawn as plain text, never parsed.
+        let plain = TopicRules.plainMarkdown(lines.joined(separator: "\n"))
+        let text = InboxText.cleanBlock(plain, limit: 4000).trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? "Nothing written yet." : text
     }
 }

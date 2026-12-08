@@ -57,14 +57,45 @@ public enum TopicRules {
         }
         return TopicGroupKind.allCases.compactMap { kind in
             guard let items = buckets[kind], !items.isEmpty else { return nil }
+            // Equal moves: title, then the file's path, so the order never depends on the input's.
+            func tie(_ a: Item, _ b: Item) -> Bool {
+                a.t.title != b.t.title ? a.t.title < b.t.title : a.t.path < b.t.path
+            }
             let ordered: [Item]
             if kind == .waitingOnYou {
-                ordered = items.sorted { a, b in a.needsYou != b.needsYou ? a.needsYou : a.move < b.move }
+                ordered = items.sorted { a, b in
+                    if a.needsYou != b.needsYou { return a.needsYou }
+                    return a.move != b.move ? a.move < b.move : tie(a, b)
+                }
             } else {
-                ordered = items.sorted { $0.move > $1.move }
+                ordered = items.sorted { a, b in a.move != b.move ? a.move > b.move : tie(a, b) }
             }
             return TopicGroup(kind: kind, topics: ordered.map(\.t))
         }
+    }
+
+    /// Markdown as plain text, for the topic's "Where I left off" when no plugin draws it: headings'
+    /// `#`, emphasis (`*x*`, `**x**`, `_x_`, `__x__`, `~~x~~`), code ticks and link targets
+    /// (`[text](url)` → text) drop out; a `*` or `+` bullet becomes `-`. Words are never removed, and a
+    /// marker that isn't one (`2 * 3`, `snake_case`) stays. The result is still untrusted text.
+    public static func plainMarkdown(_ text: String) -> String {
+        let rules: [(String, String)] = [
+            (#"(?m)^[ \t]{0,3}#{1,6}[ \t]+"#, ""),
+            (#"(?m)^([ \t]*)[*+][ \t]+"#, "$1- "),
+            (#"\[([^\]\n]+)\]\([^)\n]*\)"#, "$1"),
+            (#"\*\*(?=\S)([^\n]*?\S)\*\*"#, "$1"),
+            (#"(?<![\w])__(?=\S)([^\n]*?\S)__(?![\w])"#, "$1"),
+            (#"~~(?=\S)([^\n]*?\S)~~"#, "$1"),
+            (#"(?<![\w*])\*(?=[^\s*])([^\n*]*?[^\s*])?\*(?![\w*])"#, "$1"),
+            (#"(?<![\w])_(?=[^\s_])([^\n_]*?[^\s_])?_(?![\w])"#, "$1"),
+            (#"`([^`\n]+)`"#, "$1"),
+        ]
+        var result = text
+        for (pattern, template) in rules {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            result = regex.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: template)
+        }
+        return result
     }
 
     /// The folder's tabs (and its subfolders') in sidebar order, kept ones first, one-off last.
