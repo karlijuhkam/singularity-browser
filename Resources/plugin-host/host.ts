@@ -36,6 +36,9 @@
 //                   {"kind":"ask","text":"…","space":{"slug":"work","name":"Work"}}  (needs permissions.ask; space is null
 //                                                                                 where the Space isn't switched on for the plugin)
 //                   {"kind":"topicChanged","topic":"<uuid>","items":[…]}       (needs permissions.topics: a topic's strip changed)
+//                   {"kind":"topicEvent","topic":"<uuid>","event":"left"|"entered","lastLook":"<ISO-8601>"|null}
+//                                                                                (needs permissions.topics: the owner left a topic
+//                                                                                 or came back to it; a hint, no reply)
 //   plugin -> app   {"kind":"reply","requestID":1,"payload":…}
 //                   {"kind":"runCommand","callID":1,"command":"op","arguments":["item","list"]}
 //                   {"kind":"log","level":"info","message":"…"}
@@ -315,6 +318,11 @@ const storage = Object.freeze({
 //   onChange(cb)          → cb({ topicID, items }) when a strip of a topic whose page the plugin shows
 //                           changes (a tab added or closed, a title, a terminal's state); at most 4 a
 //                           second per topic, the newest state last.
+//   onEvent(cb)           → cb({ topicID, kind: "left" | "entered", lastLook }) when the owner left a topic
+//                           (its leave note was written) or came back to it (shown 5 s, at most once in
+//                           10 minutes); lastLook is when the owner last left it (ISO-8601) or null. Only
+//                           for an open topic in a Space with Topics on and its "between messages" switch
+//                           on, not read-only. A hint: nothing is answered.
 // All of it comes from pages, terminals and the account: untrusted text, to be drawn as text only.
 //
 // Backpressure: the app sends at most about 1 MB of output that the plugin hasn't read yet. stdout
@@ -572,6 +580,17 @@ const topic = Object.freeze({
     if (typeof handler !== "function") throw new TypeError("topic.onChange needs a function");
     topicChangeHandler = handler;
   },
+
+  /**
+   * Called with `{ topicID, kind, lastLook }` when the owner left a topic ("left": its leave note
+   * was written) or came back to it ("entered"). `lastLook` is when the owner last left it, as
+   * ISO-8601, or null. One-way: a hint, nothing is sent back.
+   */
+  onEvent(handler: (event: TopicEvent) => void): void {
+    if (!reach.topics) throw new Error("needs the topics permission");
+    if (typeof handler !== "function") throw new TypeError("topic.onEvent needs a function");
+    topicEventHandler = handler;
+  },
 });
 
 // ---- The `singularity` API --------------------------------------------------------------------
@@ -610,6 +629,9 @@ let frontChangeHandler: ((front: FrontTab | null) => void) | null = null;
 type Ask = { text: string; space: { slug: string; name: string } | null };
 let askHandler: ((ask: Ask) => void) | null = null;
 let topicChangeHandler: ((change: { topicID: string; items: unknown[] }) => void) | null = null;
+/** The owner left a topic or came back to it (`singularity.topic.onEvent`). */
+type TopicEvent = { topicID: string; kind: "left" | "entered"; lastLook: string | null };
+let topicEventHandler: ((event: TopicEvent) => void) | null = null;
 
 /** Asks the app for one of the small things a permission allows; resolves with `{ ok, error? }`. */
 function requestApp(name: "openTerminal" | "notify", payload: unknown): Promise<AppAnswer> {
@@ -861,6 +883,18 @@ function handleLine(line: string): void {
         topicChangeHandler({ topicID: message.topic, items: message.items });
       } catch (error) {
         log("error", ["topic.onChange handler threw: " + describeError(error)]);
+      }
+    });
+  } else if (message.kind === "topicEvent") {
+    // Like frontChanged: wait for the plugin's top-level code, so a handler registered there gets it.
+    void pluginLoaded.then(() => {
+      if (!topicEventHandler || typeof message.topic !== "string") return;
+      if (message.event !== "left" && message.event !== "entered") return;
+      const lastLook = typeof message.lastLook === "string" ? message.lastLook : null;
+      try {
+        topicEventHandler({ topicID: message.topic, kind: message.event, lastLook });
+      } catch (error) {
+        log("error", ["topic.onEvent handler threw: " + describeError(error)]);
       }
     });
   } else if (message.kind === "ask") {

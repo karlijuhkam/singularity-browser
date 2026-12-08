@@ -109,6 +109,12 @@ final class AppState {
     /// Every 30 s: the machine's away timers and the idle check. Tests stop it and call
     /// `threadLeaveTick` by hand.
     @ObservationIgnored var leaveTimer: Timer?
+    /// The on-entry refresh's clock (Core's `TopicRefreshGate`): which topic the front window's
+    /// topic view shows and since when, and when each topic's last `entered` event went out.
+    @ObservationIgnored var topicRefreshGate = TopicRefreshGate()
+    /// The one check 5 s after a topic is entered (the 30 s tick is too coarse for the dwell);
+    /// replaced by the next entry. Tests call `checkTopicRefresh` by hand instead.
+    @ObservationIgnored var topicRefreshCheck: Task<Void, Never>?
     /// The leave notes written last (tests await it).
     @ObservationIgnored var leaveWrite: Task<Void, Never>?
     /// Seconds since the last key press, click or mouse move anywhere in this login session

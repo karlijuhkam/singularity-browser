@@ -114,6 +114,14 @@ extension AppState {
         }
         if stopsAgents { plugins.stopTopicPrograms(spaceID: spaceID) }
         switchOffAssistantForOtherAccounts()
+        syncTopicRefreshGate()
+    }
+
+    /// Edit Space's "Let topic agents write leave notes and check for news when you come back".
+    /// Nothing is written when it didn't change.
+    func setTopicAgentBetweenMessages(_ on: Bool, spaceID: UUID) {
+        guard let current = space(spaceID), current.topicAgentBetweenMessages != on else { return }
+        mutateSpace(spaceID) { $0.topicAgentBetweenMessages = on }
     }
 
     /// Edit Space's "Connectors for topics" (R-38): a checkbox for each connector a topic plugin

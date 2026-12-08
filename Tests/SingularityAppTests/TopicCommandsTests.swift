@@ -141,6 +141,18 @@ extension AppTests {
         #expect(f.work.topicConnectors.isEmpty)
     }
 
+    @Test func editSpaceSavesBetweenMessagesSwitch() throws {
+        let f = try base.make(topicsEnabled: true)
+        defer { base.finish(f) }
+        #expect(f.work.topicAgentBetweenMessages)
+        f.state.setTopicAgentBetweenMessages(false, spaceID: f.workID)
+        #expect(f.work.topicAgentBetweenMessages == false)
+        // The other Topics fields are untouched.
+        #expect(f.work.topicsEnabled)
+        f.state.setTopicAgentBetweenMessages(true, spaceID: f.workID)
+        #expect(f.work.topicAgentBetweenMessages)
+    }
+
     /// R-38: Edit Space's connector list is built from what a topic plugin reported for the Space's
     /// account (name + URL), checked where the Space already stores that URL; every other stored
     /// pattern stays in the free text. Nothing reported: no rows, and the hint shows.

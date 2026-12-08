@@ -441,7 +441,7 @@ public final class PluginProcess: @unchecked Sendable {
                 send(.reply(requestID: requestID, payload: .object(["ok": .bool(false), "error": .string("not available")])))
             }
         case .pageMessage, .commandResult, .panelMessage, .programStarted, .programFailed, .programOutput, .programExit,
-             .frontChanged, .topicChanged:
+             .frontChanged, .topicChanged, .topicEvent:
             let line = (try? JSONEncoder().encode(message)).map { String(decoding: $0.prefix(200), as: UTF8.self) } ?? ""
             log("error", "ignored a message the app sends, not the plugin: \(line)")
         case .ask:

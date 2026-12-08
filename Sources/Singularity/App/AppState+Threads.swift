@@ -297,6 +297,8 @@ extension AppState {
         // Input came back since the idle leave: the owner may be in a thread again.
         if leaveIdle, secondsSinceInput() < LeaveMachine.idle { leaveIdle = false }
         handleLeave(.inThreads(threadsOwnerIsIn(), goneTo: overview.lastGo))
+        // The on-entry refresh hears the same changes: the topic the front window shows.
+        syncTopicRefreshGate()
     }
 
     /// Another app came to the front: the away count starts for the threads the owner was in.
@@ -314,6 +316,7 @@ extension AppState {
             feedThreadLeaves()
         }
         handleLeave(.tick)
+        checkTopicRefresh()
     }
 
     /// The app is quitting: a leave at once, written before this returns (a task started while
@@ -322,6 +325,8 @@ extension AppState {
     func threadsWillQuit() {
         leaveTimer?.invalidate()
         leaveTimer = nil
+        topicRefreshCheck?.cancel()
+        topicRefreshCheck = nil
         let due = leaveMachine.handle(.quit, now: threads.now())
         writeLeaveNotes(due, synchronously: true)
     }
@@ -372,13 +377,27 @@ extension AppState {
             }
             patches.append((id, patch))
         }
+        // The topic plugin hears of each leave after the app's own note is written, with the look
+        // before the visit that just ended (taken now, before anything moves on).
+        let looks = patches.map { (id: $0.0, look: topicRefreshGate.lookBeforeVisit($0.0)) }
         if synchronously {
             for (id, patch) in patches { threads.applyNow(patch, to: id) }
+            sendLeftEvents(looks)
             return
         }
         let threads = self.threads
-        leaveWrite = Task {
+        leaveWrite = Task { [weak self] in
             for (id, patch) in patches { _ = await threads.apply(patch, to: id) }
+            self?.sendLeftEvents(looks)
+        }
+    }
+
+    /// `left` for each topic whose leave note was just written and that may run between the owner's
+    /// messages now (checked after the write: the switch or the plugin may have changed meanwhile).
+    private func sendLeftEvents(_ looks: [(id: UUID, look: Date?)]) {
+        for (id, look) in looks {
+            guard let thread = threads.threads.first(where: { $0.id == id }), mayRunBetweenMessages(thread) else { continue }
+            plugins.sendTopicEvent(.left, topic: id, lastLook: look)
         }
     }
 

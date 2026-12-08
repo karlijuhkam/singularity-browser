@@ -67,6 +67,12 @@ public enum PluginWire: Codable, Equatable, Sendable {
     /// A topic's strip changed (`singularity.topic.onChange`, `permissions.topics`): `topic` is the
     /// topic's id (a UUID string), `items` what `singularity.topic.items` would answer now. One-way.
     case topicChanged(topic: String, items: JSONValue)
+    /// The owner left a topic (its leave note was written) or came back to it (`TopicRefreshGate`),
+    /// for a plugin with `permissions.topics` (`singularity.topic.onEvent`). `topic` is the topic's id
+    /// (a UUID string), `lastLook` when the owner last left it (ISO-8601, null if never). One-way:
+    /// a hint, the plugin sends no reply. On the line the event's kind is `"event"` (`"kind"` names
+    /// the message): `{"kind":"topicEvent","topic":"…","event":"left","lastLook":null}`.
+    case topicEvent(topic: String, kind: TopicEventKind, lastLook: Date?)
 
     // Plugin to app
     case reply(requestID: Int, payload: JSONValue)
@@ -106,7 +112,7 @@ public enum PluginWire: Codable, Equatable, Sendable {
     private enum Key: String, CodingKey {
         case kind, requestID, tabID, frameHost, payload, callID, result, command, arguments, level, message, name
         case programID, program, environment, data, signal, status, reason, bytes, topic
-        case text, space, items
+        case text, space, items, event, lastLook
     }
 
     public init(from decoder: Decoder) throws {
@@ -177,6 +183,11 @@ public enum PluginWire: Codable, Equatable, Sendable {
         case "topicChanged":
             self = .topicChanged(topic: try c.decode(String.self, forKey: .topic),
                                  items: try c.decodeIfPresent(JSONValue.self, forKey: .items) ?? .array([]))
+        case "topicEvent":
+            let look = try c.decodeIfPresent(String.self, forKey: .lastLook)
+            self = .topicEvent(topic: try c.decode(String.self, forKey: .topic),
+                               kind: try c.decode(TopicEventKind.self, forKey: .event),
+                               lastLook: try look.map { try Date($0, strategy: .iso8601) })
         case "frontRequest":
             self = .frontRequest(requestID: try c.decode(Int.self, forKey: .requestID))
         case "browserServerRequest":
@@ -279,6 +290,13 @@ public enum PluginWire: Codable, Equatable, Sendable {
             try c.encode("topicChanged", forKey: .kind)
             try c.encode(topic, forKey: .topic)
             try c.encode(items, forKey: .items)
+        case let .topicEvent(topic, kind, lastLook):
+            // `lastLook` is always present (null when the owner never left the topic).
+            try c.encode("topicEvent", forKey: .kind)
+            try c.encode(topic, forKey: .topic)
+            try c.encode(kind, forKey: .event)
+            // ISO-8601 in UTC, whole seconds ("2027-01-15T08:00:00Z").
+            try c.encode(lastLook.map { $0.formatted(.iso8601) }, forKey: .lastLook)
         case let .frontRequest(requestID):
             try c.encode("frontRequest", forKey: .kind)
             try c.encode(requestID, forKey: .requestID)

@@ -635,6 +635,23 @@ final class PluginManager {
         supervisor.send(.topicChanged(topic: topic.uuidString.lowercased(), items: items))
     }
 
+    /// Tests: receives what `sendTopicEvent` would send, instead of the plugins, when set.
+    @ObservationIgnored var topicEventSink: ((TopicEventKind, UUID, Date?) -> Void)?
+
+    /// `singularity.topic.onEvent`: the owner left `topic` or came back to it. To every running,
+    /// approved plugin with `topics` (`pluginsWithTopicCards`); one-way, nothing waits for it. The
+    /// caller (`AppState.sendTopicEventIfAllowed`) has checked the topic and the Space.
+    func sendTopicEvent(_ kind: TopicEventKind, topic: UUID, lastLook: Date?) {
+        if let topicEventSink {
+            topicEventSink(kind, topic, lastLook)
+            return
+        }
+        let message = PluginWire.topicEvent(topic: topic.uuidString.lowercased(), kind: kind, lastLook: lastLook)
+        for id in pluginsWithTopicCards() {
+            supervisors[id]?.send(message)
+        }
+    }
+
     /// A card given less than a second ago for this plugin and tab (`TopicCards.CardMemo`).
     func recentTopicCard(_ id: String, tab: UUID) -> JSONValue? {
         topicCardMemos[id]?.recent(tab, now: now())

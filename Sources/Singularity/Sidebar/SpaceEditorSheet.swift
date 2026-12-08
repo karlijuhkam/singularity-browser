@@ -17,6 +17,7 @@ struct SpaceEditorSheet: View {
     @State private var agentInspection = false
     @State private var projects: [Project] = []
     @State private var topicsEnabled = false
+    @State private var topicAgentBetweenMessages = true
     @State private var claudeFolder = ""
     @State private var connectors = TopicConnectorChecklist(reported: [], stored: [])
 
@@ -43,6 +44,8 @@ struct SpaceEditorSheet: View {
                     }
                 }
                 if topicsEnabled {
+                    Toggle("Let topic agents write leave notes and check for news when you come back",
+                           isOn: $topicAgentBetweenMessages)
                     if state.topicAgentNeedsSetup {
                         // Without it a topic has no chat: offered where Topics is switched on.
                         TopicAgentOffer(explains: false)
@@ -151,6 +154,7 @@ struct SpaceEditorSheet: View {
                 agentInspection = existing.agentInspection
                 projects = existing.projects
                 topicsEnabled = existing.topicsEnabled
+                topicAgentBetweenMessages = existing.topicAgentBetweenMessages
                 claudeFolder = existing.claudeConfigFolder ?? ""
                 connectors = state.topicConnectorChecklist(spaceID: existing.id)
             } else {
@@ -172,6 +176,7 @@ struct SpaceEditorSheet: View {
             state.setAgentInspection(agentInspection, spaceID: existing.id)
             state.setProjects(projects, spaceID: existing.id)
             state.setTopicSettings(spaceID: existing.id, enabled: topicsEnabled, claudeFolder: claudeFolder, connectors: connectors)
+            state.setTopicAgentBetweenMessages(topicAgentBetweenMessages, spaceID: existing.id)
         } else {
             let space = state.createSpace(name: trimmed, colorHex: colorHex, workingDirectory: workingDirectory,
                                           agentsEnabled: agentsEnabled, agentPolicy: agentPolicy)
@@ -179,6 +184,7 @@ struct SpaceEditorSheet: View {
             state.setAgentInspection(agentInspection, spaceID: space.id)
             state.setProjects(projects, spaceID: space.id)
             state.setTopicSettings(spaceID: space.id, enabled: topicsEnabled, claudeFolder: claudeFolder, connectors: connectors)
+            state.setTopicAgentBetweenMessages(topicAgentBetweenMessages, spaceID: space.id)
         }
         dismiss()
     }

@@ -177,6 +177,30 @@ import Testing
         #expect(try JSONDecoder().decode(PluginWire.self, from: line) == message)
     }
 
+    @Test func topicEventTravelsOnTheWire() throws {
+        let topic = UUID().uuidString.lowercased()
+        func line(_ m: PluginWire) throws -> String { String(decoding: try JSONEncoder().encode(m), as: UTF8.self) }
+        func object(_ m: PluginWire) throws -> [String: Any] {
+            try #require(JSONSerialization.jsonObject(with: try JSONEncoder().encode(m)) as? [String: Any])
+        }
+        let left = PluginWire.topicEvent(topic: topic, kind: .left, lastLook: nil)
+        let o1 = try object(left)
+        #expect(o1.count == 4)
+        #expect(o1["kind"] as? String == "topicEvent")
+        #expect(o1["topic"] as? String == topic)
+        #expect(o1["event"] as? String == "left")
+        #expect(o1["lastLook"] is NSNull)
+        #expect(try line(left).contains(#""lastLook":null"#))
+        #expect(try JSONDecoder().decode(PluginWire.self, from: JSONEncoder().encode(left)) == left)
+
+        let look = Date(timeIntervalSince1970: 1_800_000_000)   // 2027-01-15T08:00:00Z
+        let entered = PluginWire.topicEvent(topic: topic, kind: .entered, lastLook: look)
+        let o2 = try object(entered)
+        #expect(o2["event"] as? String == "entered")
+        #expect(o2["lastLook"] as? String == "2027-01-15T08:00:00Z")
+        #expect(try JSONDecoder().decode(PluginWire.self, from: JSONEncoder().encode(entered)) == entered)
+    }
+
     @Test func topicProgramDirectory() throws {
         let fm = FileManager.default
         let home = fm.temporaryDirectory.appending(path: "sg-tc-\(UUID().uuidString.prefix(8))").path

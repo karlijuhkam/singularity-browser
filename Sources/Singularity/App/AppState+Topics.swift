@@ -489,6 +489,60 @@ extension AppState {
                 self.stateFileDirty = true
             }
             self.scheduleSave()
+            // A window that showed it no longer does: the topic is left.
+            self.syncTopicRefreshGate()
+        }
+    }
+
+    // MARK: - Telling the topic plugin: the owner leaves and comes back
+
+    /// May the topic's agent run between the owner's messages (a leave note, the on-entry refresh)?
+    /// Only for an open topic on a folder of a Space with Topics on, whose "between messages" switch
+    /// is on and whose policy is not read-only, while a plugin with `topics` runs.
+    func mayRunBetweenMessages(_ topic: ThreadSummary) -> Bool {
+        guard !Self.isClosed(topic), topicProgramContext(topic.id) != nil,
+              case .resolved(let spaceID, _) = topic.pointer, let space = space(spaceID),
+              space.topicAgentBetweenMessages, space.agentPolicy != .readOnly else { return false }
+        return !plugins.pluginsWithTopicCards().isEmpty
+    }
+
+    /// The topic the front window's topic view shows (focus, or classic showing a topic); nil otherwise.
+    private func frontShownTopicID() -> UUID? {
+        guard showsTopicView(in: frontWindowID) else { return nil }
+        return selectedTopic(in: frontWindowID)?.id
+    }
+
+    /// Tells the gate which topic the front window shows now: the one it showed before is left,
+    /// the new one entered, with one check `TopicRefreshGate.dwell` later. Called with the leave
+    /// machine (`feedThreadLeaves`: entering, classic's topic view on and off, a selection, the
+    /// overview), after a topic closes, when Topics change, and at every tick. Nothing when unchanged.
+    func syncTopicRefreshGate() {
+        let shown = frontShownTopicID()
+        let previous = topicRefreshGate.shownTopic
+        guard shown != previous else { return }
+        let now = threads.now()
+        if let previous { topicRefreshGate.left(previous, at: now) }
+        topicRefreshCheck?.cancel()
+        topicRefreshCheck = nil
+        guard let shown else { return }
+        topicRefreshGate.entered(shown, at: now)
+        // A little past the dwell, so the clock has surely moved on by then.
+        topicRefreshCheck = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(TopicRefreshGate.dwell + 0.2))
+            guard !Task.isCancelled else { return }
+            self?.checkTopicRefresh()
+        }
+    }
+
+    /// The on-entry refresh: `entered` for the topic shown long enough and not too recently
+    /// refreshed (`TopicRefreshGate.due`), if it may run between messages. Asked only for that topic,
+    /// so a topic that may not run uses none of its spacing. Never waits on the plugin.
+    func checkTopicRefresh() {
+        syncTopicRefreshGate()
+        guard let shown = topicRefreshGate.shownTopic,
+              let topic = threads.threads.first(where: { $0.id == shown }), mayRunBetweenMessages(topic) else { return }
+        for id in topicRefreshGate.due(now: threads.now()) {
+            plugins.sendTopicEvent(.entered, topic: id, lastLook: topicRefreshGate.lastLook(id))
         }
     }
 

@@ -13,7 +13,8 @@ private let echoProgram = repoRoot.appending(path: "Tests/SingularityCoreTests/F
 /// A plugins folder with "topicfix" (`topics`, `browser`, a panel, the program `fixture` =
 /// `echo-program.sh`). Its background starts the fixture for a topic when its page asks
 /// (`{start: {mode, topic}}`, always asking for `CLAUDE_CONFIG_DIR=/plugin/chose/this`) and keeps
-/// what each program printed, its error and its exit for `{read: id}`.
+/// what each program printed, its error and its exit for `{read: id}`; `{events: true}` answers
+/// the `singularity.topic.onEvent` events it heard.
 private struct TopicPluginWorkspace {
     static let id = "topicfix"
     let root: URL
@@ -39,6 +40,8 @@ private struct TopicPluginWorkspace {
             import { singularity } from "singularity";
             let next = 1;
             const runs = new Map<number, { text: string; error: string | null; exit: unknown }>();
+            const events: unknown[] = [];
+            singularity.topic.onEvent((e) => { events.push(e); });
             singularity.onPageMessage(async ({ payload }) => {
               const p = payload as any;
               if (p && p.start) {
@@ -53,6 +56,7 @@ private struct TopicPluginWorkspace {
                 program.stdout.on("data", (chunk: Buffer) => { run.text += chunk.toString(); });
                 return { id };
               }
+              if (p && p.events) return events;
               if (p && typeof p.read === "number") {
                 const run = runs.get(p.read);
                 return run ? { text: run.text, error: run.error, exit: run.exit } : null;
@@ -319,6 +323,135 @@ struct TopicProgramTests {
         #expect(await read(rig, b).exited == false)
         // A closed topic is no topic: a new start is refused.
         #expect(try await finished(rig, try await start(rig, "echo", topic: rig.alpha)).error == "not a topic")
+    }
+
+    // MARK: - The topic plugin hears when the owner leaves and comes back (plan 3, Task 2)
+
+    /// A clock the app's closures read, and what `sendTopicEvent` was given.
+    @MainActor final class EventLog {
+        var now = TopicProgramTests.clock
+        var events: [(kind: TopicEventKind, topic: UUID, lastLook: Date?)] = []
+        func at(_ seconds: TimeInterval) -> Date { TopicProgramTests.clock.addingTimeInterval(seconds) }
+        func move(to seconds: TimeInterval) { now = at(seconds) }
+    }
+
+    private func recordEvents(_ rig: Rig) -> EventLog {
+        let log = EventLog()
+        rig.state.threads.now = { log.now }
+        rig.state.secondsSinceInput = { 1 }
+        rig.manager.topicEventSink = { kind, topic, look in log.events.append((kind, topic, look)) }
+        return log
+    }
+
+    /// The leave note due for a topic: one `left` for it, after the note, with the look before the
+    /// visit that just ended.
+    @Test func leaveSendsLeftEvent() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let log = recordEvents(rig)
+        #expect(rig.state.enterTopic(rig.alpha, in: nil) == .entered)
+        log.move(to: 10)
+        rig.state.enterTopic(rig.beta, in: nil)          // alpha left at +10
+        log.move(to: 20)
+        rig.state.enterTopic(rig.alpha, in: nil)
+        log.move(to: 30)
+        rig.state.enterTopic(rig.beta, in: nil)          // alpha left again at +30
+        rig.state.writeLeaveNotes([rig.alpha], synchronously: false)
+        await rig.state.leaveWrite?.value
+        #expect(log.events.count == 1)
+        #expect(log.events.first?.kind == .left)
+        #expect(log.events.first?.topic == rig.alpha)
+        #expect(log.events.first?.lastLook == log.at(10))
+        // The app's own note was written first.
+        let text = try String(contentsOf: rig.appRoot.appending(path: "threads/alpha.md"), encoding: .utf8)
+        #expect(text.lowercased().contains("left off"))
+        // A thread that is not a topic sends nothing.
+        rig.state.writeLeaveNotes([rig.plain], synchronously: false)
+        await rig.state.leaveWrite?.value
+        #expect(log.events.count == 1)
+    }
+
+    /// Entering sends `entered` only after the topic was shown 5 s, never for topics stepped
+    /// through, and not again within 10 minutes.
+    @Test func enterSendsEnteredAfterDwell() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let log = recordEvents(rig)
+        rig.state.enterTopic(rig.alpha, in: nil)
+        log.move(to: 1)
+        rig.state.enterTopic(rig.beta, in: nil)
+        log.move(to: 2)
+        rig.state.enterTopic(rig.alpha, in: nil)
+        log.move(to: 4)
+        rig.state.threadLeaveTick()
+        #expect(log.events.isEmpty)
+        log.move(to: 7)
+        rig.state.threadLeaveTick()
+        #expect(log.events.count == 1)
+        #expect(log.events.first?.kind == .entered)
+        #expect(log.events.first?.topic == rig.alpha)
+        #expect(log.events.first?.lastLook == log.at(1))
+        log.move(to: 60)
+        rig.state.checkTopicRefresh()
+        #expect(log.events.count == 1)
+        // Beta was never shown 5 s: nothing for it.
+        #expect(!log.events.contains { $0.topic == rig.beta })
+    }
+
+    /// Nothing with the Space's switch off, in a read-only Space, or with no plugin running.
+    @Test func noEventWhenOffReadOnlyOrNoPlugin() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let log = recordEvents(rig)
+        rig.state.setTopicAgentBetweenMessages(false, spaceID: rig.workID)
+        rig.state.enterTopic(rig.alpha, in: nil)
+        log.move(to: 6)
+        rig.state.threadLeaveTick()
+        rig.state.writeLeaveNotes([rig.alpha], synchronously: false)
+        await rig.state.leaveWrite?.value
+        #expect(log.events.isEmpty)
+
+        rig.state.setTopicAgentBetweenMessages(true, spaceID: rig.workID)
+        rig.state.mutateSpace(rig.workID) { $0.agentPolicy = .readOnly }
+        rig.state.threadLeaveTick()
+        rig.state.writeLeaveNotes([rig.alpha], synchronously: false)
+        await rig.state.leaveWrite?.value
+        #expect(log.events.isEmpty)
+
+        // Allowed again: the refresh refused before used none of its spacing.
+        rig.state.mutateSpace(rig.workID) { $0.agentPolicy = .ask }
+        rig.state.threadLeaveTick()
+        #expect(log.events.count == 1)
+
+        rig.manager.terminateAll()
+        log.move(to: 700)
+        rig.state.enterTopic(rig.beta, in: nil)
+        log.move(to: 710)
+        rig.state.threadLeaveTick()
+        rig.state.writeLeaveNotes([rig.alpha], synchronously: false)
+        await rig.state.leaveWrite?.value
+        #expect(log.events.count == 1)
+    }
+
+    /// The real host hands the event to `singularity.topic.onEvent` as `{ topicID, kind, lastLook }`.
+    @Test func topicEventReachesTheHost() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        rig.manager.sendTopicEvent(.entered, topic: rig.alpha, lastLook: Self.clock)
+        rig.manager.sendTopicEvent(.left, topic: rig.beta, lastLook: nil)
+        var heard: [JSONValue] = []
+        let deadline = ContinuousClock.now + .seconds(10)
+        while heard.count < 2, ContinuousClock.now < deadline {
+            if case .array(let list)? = await rig.manager.sendFromPanel(pluginID: id, payload: .object(["events": .bool(true)])) {
+                heard = list
+            }
+            if heard.count < 2 { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        try #require(heard.count == 2)
+        #expect(heard[0] == .object(["topicID": .string(rig.alpha.uuidString.lowercased()), "kind": .string("entered"),
+                                     "lastLook": .string("2027-01-15T08:00:00Z")]))
+        #expect(heard[1] == .object(["topicID": .string(rig.beta.uuidString.lowercased()), "kind": .string("left"),
+                                     "lastLook": .null]))
     }
 
     @Test func topicPIDOverrideStandsInForPrograms() {
