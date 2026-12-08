@@ -590,3 +590,26 @@ The correction above is built (`AppState+Focus`). It overrides the design where 
 **Not tried by hand** (only off-screen tests ran): clicking Back to Classic in the title-bar strip,
 the Focus button inside a folder row (a List row that also folds on click), the chat box taking
 the keyboard after New Chat, and how the classic folder marks look.
+
+## Owner correction 2: topics are topics in classic too (2026-12-08, after 0.24.0)
+
+**owner:** "topics should behave as topics in classic as well, not ordinary folders anymore; focus is
+separate: a mode where all the open tabs are out of the way". Shown two prototypes; the owner chose
+**A**:
+
+- **Classic sidebar:** a **Topics** section at the top lists the Space's open topics, one row each
+  (chat glyph, title, state dot), never expanded. A topic's folder and its tabs are **not** listed in
+  the classic tab list any more (they are the topic's items, on its strip). Other folders and tabs
+  are unchanged.
+- **Selecting a topic row in classic** shows the topic view in the main area, with the classic
+  sidebar still there: header (title, waiting-on, **Focus** button), strip, stream and stage, exactly
+  as in focus. Selecting an ordinary tab in the sidebar leaves the topic view and shows that tab.
+- **Focus** is the same topic view with the sidebar and everything else hidden (0.24.0 focus). Back to
+  Classic returns to classic **with the topic still shown** (its row selected), not to an expanded
+  folder.
+- In the classic topic view, new tabs / ⌘T / links from its pages stay in the topic and go on its
+  stage, as in focus.
+- **New Chat** makes the topic and shows it where the owner is: in classic it is selected in the
+  classic topic view (chat box focused); in focus it is entered in focus. (Builder's call, approved
+  with A: the owner asked for chat first, focus as a separate step.)
+- "Make Topic" on an ordinary folder still exists; from then on that folder shows as a topic row.
