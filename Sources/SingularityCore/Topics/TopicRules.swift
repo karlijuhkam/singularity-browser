@@ -118,7 +118,7 @@ public enum TopicRules {
     /// it), never one in `onScreen`. A terminal, note or other kind is never dropped, even if
     /// marked. In the Space's tab order.
     public static func oneOffsToDrop(folderID: UUID, space: Space, onScreen: Set<UUID>,
-                                     otherTopicFolders: Set<UUID> = []) -> [UUID] {
+                                     otherTopicFolders: Set<UUID>) -> [UUID] {
         let scope = TopicScope.tabIDs(topicFolder: folderID, space: space, otherTopicFolders: otherTopicFolders)
         return space.tabs.filter { tab in
             guard tab.isOneOff, scope.contains(tab.id), !onScreen.contains(tab.id), case .web = tab.kind else { return false }

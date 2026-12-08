@@ -218,8 +218,10 @@ extension AppTests {
         #expect(f.state.topicStrip(in: nil).allSatisfy { !$0.isOneOff })
     }
 
-    /// A badge the topic's agent set is drawn on its pill: the number after the title, and the
-    /// pill's accessibility label ends with ", <n> new".
+    /// A badge the topic's agent set reaches the strip's items, and `pillLabel` (the pill's
+    /// accessibility label, `TopicPill`) ends with ", <n> new". This covers the item and the label
+    /// text only, not the drawn view: an off-screen `NSHostingView` that is never key builds no
+    /// accessibility elements to read the label back (tried, final review #13), so no render here.
     @Test func pillDrawsBadge() async throws {
         let f = try make()
         defer { finish(f) }
@@ -231,9 +233,6 @@ extension AppTests {
         #expect(TopicStrip.pillLabel(title: "claude", badge: 2) == "claude, 2 new")
         #expect(TopicStrip.pillLabel(title: "claude", badge: nil) == "claude")
         #expect(TopicStrip.pillLabel(title: "PR\u{202E} 3004", badge: 99).hasSuffix(", 99 new"))
-        let (window, host) = try await render(f)
-        defer { close(window) }
-        _ = host
     }
 
     @Test func pillClickPutsOnStage() async throws {

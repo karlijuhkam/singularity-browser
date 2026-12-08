@@ -640,7 +640,8 @@ final class PluginManager {
 
     /// `singularity.topic.onEvent`: the owner left `topic` or came back to it. To every running,
     /// approved plugin with `topics` (`pluginsWithTopicCards`); one-way, nothing waits for it. The
-    /// caller (`AppState.sendTopicEventIfAllowed`) has checked the topic and the Space.
+    /// callers (`AppState.sendLeftEvents`, `AppState.checkTopicRefresh`) have checked the topic and
+    /// the Space with `AppState.mayRunBetweenMessages`.
     func sendTopicEvent(_ kind: TopicEventKind, topic: UUID, lastLook: Date?) {
         if let topicEventSink {
             topicEventSink(kind, topic, lastLook)

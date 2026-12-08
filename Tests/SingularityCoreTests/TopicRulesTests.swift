@@ -168,10 +168,10 @@ import Testing
         let terminal = tab(.terminal(workingDirectory: "~"), w.folder.id, oneOff: true)
         let note = tab(.note(path: "n.md"), w.folder.id, oneOff: true)
         w.space.tabs = [kept, shown, inSub, other, terminal, note]
-        let drop = TopicRules.oneOffsToDrop(folderID: w.folder.id, space: w.space, onScreen: [shown.id])
+        let drop = TopicRules.oneOffsToDrop(folderID: w.folder.id, space: w.space, onScreen: [shown.id], otherTopicFolders: [])
         #expect(drop == [inSub.id])
         // Without anything on screen both of the topic's one-offs go, in tab order.
-        #expect(TopicRules.oneOffsToDrop(folderID: w.folder.id, space: w.space, onScreen: []) == [shown.id, inSub.id])
+        #expect(TopicRules.oneOffsToDrop(folderID: w.folder.id, space: w.space, onScreen: [], otherTopicFolders: []) == [shown.id, inSub.id])
         // Another topic's folder inside it is not this topic's.
         #expect(TopicRules.oneOffsToDrop(folderID: w.folder.id, space: w.space, onScreen: [],
                                          otherTopicFolders: [sub.id]) == [shown.id])
