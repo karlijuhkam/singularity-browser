@@ -92,7 +92,7 @@ final class AgentToolbox {
                  inputSchema: Self.schema(["tab_id": tabID, "url": url], required: ["tab_id", "url"]),
                  annotations: .init(readOnlyHint: false, destructiveHint: false, openWorldHint: true)),
             Tool(name: name("close"),
-                 description: inSpace + "close a web or artifact tab. Terminal tabs cannot be closed by agents.",
+                 description: inSpace + "close a web or artifact tab. Terminal tabs and favorites cannot be closed by agents.",
                  inputSchema: Self.schema(["tab_id": tabID], required: ["tab_id"]),
                  annotations: .init(readOnlyHint: false, destructiveHint: true)),
             Tool(name: name("read_page"),
@@ -437,6 +437,8 @@ final class AgentToolbox {
         guard !tab.isTerminal else { throw ToolError("Terminal tabs cannot be closed by agents.") }
         guard !tab.isHiddenFromAgents else { throw Self.notAWebPage(tabID) }
         try refuseOffSite(tab, space, record)
+        // A favorite is never closed by an agent, and no one is asked about it (AppState.closeTab refuses it too).
+        guard !tab.isFavorite else { throw ToolError("Favorites can't be closed by an agent.") }
         let origin = AgentApprovalRules.origin(of: tab.url ?? state.artifacts.host(space.id)?.origin)
         // A topic's own tab closes without asking (read-only still refuses).
         try await authorize(
