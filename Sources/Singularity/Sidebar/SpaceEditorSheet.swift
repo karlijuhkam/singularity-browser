@@ -44,7 +44,7 @@ struct SpaceEditorSheet: View {
                     }
                 }
                 if topicsEnabled {
-                    Toggle("Let topic agents write leave notes and check for news when you come back",
+                    Toggle("Let topic agents work between your messages: leave notes, check for news when you come back, and read a terminal that finishes or needs you",
                            isOn: $topicAgentBetweenMessages)
                     if state.topicAgentNeedsSetup {
                         // Without it a topic has no chat: offered where Topics is switched on.

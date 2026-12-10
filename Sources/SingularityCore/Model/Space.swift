@@ -50,8 +50,10 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
     /// Connector server URL patterns a topic's Claude may use (e.g. "https://mcp.slack.com/*").
     /// URLs, not names: Claude Code matches claude.ai connectors only by URL. Default none.
     public var topicConnectors: [String] = []
-    /// "Let topic agents write leave notes and check for news when you come back" (Edit Space, on by
-    /// default): the app tells the topic plugin when the owner leaves a topic and comes back to it.
+    /// "Let topic agents work between your messages: leave notes, check for news when you come back,
+    /// and read a terminal that finishes or needs you" (Edit Space, on by default): the app tells the
+    /// topic plugin when the owner leaves a topic, comes back to it, and when one of its terminals
+    /// finishes or needs the owner.
     public var topicAgentBetweenMessages: Bool = true
 
     public init(

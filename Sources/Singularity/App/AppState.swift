@@ -122,6 +122,12 @@ final class AppState {
     /// The one check 5 s after a topic is entered (the 30 s tick is too coarse for the dwell);
     /// replaced by the next entry. Tests call `checkTopicRefresh` by hand instead.
     @ObservationIgnored var topicRefreshCheck: Task<Void, Never>?
+    /// Topic terminals that finished or need the owner, held 30 s before their topic agent hears
+    /// (Core's `TopicTerminalEventGate`; AppState+TopicTerminalEvents.swift feeds it).
+    @ObservationIgnored var topicTerminalGate = TopicTerminalEventGate()
+    /// The one check at the gate's next deadline; replaced whenever it changes. Tests call
+    /// `checkTopicTerminalEvents` by hand instead.
+    @ObservationIgnored var topicTerminalCheck: Task<Void, Never>?
     /// The leave notes written last (tests await it).
     @ObservationIgnored var leaveWrite: Task<Void, Never>?
     /// Seconds since the last key press, click or mouse move anywhere in this login session
@@ -393,6 +399,9 @@ final class AppState {
         inbox.trayIsOnScreen = { [weak self] in self?.sidebarIsOffScreen != true }
         inbox.pluginPageOnScreen = { [weak self] id in self?.pluginPageOnScreen(id) ?? false }
         inbox.topicPageOnScreen = { [weak self] id, topic in self?.topicPageOnScreen(pluginID: id, topic: topic) ?? false }
+        inbox.onBoardChange = { [weak self] tabID, before, after in
+            self?.terminalBoardChanged(tabID: tabID, before: before, after: after)
+        }
         plugins.topicIsShown = { [weak self] topic in self?.topicIsShownInAnyWindow(topic) ?? false }
         plugins.topicRequestHandler = { [weak self] id, name, fields in
             await self?.answerTopicRequest(pluginID: id, name: name, fields: fields)
@@ -541,6 +550,8 @@ final class AppState {
         inboxNotifier = notifier
         inbox.onArrival = { [weak self, weak notifier] entry in
             guard let self, let notifier else { return }
+            // A terminal's "done" its topic agent hears is told to the agent, not announced.
+            guard self.inboxEntryAnnounces(entry) else { return }
             let spaceName = self.space(entry.spaceID)?.name ?? ""
             // A favorite's banner never brings up macOS's permission question.
             if case .site = entry.kind {
@@ -552,7 +563,9 @@ final class AppState {
         inbox.onChange = { [weak self, weak notifier] in
             guard let self, let notifier else { return }
             // Banners follow everything the panel lists; the Dock badge only the agent entries.
-            notifier.sync(with: self.inbox.inbox.panelEntries, badgeCount: self.inbox.inbox.visible.count)
+            // A heard "done" counts for neither.
+            let badgeCount = self.inbox.inbox.visible.filter { self.inboxEntryAnnounces($0) }.count
+            notifier.sync(with: self.inbox.inbox.panelEntries, badgeCount: badgeCount)
         }
     }
 

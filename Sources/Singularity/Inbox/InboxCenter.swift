@@ -68,6 +68,9 @@ final class InboxCenter {
     @ObservationIgnored var onArrival: (InboxEntry) -> Void = { _ in }
     /// Called whenever the list changed (Task 5: withdraw notifications, Dock badge).
     @ObservationIgnored var onChange: () -> Void = {}
+    /// A terminal's board row changed (only then): the app tells a topic agent that hears it
+    /// (`AppState.terminalBoardChanged`).
+    @ObservationIgnored var onBoardChange: (_ tabID: UUID, _ before: TerminalBoard.Row?, _ after: TerminalBoard.Row?) -> Void = { _, _, _ in }
     /// A browser approval arrived while Singularity is in the background: bounce the Dock icon
     /// once, as the approval sheet did. Tests replace it.
     @ObservationIgnored var requestAttention: () -> Void = { NSApp.requestUserAttention(.informationalRequest) }
@@ -165,7 +168,11 @@ final class InboxCenter {
         // The board first: it keeps the state whatever the looked-at rules below decide.
         let rowBefore = board.row(tabID)
         board.apply(signal, tabID: tabID, foregroundProgram: foregroundProgram, now: now())
-        if board.row(tabID) != rowBefore { boardRevision &+= 1 }
+        let rowAfter = board.row(tabID)
+        if rowAfter != rowBefore {
+            boardRevision &+= 1
+            onBoardChange(tabID, rowBefore, rowAfter)
+        }
         let tab = facts(tabID: tabID, spaceID: spaceID, foregroundProgram: foregroundProgram)
         var statusApp: String?
         if case .status(let records) = signal { statusApp = InboxRules.summarise(records)?.app }
@@ -302,8 +309,10 @@ final class InboxCenter {
 
     /// The tab is gone: everything for it goes, approvals too.
     func tabClosed(_ tabID: UUID) {
-        if board.row(tabID) != nil { boardRevision &+= 1 }
+        let rowBefore = board.row(tabID)
+        if rowBefore != nil { boardRevision &+= 1 }
         board.remove(tabID)
+        if rowBefore != nil { onBoardChange(tabID, rowBefore, nil) }
         if favoriteUnseen[tabID] != nil { favoriteUnseen[tabID] = nil }
         dropWaitingSiteWrite(tabID)
         var updated = inbox

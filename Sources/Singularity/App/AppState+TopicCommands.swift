@@ -117,7 +117,8 @@ extension AppState {
         syncTopicRefreshGate()
     }
 
-    /// Edit Space's "Let topic agents write leave notes and check for news when you come back".
+    /// Edit Space's "Let topic agents work between your messages: leave notes, check for news when you
+    /// come back, and read a terminal that finishes or needs you".
     /// Nothing is written when it didn't change.
     func setTopicAgentBetweenMessages(_ on: Bool, spaceID: UUID) {
         guard let current = space(spaceID), current.topicAgentBetweenMessages != on else { return }
