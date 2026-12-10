@@ -30,7 +30,7 @@ export const slashItems: SlashItem[] = [
     run: (e, r) => block(e, r).setHeading({ level: 2 }).run() },
   { title: "Heading 3", glyph: "H3", hint: "Small heading", keywords: "h3",
     run: (e, r) => block(e, r).setHeading({ level: 3 }).run() },
-  { title: "To-do list", glyph: "☑", hint: "Items you can tick off", keywords: "todo task check checkbox",
+  { title: "To-do list", glyph: "☐", hint: "Items you can tick off", keywords: "todo task check checkbox",
     run: (e, r) => block(e, r).toggleTaskList().run() },
   { title: "Bulleted list", glyph: "•", hint: "A simple list", keywords: "bullet unordered ul",
     run: (e, r) => block(e, r).toggleBulletList().run() },

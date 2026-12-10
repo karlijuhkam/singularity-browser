@@ -16,9 +16,9 @@ struct SiteSettingsButton: View {
                 isOpen.toggle()
             } label: {
                 Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(capturing ? Color.purple : Color.secondary)
-                    .frame(width: 26, height: 30)
+                    .font(.system(size: Chrome.iconGlyph, weight: .medium))
+                    .foregroundStyle(capturing ? Color.accentColor : Color.secondary)
+                    .frame(width: Chrome.iconButton.width, height: Chrome.iconButton.height)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -64,7 +64,7 @@ struct SiteSettingsPanel: View {
                 let plugins = pluginsHere(space)
                 if !plugins.isEmpty {
                     Divider()
-                    Text("Plugins on this site").font(.subheadline.weight(.semibold))
+                    Text("Plugins on this site").font(.subheadline.weight(.medium))
                     ForEach(plugins, id: \.id) { plugin in
                         Toggle(plugin.name, isOn: Binding(
                             get: { !(state.space(spaceID)?.settings(forSite: site).disabledPlugins.contains(plugin.id) ?? false) },
@@ -101,7 +101,7 @@ struct SiteSettingsPanel: View {
                     }
                 }
             }
-            .padding(14)
+            .padding(16)
             .frame(width: 300)
         }
     }
@@ -111,7 +111,7 @@ struct SiteSettingsPanel: View {
             let connection = SiteInfo.connection(of: url)
             Image(systemName: connection == .secure ? "lock.fill" : (connection == .local ? "desktopcomputer" : "exclamationmark.triangle.fill"))
                 .foregroundStyle(connection == .notSecure ? Color.orange : Color.secondary)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(SiteInfo.displayName(ofSite: site))
                     .font(.headline)
                     .lineLimit(1)
@@ -159,7 +159,7 @@ struct SiteSettingsPanel: View {
                 if on { needsReload = true }
             }
         )) {
-            Label("Let agents see console and network", systemImage: "sparkles")
+            Label("Let agents see console and network", systemImage: "ladybug")
         }
         .toggleStyle(.switch)
         .controlSize(.small)

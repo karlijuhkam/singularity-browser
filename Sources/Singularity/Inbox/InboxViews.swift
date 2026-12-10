@@ -25,8 +25,8 @@ struct InboxRailButton: View {
                 .font(.system(size: 13, weight: .medium))
                 .frame(width: 28, height: 28)
                 .background(.quaternary.opacity(inbox.isPanelShown ? 1 : 0.6),
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            in: RoundedRectangle(cornerRadius: Chrome.rowRadius, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: Chrome.rowRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         // Nothing waiting: the button stays, dimmed.
@@ -53,13 +53,7 @@ struct InboxCountBadge: View {
 
     var body: some View {
         if count > 0 {
-            Text(verbatim: count > 99 ? "99+" : String(count))
-                .font(.system(size: 9, weight: .bold).monospacedDigit())
-                .foregroundStyle(.white)
-                .padding(.horizontal, 4)
-                .frame(minWidth: 15, minHeight: 15)
-                .background(Color.red, in: Capsule())
-                .fixedSize()
+            CountBadge(count)
                 .accessibilityLabel("\(count) waiting")
         }
     }
@@ -72,13 +66,8 @@ struct RunningCountBadge: View {
 
     var body: some View {
         if let count {
-            Text(verbatim: count.count > 99 ? "99+" : String(count.count))
-                .font(.system(size: 9, weight: .bold).monospacedDigit())
-                .foregroundStyle(.white)
-                .padding(.horizontal, 4)
-                .frame(minWidth: 15, minHeight: 15)
-                .background(count.anyWorking ? Color.accentColor : Color(nsColor: .systemGray), in: Capsule())  // solid: white 9 pt text stays readable in light and dark
-                .fixedSize()
+            // Solid fill: white 9 pt digits stay readable in light and dark.
+            CountBadge(count.count, fill: count.anyWorking ? Color.accentColor : Color(nsColor: .systemGray))
                 .accessibilityLabel("\(count.count) running")
         }
     }
@@ -151,7 +140,7 @@ struct InboxListView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
+                    .padding(.vertical, 16)
             }
             ForEach(entries) { entry in
                 InboxCard(entry: entry, place: InboxPlace(entry, state: center?.state), onAction: onAction)
@@ -228,7 +217,7 @@ private struct InboxRunningRow: View {
     var body: some View {
         Button { onGo(row) } label: {
             HStack(spacing: 6) {
-                Circle().fill(dot).frame(width: 7, height: 7)
+                Circle().fill(dot).frame(width: 6, height: 6)
                 Text(verbatim: title)
                     .font(.system(size: 12))
                     .lineLimit(1)
@@ -240,9 +229,10 @@ private struct InboxRunningRow: View {
                     .lineLimit(1)
             }
             .padding(.horizontal, 4)
-            .padding(.vertical, 3)
+            .padding(.vertical, 4)
             .contentShape(Rectangle())
-            .background(hovering ? Color.primary.opacity(0.08) : .clear, in: RoundedRectangle(cornerRadius: 5))
+            .background(hovering ? Color.primary.opacity(Chrome.hoverOpacity) : .clear,
+                        in: RoundedRectangle(cornerRadius: Chrome.rowRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         .focusable(false)
@@ -261,7 +251,7 @@ struct InboxPlace {
     init(_ entry: InboxEntry, state: AppState?) {
         self.state = state
         let space = state?.space(entry.spaceID)
-        colour = Color(hex: space?.colorHex ?? "#8A8F98")
+        colour = Color(hex: space?.colorHex ?? MainView.fallbackSpaceColorHex)
         let spaceName = space?.name ?? ""
         var parts: [String] = []
         if case .approval(let approval) = entry.kind {
@@ -532,7 +522,7 @@ private struct InboxQuestionBody: View {
                 picks.toggle(index, label)
             }
         } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if !picks.answersAtOnce {
                     Image(systemName: multiSelect ? (picked ? "checkmark.square.fill" : "square")
                                                   : (picked ? "largecircle.fill.circle" : "circle"))
@@ -849,6 +839,7 @@ struct InboxApprovalButtons: View {
 }
 
 /// `asks`, `permission`, `waiting`, `done · 4 min`; for approvals the time left, every second.
+/// Quiet text led by the state's dot; only an approval's countdown is coloured, because it runs out.
 private struct InboxStateChip: View {
     let entry: InboxEntry
 
@@ -856,36 +847,38 @@ private struct InboxStateChip: View {
         switch entry.kind {
         case .approval:
             TimelineView(.periodic(from: .now, by: 1)) { context in
-                InboxChip(text: InboxChipText.timeLeft(until: entry.deadline, now: context.date), tint: .orange)
+                InboxChip(text: InboxChipText.timeLeft(until: entry.deadline, now: context.date),
+                          dot: .needsYou, tint: .orange)
             }
         case .done:
             TimelineView(.periodic(from: .now, by: 30)) { context in
-                InboxChip(text: InboxChipText.done(since: entry.arrived, now: context.date), tint: .green)
+                InboxChip(text: InboxChipText.done(since: entry.arrived, now: context.date), dot: .done)
             }
         case .question, .waiting(.question):
-            InboxChip(text: "asks", tint: .orange)
+            InboxChip(text: "asks", dot: .needsYou)
         case .permission, .waiting(.permission):
-            InboxChip(text: "permission", tint: .orange)
+            InboxChip(text: "permission", dot: .needsYou)
         case .waiting:
-            InboxChip(text: "waiting", tint: .orange)
+            InboxChip(text: "waiting", dot: .needsYou)
         case .site(let notice):
-            if notice.count > 1 { InboxChip(text: "\(notice.count) new", tint: .secondary) }
+            if notice.count > 1 { InboxChip(text: "\(notice.count) new", dot: nil) }
         }
     }
 }
 
 private struct InboxChip: View {
     let text: String
-    let tint: Color
+    let dot: StateDot.Kind?
+    var tint: Color? = nil
 
     var body: some View {
-        Text(verbatim: text)
-            .font(.system(size: 10, weight: .medium).monospacedDigit())
-            .foregroundStyle(tint)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 1)
-            .background(tint.opacity(0.16), in: Capsule())
-            .fixedSize()
+        HStack(spacing: 4) {
+            if let dot { StateDot(kind: dot) }
+            Text(verbatim: text)
+                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .foregroundStyle(tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.secondary))
+        }
+        .fixedSize()
     }
 }
 
@@ -908,7 +901,7 @@ enum InboxChipText {
 // MARK: - The sidebar
 
 /// The mark on a sidebar row (tab, split chip, collapsed folder) whose tab the inbox has something
-/// for, or whose agent is working: the same orange "needs you", blue "working" dot and green
+/// for, or whose agent is working: the same orange "needs you", accent "working" dot and green
 /// "done" as a herdr child terminal's row.
 struct TabAttentionMark: View {
     let attention: TabAttention

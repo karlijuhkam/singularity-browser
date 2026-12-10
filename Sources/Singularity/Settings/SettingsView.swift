@@ -17,7 +17,7 @@ struct SettingsView: View {
                 .tabItem { Label("Terminal", systemImage: "terminal") }
                 .tag(AppState.SettingsTab.terminal)
             AgentSettings()
-                .tabItem { Label("Agents", systemImage: "sparkles") }
+                .tabItem { Label("Agents", systemImage: "cursorarrow.rays") }
                 .tag(AppState.SettingsTab.agents)
             PluginSettings()
                 .tabItem { Label("Plugins", systemImage: "puzzlepiece.extension") }
@@ -337,7 +337,7 @@ private struct AgentSettings: View {
                         Text(verbatim: "Also used by " + usedBy.joined(separator: ", "))
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .padding(.leading, 18)
+                            .padding(.leading, 16)
                     }
                     if space.agentsEnabled {
                         Toggle("Let agents see console and network", isOn: Binding(
@@ -345,7 +345,7 @@ private struct AgentSettings: View {
                             set: { state.setAgentInspection($0, spaceID: space.id) }
                         ))
                         .font(.callout)
-                        .padding(.leading, 18)
+                        .padding(.leading, 16)
                     }
                 }
                 Text("Agents only see Spaces that are switched on. Read only: look, never act. Ask before acting: you confirm each action. Allow everything: no questions, still logged. Console and network: only on sites you also switch on in the site settings, next to the address; what agents read there can contain passwords and tokens.")

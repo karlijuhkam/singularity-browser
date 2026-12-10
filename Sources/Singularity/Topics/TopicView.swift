@@ -60,7 +60,7 @@ struct TopicView: View {
             // No Esc out of focus (owner's ruling): the ways out are Back to Classic and ⌃⌘T.
         } else {
             // Topics on and no topic picked (or none made yet): the one line that makes one.
-            VStack(spacing: 10) {
+            VStack(spacing: 12) {
                 NewTopicField()
                     .frame(maxWidth: 420)
                 Text(verbatim: "Write a ticket, a PR link or a few words.")
@@ -132,7 +132,7 @@ private struct TopicHeader: View {
             }
         }
         .font(.system(size: 13))
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .frame(height: 34)
     }
 
@@ -186,8 +186,8 @@ private struct TopicStage: View {
                 state.closeStage(in: windowID)
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .frame(width: 22, height: 22)
+                    .font(.system(size: 10, weight: .semibold))
+                    .frame(width: 24, height: 24)
                     .background(.regularMaterial, in: Circle())
                     .contentShape(Circle())
             }
@@ -220,7 +220,7 @@ private struct StageNote: View {
     var secondAction: () -> Void = {}
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             if let title {
                 Text(verbatim: InboxText.clean(title, limit: 120))
                     .font(.headline)

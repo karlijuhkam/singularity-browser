@@ -179,7 +179,7 @@ test("draftSurvivesReload: kept 300 ms after typing, restored at the next hello,
   const storage = new Map<string, string>();
   const page = new FakePage({}, storage);
   await mount(page);
-  expect(one("textarea")!.placeholder).toBe("Write to PLAT-1…");
+  expect(one("textarea")!.placeholder).toBe("Message PLAT-1");
   typeInto("half a");
   await settle();
   typeInto("half a thought");
@@ -303,7 +303,7 @@ test("permissionCardShowsFullInput: server, tool, summary and the whole input, i
   expect(card.querySelector(".permission-summary")!.textContent).toBe('{"channel":"C1","text":"hello"}');
   expect(card.querySelector("pre.input")!.textContent).toBe(long);
   expect(card.querySelector("pre.input")!.textContent.length).toBe(long.length);
-  expect(all(".permission button").map((b) => b.textContent)).toEqual(["Allow once", "Deny"]);
+  expect(all(".permission button").map((b) => b.textContent)).toEqual(["Allow Once", "Deny"]);
   // The buttons can't be reached from the input with the keyboard, and none is a default button.
   for (const button of all(".permission button")) {
     expect(button.tabIndex).toBe(-1);
@@ -523,10 +523,10 @@ test("queuedBubblesShowDimmedWithAnX: after the messages, class queued, the labe
 test("sendNowSendsTheDraft: Send now posts sendNow with the draft, clears the input, and shows Sending… until it went", async () => {
   const page = new FakePage({ status: "answering", messages: [{ role: "user", text: "first" }], queue: [{ id: "q-1", text: "a" }] }, undefined, queueing);
   await mount(page);
-  expect(all(".compose button").map((b) => b.textContent)).toEqual(["Stop", "Send now"]);
+  expect(all(".compose button").map((b) => b.textContent)).toEqual(["Stop", "Send Now"]);
   typeInto("draft");
   await settle();
-  button("Send now")!.click();
+  button("Send Now")!.click();
   await settle();
   expect(page.sent.filter((p) => p.type === "sendNow")).toEqual([{ type: "sendNow", text: "draft" }]);
   expect(one("textarea")!.value).toBe("");
@@ -553,7 +553,7 @@ test("sendNowSendsTheDraft: Send now posts sendNow with the draft, clears the in
   await mount(refusing);
   typeInto("long");
   await settle();
-  button("Send now")!.click();
+  button("Send Now")!.click();
   await settle();
   expect(one("textarea")!.value).toBe("long");
   expect(text(".problem")).toBe("That message is too long.");
@@ -562,18 +562,18 @@ test("sendNowSendsTheDraft: Send now posts sendNow with the draft, clears the in
 test("sendNowIsDisabledWithNothingToSend: no draft and no queue", async () => {
   const page = new FakePage({ status: "answering" }, undefined, queueing);
   await mount(page);
-  expect(button("Send now")!.disabled).toBe(true);
+  expect(button("Send Now")!.disabled).toBe(true);
   typeInto("   ");
   await settle();
-  expect(button("Send now")!.disabled).toBe(true);
+  expect(button("Send Now")!.disabled).toBe(true);
   typeInto("x");
   await settle();
-  expect(button("Send now")!.disabled).toBe(false);
+  expect(button("Send Now")!.disabled).toBe(false);
   typeInto("");
   page.post({ type: "state", ...page.state, version: 5, queue: [{ id: "q-1", text: "a" }] });
   await settle();
-  expect(button("Send now")!.disabled).toBe(false);
-  button("Send now")!.click();
+  expect(button("Send Now")!.disabled).toBe(false);
+  button("Send Now")!.click();
   await settle();
   expect(page.sent.filter((p) => p.type === "sendNow")).toEqual([{ type: "sendNow", text: "" }]);
 });

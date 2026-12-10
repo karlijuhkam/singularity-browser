@@ -18,9 +18,9 @@ struct AppPanelButton: View {
             } label: {
                 // Orange while the Worker has an error the owner hasn't seen to.
                 Image(systemName: "shippingbox")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: Chrome.iconGlyph, weight: .medium))
                     .foregroundStyle(status.lastError != nil && !status.running ? Color.orange : Color.secondary)
-                    .frame(width: 26, height: 30)
+                    .frame(width: Chrome.iconButton.width, height: Chrome.iconButton.height)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -73,7 +73,7 @@ struct AppPanel: View {
                 Divider()
                 keysSection(record, status)
             }
-            .padding(14)
+            .padding(16)
         }
         .frame(width: 340)
         .frame(maxHeight: 620)
@@ -82,7 +82,7 @@ struct AppPanel: View {
     private var header: some View {
         HStack(spacing: 8) {
             Image(systemName: "shippingbox").foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: app).font(.headline).lineLimit(1).truncationMode(.middle)
                 Text("An app: its pages are files, its Worker runs on this Mac.")
                     .font(.caption)
@@ -98,7 +98,7 @@ struct AppPanel: View {
         HStack {
             Label(AppPanel.workerText(status), systemImage: status.running ? "circle.fill" : "circle")
                 .foregroundStyle(status.running ? Color.green : (status.lastError != nil ? Color.orange : Color.secondary))
-                .font(.subheadline.weight(.semibold))
+                .font(.subheadline.weight(.medium))
             Spacer()
             Button("Restart") { state.apps.restart(space: spaceID, app: app) }
                 .controlSize(.small)
@@ -135,7 +135,7 @@ struct AppPanel: View {
         let folder = state.apps.dataFolder(space: spaceID, app: app)
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Data").font(.subheadline.weight(.semibold))
+                Text("Data").font(.subheadline.weight(.medium))
                 Text(verbatim: AppPanel.dataText(folder))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -170,7 +170,7 @@ struct AppPanel: View {
 
     @ViewBuilder
     private func connectionsSection(_ record: AppRecord) -> some View {
-        Text("Connections").font(.subheadline.weight(.semibold))
+        Text("Connections").font(.subheadline.weight(.medium))
         Text("The only hosts this app's Worker can send requests to.")
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -224,14 +224,14 @@ struct AppPanel: View {
 
     @ViewBuilder
     private func keysSection(_ record: AppRecord, _ status: AppWorkerStatus) -> some View {
-        Text("Keys").font(.subheadline.weight(.semibold))
+        Text("Keys").font(.subheadline.weight(.medium))
         Text("Kept in your keychain. The Worker reads a key as env.NAME; Singularity puts the real value only into requests for the key's host.")
             .font(.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         ForEach(record.keys, id: \.name) { key in
             HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: key.name).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
                     Text(verbatim: key.readable ? "for \(key.host) · the app's code can read it" : "for \(key.host)")
                         .font(.caption)

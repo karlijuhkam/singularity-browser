@@ -88,7 +88,7 @@ private struct PluginPanelHeader: View {
                 .foregroundStyle(.secondary)
             // The title comes from the plugin's manifest: shown as text, never as Markdown.
             Text(verbatim: state.pluginTitle(pluginID))
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 12, weight: .medium))
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 4)
@@ -116,7 +116,7 @@ private struct PluginPanelHeader: View {
             .fixedSize()
             .accessibilityLabel("Panel menu")
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
         .frame(height: 30)
     }
 }
@@ -168,7 +168,7 @@ struct PluginStartingView: View {
     let title: String
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             ProgressView()
                 .controlSize(.small)
                 .accessibilityLabel("Starting…")
@@ -190,7 +190,7 @@ struct PluginNotRunningView: View {
     let reason: String
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             Image(systemName: "puzzlepiece.extension")
                 .font(.system(size: 28))
                 .foregroundStyle(.tertiary)

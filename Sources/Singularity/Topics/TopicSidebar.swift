@@ -32,7 +32,7 @@ struct TopicSidebar: View {
                                 Text(verbatim: "\(Self.label(group.kind)) · \(group.topics.count)")
                                 Spacer(minLength: 0)
                             }
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(Chrome.sectionFont)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)
                             .padding(.top, 8)
@@ -72,7 +72,7 @@ private struct TopicRow: View {
         Button {
             state.enterTopic(topic.id, in: windowID)
         } label: {
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: InboxText.clean(topic.title, limit: 200))
                     .font(.system(size: 13))
                     .lineLimit(1)
@@ -85,9 +85,9 @@ private struct TopicRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(isSelected ? AnyShapeStyle(Color.primary.opacity(0.1)) : AnyShapeStyle(Color.clear),
-                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .padding(.vertical, 4)
+            .background(isSelected ? AnyShapeStyle(Color.primary.opacity(Chrome.selectedOpacity)) : AnyShapeStyle(Color.clear),
+                        in: RoundedRectangle(cornerRadius: Chrome.rowRadius, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

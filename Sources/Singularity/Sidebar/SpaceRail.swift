@@ -69,7 +69,7 @@ private struct SpaceDot: View {
             .foregroundStyle(.white)
             .frame(width: 28, height: 28)
             .background(colour, in: Circle())
-            .padding(3)
+            .padding(2)
             .overlay(Circle().strokeBorder(isSelected ? colour : .clear, lineWidth: 2))
             .overlay(alignment: .topTrailing) {
                 InboxCountBadge(count: waiting)

@@ -211,8 +211,8 @@ extension AppTests {
         #expect(TopicStrip.dotColor(.working) == .accentColor)
         #expect(TopicStrip.dotColor(.waiting) == .orange)
         #expect(TopicStrip.dotColor(.done) == .green)
-        #expect(TopicStrip.dotColor(.idle) == .gray)
-        #expect(TopicStrip.dotColor(nil) == .gray)
+        #expect(TopicStrip.dotKind(.idle) == .idle)
+        #expect(TopicStrip.dotKind(nil) == .idle)
         // Keep turns the one-off into a kept item, before the strip's end.
         f.state.keepOneOff(f.oneOff)
         #expect(f.state.topicStrip(in: nil).allSatisfy { !$0.isOneOff })

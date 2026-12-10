@@ -56,13 +56,17 @@ struct TopicStrip: View {
 
     /// The terminal's state dot (as in the inbox's Running list): accent while working, orange
     /// while it waits for the owner, green when done, grey otherwise.
-    static func dotColor(_ state: TerminalBoard.State?) -> Color {
+    static func dotKind(_ state: TerminalBoard.State?) -> StateDot.Kind {
         switch state {
-        case .working: .accentColor
-        case .waiting: .orange
-        case .done: .green
-        default: .gray
+        case .working: .working
+        case .waiting: .needsYou
+        case .done: .done
+        default: .idle
         }
+    }
+
+    static func dotColor(_ state: TerminalBoard.State?) -> Color {
+        StateDot(kind: dotKind(state)).color
     }
 }
 
@@ -82,14 +86,12 @@ private struct TopicPill: View {
             Button {
                 state.putOnStage(item.tabID, in: windowID)
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     if case .terminal = item.kind {
-                        Circle()
-                            .fill(TopicStrip.dotColor(item.board?.state))
-                            .frame(width: 7, height: 7)
+                        StateDot(kind: TopicStrip.dotKind(item.board?.state))
                     } else if let tab = space.tab(item.tabID) {
                         TabIcon(tab: tab, space: space)
-                            .frame(width: 14, height: 14)
+                            .frame(width: 16, height: 16)
                     }
                     Text(verbatim: TopicStrip.pillTitle(item.title))
                         .lineLimit(1)
@@ -98,7 +100,7 @@ private struct TopicPill: View {
                         Text(verbatim: String(badge))
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 5)
+                            .padding(.horizontal, 4)
                             .frame(minWidth: 16, minHeight: 16)
                             .background(Color.accentColor, in: Capsule())
                     }
@@ -118,7 +120,7 @@ private struct TopicPill: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .semibold))
-                        .frame(width: 14, height: 14)
+                        .frame(width: 16, height: 16)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -127,7 +129,7 @@ private struct TopicPill: View {
             }
         }
         .font(.system(size: 12))
-        .padding(.horizontal, 9)
+        .padding(.horizontal, 8)
         .frame(height: 24)
         .background(isOnStage ? AnyShapeStyle(Color.accentColor.opacity(0.16)) : AnyShapeStyle(.quaternary.opacity(0.5)),
                     in: Capsule())

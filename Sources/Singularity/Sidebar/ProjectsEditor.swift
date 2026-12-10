@@ -64,8 +64,8 @@ struct ProjectTag: View {
             .font(.system(size: 10))
             .foregroundStyle(.secondary)
             .lineLimit(1)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             // The tag keeps its own width and the tab's title truncates instead: a tag cut to
             // "acm…" would say nothing. (`short` keeps a very long name from taking the row.)

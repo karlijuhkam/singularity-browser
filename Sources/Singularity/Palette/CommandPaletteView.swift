@@ -22,7 +22,7 @@ struct CommandPaletteView: View {
                 .onTapGesture(perform: close)
 
             VStack(spacing: 0) {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.secondary)
                     TextField(placeholder, text: $query)
@@ -44,7 +44,7 @@ struct CommandPaletteView: View {
                         }
                 }
                 .padding(.horizontal, 16)
-                .frame(height: 52)
+                .frame(height: 48)
 
                 if !items.isEmpty {
                     Divider()
@@ -58,12 +58,12 @@ struct CommandPaletteView: View {
             // The shadow belongs to the surface only: on the whole view it is also drawn under
             // the rows' text and the selected row, a grey haze inside the palette.
             .background {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: Chrome.panelRadius, style: .continuous)
                     .fill(Color(nsColor: .textBackgroundColor))
                     .shadow(color: .black.opacity(0.3), radius: 30, y: 10)
             }
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.12)))
-            .padding(.top, 90)
+            .overlay(RoundedRectangle(cornerRadius: Chrome.panelRadius, style: .continuous).strokeBorder(.primary.opacity(0.12)))
+            .padding(.top, 88)
             .padding(.leading, frame.x)
         }
         .onAppear {
@@ -109,7 +109,7 @@ struct CommandPaletteView: View {
                             }
                     }
                 }
-                .padding(6)
+                .padding(8)
             }
             .frame(maxHeight: 380)
             .fixedSize(horizontal: false, vertical: true)
@@ -134,10 +134,10 @@ struct PaletteRow: View {
     let isSelected: Bool
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             icon
                 .frame(width: 16, height: 16)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)
                     .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
                     .lineLimit(1)
@@ -158,11 +158,11 @@ struct PaletteRow: View {
                     .foregroundStyle(secondary)
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 8)
         .padding(.vertical, 6)
         // Selected like Spotlight: the accent colour, white text. A faint tint of it over the
         // palette's surface was hard to see and made the grey text on it harder to read.
-        .background(isSelected ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .background(isSelected ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: Chrome.rowRadius, style: .continuous))
     }
 
     /// Subtitles, the hint and symbols: grey, or a softer white on the selected row.

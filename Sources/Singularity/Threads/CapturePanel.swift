@@ -398,8 +398,8 @@ private struct CapturePanelView: View {
                 Text(verbatim: error).font(.callout).foregroundStyle(.red).lineLimit(1)
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 14)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear { focused = true }
         .onChange(of: controller.showCount) { focused = true }

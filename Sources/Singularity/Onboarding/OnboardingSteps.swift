@@ -52,24 +52,24 @@ struct AgentsStep: View {
     let connector: AgentConnector
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             GroupBox {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
                     AgentConnectRows(connector: connector, style: .roomy)
                 }
-                .padding(10)
+                .padding(12)
             }
 
             // Connecting an agent and opening a Space to agents are separate acts: these
             // switches show each Space's real setting (off on a new install) and change
             // only `agentsEnabled`; the policy stays as it is ("ask").
             GroupBox {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
                     ForEach(state.spaces) { space in
                         spaceSwitch(space)
                     }
                 }
-                .padding(10)
+                .padding(12)
             }
         }
         // The check (reads the agents' config files, looks for the programs) runs each time the
@@ -79,7 +79,7 @@ struct AgentsStep: View {
 
     private func spaceSwitch(_ space: Space) -> some View {
         let title = "Let agents use “\(space.name)”"
-        return HStack(spacing: 10) {
+        return HStack(spacing: 8) {
             Circle()
                 .fill(Color(hex: space.colorHex))
                 .frame(width: 8, height: 8)
@@ -116,10 +116,10 @@ struct PluginsStep: View {
     @State private var copied = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
+        VStack(alignment: .leading, spacing: 24) {
             if !Self.bundled.isEmpty {
                 GroupBox {
-                    VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 12) {
                         ForEach(Self.bundled) { plugin in
                             if plugin.id != Self.bundled.first?.id { Divider() }
                             // Add copies it, then the approval sheet below (`reviewWelcomePlugin`).
@@ -128,11 +128,11 @@ struct PluginsStep: View {
                                              nameFont: StepFont.name, captionFont: StepFont.caption)
                         }
                     }
-                    .padding(10)
+                    .padding(12)
                 }
             }
 
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
                 Text("Or have your agent write one:")
                     .font(StepFont.name)
                 GroupBox {
@@ -148,7 +148,7 @@ struct PluginsStep: View {
                             copied = true
                         }
                     }
-                    .padding(10)
+                    .padding(12)
                 }
             }
         }

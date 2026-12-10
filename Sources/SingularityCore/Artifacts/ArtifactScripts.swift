@@ -96,7 +96,10 @@ public enum ArtifactScripts {
         const show = () => {
           const box = document.createElement("pre");
           box.textContent = "Could not compile " + file + "\\n\\n" + message;
-          box.style.cssText = "margin:0;padding:12px 16px;background:#3b0d0c;color:#ffd7d5;font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;position:relative;z-index:2147483647";
+          // Dark red on a dark page, light red on a light one (inline styles can't hold a media query).
+          const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+          const colours = dark ? "background:#3b0d0c;color:#ffd7d5" : "background:#fdecea;color:#8a1c14";
+          box.style.cssText = "margin:0;padding:12px 16px;" + colours + ";font:12px/1.5 ui-monospace,monospace;white-space:pre-wrap;position:relative;z-index:2147483647";
           (document.body || document.documentElement).prepend(box);
         };
         if (document.body) show(); else addEventListener("DOMContentLoaded", show);

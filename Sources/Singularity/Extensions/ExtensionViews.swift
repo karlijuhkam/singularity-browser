@@ -22,7 +22,7 @@ struct ExtensionApprovalSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 16) {
                     header
                     if let old = pending.replaces {
                         Text(verbatim: "Replaces version \(old.version) that is installed now. Its Spaces and settings stay.")
@@ -75,8 +75,8 @@ struct ExtensionApprovalSheet: View {
             } else {
                 Image(systemName: "puzzlepiece.extension").font(.system(size: 36)).frame(width: 48, height: 48)
             }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: PluginText.line(ext.displayName ?? pending.extensionID, max: 80)).font(.title2.bold())
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: PluginText.line(ext.displayName ?? pending.extensionID, max: 80)).font(Chrome.titleFont)
                 Text(verbatim: "Version " + PluginText.line(ext.displayVersion ?? ext.version ?? "?", max: 40)
                      + " · " + (pending.source == .store ? "Chrome Web Store" : "a file you chose"))
                     .foregroundStyle(.secondary)
@@ -187,7 +187,7 @@ struct ExtensionToolbar: View {
                 }
                 ForEach(items.prefix(Self.maxButtons)) { item in
                     ExtensionActionButton(item: item, spaceID: space.id, tabID: tab.id)
-                        .frame(width: 24, height: 30)
+                        .frame(width: Chrome.iconButton.width, height: Chrome.iconButton.height)
                 }
                 if items.count > Self.maxButtons {
                     Menu {
@@ -203,7 +203,7 @@ struct ExtensionToolbar: View {
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
-                    .frame(width: 26, height: 30)
+                    .frame(width: Chrome.iconButton.width, height: Chrome.iconButton.height)
                     .help("More extensions")
                 }
             }
@@ -222,12 +222,12 @@ private struct StoreAddButton: View {
             state.extensions.addFromStore(id, fromSpace: spaceID, isUpdateCheck: installed)
         } label: {
             if state.extensions.downloading.contains(id) {
-                ProgressView().controlSize(.small).frame(width: 26, height: 30)
+                ProgressView().controlSize(.small).frame(width: Chrome.iconButton.width, height: Chrome.iconButton.height)
             } else {
                 Image(systemName: installed ? "checkmark.seal" : "plus.app")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: Chrome.iconGlyph, weight: .medium))
                     .foregroundStyle(Color.accentColor)
-                    .frame(width: 26, height: 30)
+                    .frame(width: Chrome.iconButton.width, height: Chrome.iconButton.height)
                     .contentShape(Rectangle())
             }
         }
@@ -246,7 +246,7 @@ private struct ExtensionActionButton: NSViewRepresentable {
     let tabID: UUID
 
     func makeNSView(context: Context) -> NSButton {
-        let button = BadgeButton(frame: NSRect(x: 0, y: 0, width: 24, height: 30))
+        let button = BadgeButton(frame: NSRect(x: 0, y: 0, width: Chrome.iconButton.width, height: Chrome.iconButton.height))
         button.isBordered = false
         button.imagePosition = .imageOnly
         button.imageScaling = .scaleProportionallyDown
@@ -286,7 +286,7 @@ private final class BadgeButton: NSButton {
         super.draw(dirtyRect)
         guard !badge.isEmpty else { return }
         let text = String(badge.prefix(4)) as NSString
-        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 8, weight: .bold), .foregroundColor: NSColor.white]
+        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 8, weight: .semibold), .foregroundColor: NSColor.white]
         let size = text.size(withAttributes: attributes)
         let rect = NSRect(x: bounds.maxX - size.width - 5, y: bounds.midY - 13, width: size.width + 4, height: size.height + 1)
         NSColor.systemRed.setFill()
@@ -308,7 +308,7 @@ struct ExtensionSiteSection: View {
         let ids = state.extensions.loadedIDs(in: spaceID)
         if !ids.isEmpty {
             Divider()
-            Text("Extensions on this site").font(.subheadline.weight(.semibold))
+            Text("Extensions on this site").font(.subheadline.weight(.medium))
             ForEach(ids, id: \.self) { id in
                 Toggle(isOn: Binding(
                     get: { !(state.space(spaceID)?.settings(forSite: site).disabledExtensions.contains(id) ?? false) },

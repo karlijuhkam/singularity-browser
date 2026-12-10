@@ -43,7 +43,7 @@ export function appendDraft(input: string, text: string): string {
   return before === "" ? text : before + "\n\n" + text;
 }
 
-export const EMPTY_CHAT = "Ask anything. The Assistant can look at the tab in front when you share it.";
+export const EMPTY_CHAT = "Ask about the tab in front, or anything else. The Assistant can look at the tab when you share it.";
 export const STALE_LINE = "Earlier conversation. The Assistant no longer remembers it.";
 export const BROWSER_PROBLEM = "The browser tools couldn't start.";
 export const STARTING = "Connecting to Claude…";

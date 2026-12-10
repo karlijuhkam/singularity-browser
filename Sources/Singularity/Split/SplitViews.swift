@@ -110,12 +110,12 @@ struct FindBar: View {
                 .accessibilityLabel("Close find bar")
         }
         .buttonStyle(.borderless)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.12)))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Chrome.cardRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Chrome.cardRadius, style: .continuous).strokeBorder(Color.primary.opacity(0.12)))
         .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
-        .padding(10)
+        .padding(8)
         .onAppear { isFocused = true }
         // ⌘F while the bar is open (focus may be in the page): take the keyboard back.
         .onChange(of: controller.findFocusToken) { isFocused = true }
@@ -247,10 +247,10 @@ private struct PaneView: View {
                 PaneHeader(tab: tab, space: space, isFocused: isFocused)
                 TabContentView(tab: tab, isFocused: isFocused)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: Chrome.cardRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(isFocused ? Color.accentColor.opacity(0.8) : Color.primary.opacity(0.08), lineWidth: isFocused ? 2 : 1)
+                RoundedRectangle(cornerRadius: Chrome.cardRadius, style: .continuous)
+                    .strokeBorder(isFocused ? Color.accentColor.opacity(0.8) : Color.primary.opacity(0.08), lineWidth: 1)
             )
         }
     }
@@ -278,7 +278,9 @@ private struct PaneHeader: View {
                     TabIcon(tab: tab, space: space)
                         .frame(width: 12, height: 12)
                     Text(tab.displayTitle)
-                        .font(.system(size: 11, weight: isFocused ? .semibold : .regular))
+                        // One weight for every pane (a bolder title made the width jump): the
+                        // colour says which is focused.
+                        .font(.system(size: 11, weight: .medium))
                         .lineLimit(1)
                         .truncationMode(.tail)
                     // The pane shows one of the tab's child terminals: say which, as the strip
@@ -309,8 +311,8 @@ private struct PaneHeader: View {
                     state.removeFromSplit(tab.id)
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .frame(width: 14, height: 14)
+                        .font(.system(size: 9, weight: .semibold))
+                        .frame(width: 16, height: 16)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
@@ -323,7 +325,7 @@ private struct PaneHeader: View {
         .background(.bar)
         .overlay {
             if state.isAgentBusy(tab.id) {
-                agentTint.opacity(0.18).allowsHitTesting(false)
+                Color.accentColor.opacity(0.10).allowsHitTesting(false)
             }
         }
     }

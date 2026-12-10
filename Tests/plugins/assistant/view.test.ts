@@ -44,7 +44,7 @@ test("state texts, exactly", () => {
   expect(statusNotice(state({ status: "error", error: "Something odd" }))).toEqual({ text: "Something odd", retry: true });
   expect(statusNotice(state({ status: "ready" }))).toBeNull();
   expect(statusNotice(state({ status: "answering" }))).toBeNull();
-  expect(EMPTY_CHAT).toBe("Ask anything. The Assistant can look at the tab in front when you share it.");
+  expect(EMPTY_CHAT).toBe("Ask about the tab in front, or anything else. The Assistant can look at the tab when you share it.");
   expect(STALE_LINE).toBe("Earlier conversation. The Assistant no longer remembers it.");
 });
 

@@ -26,7 +26,7 @@ struct OverviewView: View {
                 banners
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 1) {
+                        LazyVStack(alignment: .leading, spacing: 2) {
                             // Needs you first (its threads), then the inbox entries in no thread's
                             // folder, then the other sections (spec, "Sections").
                             let needsYou = sections.filter { $0.section == .needsYou }
@@ -46,7 +46,7 @@ struct OverviewView: View {
                                     .frame(maxWidth: .infinity)
                             }
                         }
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, 16)
                         .padding(.bottom, 16)
                     }
                     .onChange(of: model.selectedID) {
@@ -90,9 +90,9 @@ struct OverviewView: View {
     @ViewBuilder
     private func header(model: OverviewModel) -> some View {
         @Bindable var model = model
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Text("Overview")
-                .font(.system(size: 17, weight: .semibold))
+                .font(Chrome.titleFont)
             Spacer()
             if model.filterShown || !model.filter.isEmpty {
                 TextField("Filter", text: $model.filter)
@@ -149,7 +149,7 @@ struct OverviewView: View {
                 Text(verbatim: "and \(section.hidden) more")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .padding(.leading, 22)
+                    .padding(.leading, 16)
                     .padding(.vertical, 2)
             }
         }
@@ -224,13 +224,13 @@ private struct OverviewSectionHeader: View {
     var body: some View {
         HStack(spacing: 6) {
             Text(title)
-                .font(.system(size: 11, weight: .semibold))
+                .font(Chrome.sectionFont)
                 .foregroundStyle(.secondary)
             Text(verbatim: String(count))
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(.tertiary)
         }
-        .padding(.top, 14)
+        .padding(.top, 16)
         .padding(.bottom, 4)
     }
 }
@@ -269,13 +269,17 @@ struct OverviewRowView: View {
                 ForEach(Array(row.marks.enumerated()), id: \.offset) { _, mark in
                     TabAttentionMark(attention: mark)
                 }
-                Text(verbatim: row.chip)
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1)
-                    .background(chipColour.opacity(0.18), in: Capsule())
-                    .foregroundStyle(chipColour)
+                // The row's state as plain words; only a state that means something gets a dot,
+                // and none when the row's attention mark already says it.
+                HStack(spacing: 4) {
+                    if let dot = chipDot, row.marks.isEmpty {
+                        StateDot(kind: dot)
+                    }
+                    Text(verbatim: row.chip)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 Text(verbatim: row.age)
                     .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -294,21 +298,19 @@ struct OverviewRowView: View {
             }
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.vertical, 4)
         .background(isSelected ? Color.accentColor.opacity(0.16) : .clear,
-                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    in: RoundedRectangle(cornerRadius: Chrome.rowRadius, style: .continuous))
         .contentShape(Rectangle())
     }
 
-    private var chipColour: Color {
+    /// The dot before the chip's words: orange while the thread needs the owner, accent while
+    /// something works on it; every other state is words only.
+    private var chipDot: StateDot.Kind? {
         switch row.chipKind {
-        case .needsYou: return .orange
-        case .working: return .accentColor
-        case .agent: return .purple
-        case .mine: return .green
-        case .waiting: return .brown
-        case .captured: return .pink
-        case .closed: return .secondary
+        case .needsYou: .needsYou
+        case .working: .working
+        case .agent, .mine, .waiting, .captured, .closed: nil
         }
     }
 }
@@ -339,7 +341,7 @@ private struct OverviewEntryRow: View {
                 .focusable(false)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 5)
+        .padding(.vertical, 4)
     }
 }
 
@@ -375,21 +377,21 @@ private struct OverviewBanner: View {
                     .focusable(false)
             }
         }
-        .padding(10)
-        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .padding(.horizontal, 14)
-        .padding(.bottom, 6)
+        .padding(12)
+        .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: Chrome.cardRadius, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
     }
 }
 
-/// The strip ⌃⌘⌫ leaves at the bottom of the window for a few seconds: "Closed “…”. Undo".
+/// The strip ⌃⌘⌫ leaves at the bottom of the window for a few seconds: "Closed “…” Undo".
 struct ClosedThreadStrip: View {
     @Environment(AppState.self) private var state
     let strip: ClosedStrip
 
     var body: some View {
         HStack(spacing: 10) {
-            Text(verbatim: "Closed “\(strip.title)”.")
+            Text(verbatim: "Closed “\(strip.title)”")
                 .lineLimit(1)
                 .truncationMode(.middle)
             Button("Undo") { state.overview.undoStrip() }
@@ -397,10 +399,10 @@ struct ClosedThreadStrip: View {
                 .focusable(false)
         }
         .font(.system(size: 12))
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(.regularMaterial, in: Capsule())
         .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
-        .padding(.bottom, 18)
+        .padding(.bottom, 16)
     }
 }

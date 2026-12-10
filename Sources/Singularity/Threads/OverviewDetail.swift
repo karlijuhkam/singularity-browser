@@ -19,7 +19,7 @@ struct OverviewDetail: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text(verbatim: OverviewModel.clean(thread.title, limit: 300))
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 15, weight: .medium))
                     .padding(.top, 36) // below the window's title-bar strip
                     .textSelection(.enabled)
 
@@ -39,7 +39,7 @@ struct OverviewDetail: View {
                 }
                 tabs
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             .padding(.bottom, 16)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -96,7 +96,7 @@ struct OverviewDetail: View {
     @ViewBuilder
     private var fields: some View {
         let place = OverviewModel.placeText(thread, spaces: state.spaces)
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             field("Place", [place.place, place.note].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
             field("Holder", thread.fields[.holder] ?? "me")
             field("Waiting on", thread.fields[.waitingOn])
@@ -117,7 +117,7 @@ struct OverviewDetail: View {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(name)
                     .foregroundStyle(.secondary)
-                    .frame(width: 92, alignment: .leading)
+                    .frame(width: 96, alignment: .leading)
                 Text(verbatim: OverviewModel.clean(value, limit: 300))
                     .textSelection(.enabled)
             }
@@ -127,7 +127,7 @@ struct OverviewDetail: View {
     private func block(_ title: String, _ text: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.system(size: 11, weight: .semibold))
+                .font(Chrome.sectionFont)
                 .foregroundStyle(.secondary)
             Text(verbatim: text)
                 .font(.system(size: 12))
@@ -140,16 +140,16 @@ struct OverviewDetail: View {
     private var tabs: some View {
         let ids = state.threadTabIDs(thread)
         if case .resolved(let spaceID, _) = thread.pointer, let space = state.space(spaceID), !ids.isEmpty {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("Open in its folder")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(Chrome.sectionFont)
                     .foregroundStyle(.secondary)
                 ForEach(ids, id: \.self) { id in
                     if let tab = space.tab(id) {
                         HStack(spacing: 6) {
                             Image(systemName: tab.isTerminal ? "terminal" : tab.isNote ? "note.text" : "doc")
                                 .foregroundStyle(.secondary)
-                                .frame(width: 14)
+                                .frame(width: 16)
                             // Titles come from pages and programs: untrusted.
                             Text(verbatim: InboxText.clean(tab.displayTitle, limit: 80))
                                 .lineLimit(1)

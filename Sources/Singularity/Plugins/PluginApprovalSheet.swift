@@ -72,7 +72,7 @@ struct PluginApprovalSheet: View {
             }
         case .failed(let error):
             VStack(alignment: .leading, spacing: 8) {
-                Text(verbatim: PluginText.line(pluginID, max: 60)).font(.title2.bold())
+                Text(verbatim: PluginText.line(pluginID, max: 60)).font(Chrome.titleFont)
                 Text(verbatim: "Problem: " + PluginText.line(error.userMessage, max: 300)).foregroundStyle(.red)
                 DisclosureGroup("Details") {
                     Text(verbatim: PluginText.block(error.detail, max: 4000))
@@ -92,7 +92,7 @@ struct PluginApprovalSheet: View {
         return VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: PluginText.line(manifest.name, max: 60))
-                    .font(.title2.bold())
+                    .font(Chrome.titleFont)
                 Text(verbatim: "Version \(PluginText.line(manifest.version, max: 20)) · by \(PluginText.line(manifest.author, max: 80))")
                     .foregroundStyle(.secondary)
                 if !manifest.description.isEmpty {
@@ -115,7 +115,11 @@ struct PluginApprovalSheet: View {
 
             section("It can") {
                 ForEach(review.permissionLines, id: \.self) { line in
-                    Text(verbatim: "• " + PluginText.line(line, max: 400))
+                    Label {
+                        Text(verbatim: PluginText.line(line, max: 400))
+                    } icon: {
+                        Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
+                    }
                 }
                 ForEach(review.missingCommands, id: \.self) { name in
                     Text(verbatim: "Can't find “\(PluginText.line(name, max: 40))” on this Mac. Install it, then review again.")

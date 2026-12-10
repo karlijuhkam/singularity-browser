@@ -50,12 +50,12 @@ private struct HomeContent: View {
                     .padding(.top, 48)
                     .padding(.bottom, 12)
                 Text(verbatim: space.name)
-                    .font(.title2.weight(.semibold))
+                    .font(Chrome.titleFont)
                     .padding(.bottom, 20)
                 HomeSearchField(tabID: tabID, takesFocus: takesFocus, query: $query)
                 if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     HomeSections(space: space, homeID: tabID, recent: recent)
-                        .padding(.top, 28)
+                        .padding(.top, 24)
                 }
             }
             .frame(maxWidth: 640)

@@ -28,7 +28,7 @@ public enum LoadErrorPage {
           h1 { font-size: 22px; font-weight: 600; margin: 0 0 12px; }
           p { line-height: 1.5; margin: 0 0 12px; }
           .url { color: GrayText; word-break: break-all; }
-          a.retry { display: inline-block; margin-top: 8px; padding: 6px 14px; border-radius: 6px; background: AccentColor; color: AccentColorText; text-decoration: none; }
+          a.retry { display: inline-block; margin-top: 8px; padding: 8px 16px; border-radius: 6px; background: AccentColor; color: AccentColorText; text-decoration: none; }
         </style></head>
         <body>
           <h1>Can’t open this page</h1>

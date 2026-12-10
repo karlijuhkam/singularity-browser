@@ -20,7 +20,7 @@ enum OverviewEdit: Equatable {
     }
 }
 
-/// What the state chip says and how it is coloured.
+/// What the state chip says, and whether it has a state dot.
 enum OverviewChip: Equatable {
     case needsYou, working, agent, mine, waiting, captured, closed
 }
@@ -58,7 +58,7 @@ struct OverviewSectionRows: Identifiable, Equatable {
     let hidden: Int
 }
 
-/// The strip ⌃⌘⌫ shows at the bottom of the window: "Closed “…”. Undo".
+/// The strip ⌃⌘⌫ shows at the bottom of the window: "Closed “…” Undo".
 struct ClosedStrip: Equatable {
     let id: UUID
     let title: String

@@ -52,7 +52,7 @@ struct HomeSearchField: View {
         let offer = HomeSearch.askOffer(for: query, state: state)
         let items = rows(offer)
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
                     .foregroundStyle(.secondary)
                 TextField("Search or enter an address", text: $query)
@@ -98,14 +98,14 @@ struct HomeSearchField: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, 12)
             }
         }
         .background {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: Chrome.panelRadius, style: .continuous)
                 .fill(Color(nsColor: .controlBackgroundColor))
         }
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(.primary.opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: Chrome.panelRadius, style: .continuous).strokeBorder(.primary.opacity(0.12)))
         .onAppear { if takesFocus { focusSoon() } }
         .onChange(of: takesFocus) { if takesFocus { focusSoon() } }
         // The palette (⌘K, the project picker) closed over the home: the row has the keyboard again.
@@ -132,7 +132,7 @@ struct HomeSearchField: View {
                             }
                     }
                 }
-                .padding(6)
+                .padding(8)
             }
             .frame(maxHeight: 380)
             .fixedSize(horizontal: false, vertical: true)
@@ -145,7 +145,7 @@ struct HomeSearchField: View {
         var items = HomeSearch.items(for: query, tabID: tabID, state: state)
         if case .ask(let title) = offer {
             items.append(PaletteItem(id: HomeSearch.askItemID, title: title, subtitle: "", hint: "⌘↩",
-                                     icon: .symbol("sparkles"), action: .run({})))
+                                     icon: .symbol("bubble.left"), action: .run({})))
         }
         return items
     }

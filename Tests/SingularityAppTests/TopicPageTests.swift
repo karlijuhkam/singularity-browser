@@ -746,7 +746,7 @@ extension AppTests {
             }
 
             let placeholder = await wait("the input") {
-                await evaluate(host, "document.querySelector('textarea')?.placeholder ?? ''") as? String == "Write to PLAT-1…"
+                await evaluate(host, "document.querySelector('textarea')?.placeholder ?? ''") as? String == "Message PLAT-1"
             }
             if !placeholder {
                 let html = try? await host.webView.evaluateJavaScript("document.documentElement.outerHTML") as? String

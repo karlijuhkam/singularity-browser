@@ -81,7 +81,7 @@ export function PermissionCard(props: { entry: PermissionEntry; answer: (id: str
       {open
         ? (
           <div class="permission-buttons">
-            <button type="button" tabIndex={-1} onClick={() => props.answer(permission.id, true)}>Allow once</button>
+            <button type="button" tabIndex={-1} onClick={() => props.answer(permission.id, true)}>Allow Once</button>
             <button type="button" tabIndex={-1} onClick={() => props.answer(permission.id, false)}>Deny</button>
           </div>
         )

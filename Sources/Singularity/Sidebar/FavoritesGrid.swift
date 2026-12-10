@@ -90,8 +90,8 @@ struct FavoriteTile: View {
     var body: some View {
         let isSelected = space.selectedTabID == tab.id
         ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(isSelected ? 0.12 : 0.05))
+            RoundedRectangle(cornerRadius: Chrome.cardRadius, style: .continuous)
+                .fill(Color.primary.opacity(isSelected ? Chrome.selectedOpacity : Chrome.hoverOpacity))
             TabIcon(tab: tab, space: space)
                 .frame(width: 28, height: 28)
             if let badge = state.favoriteBadge(tab.id) {
@@ -103,7 +103,7 @@ struct FavoriteTile: View {
         }
         .frame(width: FavoritesGrid.tile, height: FavoritesGrid.tile)
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: Chrome.cardRadius, style: .continuous)
                 .strokeBorder(Color.accentColor, lineWidth: isTargeted ? 2 : 0)
         )
         // A click and a drag through AppKit: a SwiftUI tap would take the mouse-down from a drag.
@@ -134,12 +134,7 @@ private struct FavoriteBadgeView: View {
 
     var body: some View {
         if let text = badge.text {
-            Text(verbatim: text)
-                .font(.system(size: 9, weight: .bold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 4)
-                .frame(minWidth: 14, minHeight: 14)
-                .background(Color.red, in: Capsule())
+            CountBadge(text: text)
         } else {
             Circle().fill(Color.red).frame(width: 8, height: 8)
         }

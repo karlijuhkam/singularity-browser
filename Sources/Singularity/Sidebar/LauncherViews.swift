@@ -66,7 +66,7 @@ struct LauncherButton: View {
         } label: {
             LauncherGlyphView(glyph: launcher.glyph)
                 .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
+                .frame(width: Chrome.iconButton.width, height: Chrome.iconButton.height)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -118,7 +118,7 @@ struct LaunchersEditor: View {
         let launchers = state.settings.launchers
         VStack(alignment: .leading, spacing: 6) {
             if launchers.isEmpty {
-                Text("No launchers.")
+                Text("No launchers")
                     .foregroundStyle(.secondary)
             }
             List {
@@ -202,7 +202,7 @@ private struct LauncherEditorRow: View {
             Button("First letter of the name") { launcher.icon = "" }
         } label: {
             LauncherGlyphView(glyph: launcher.glyph, size: 15)
-                .frame(width: 22, height: 20)
+                .frame(width: 20, height: 20)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)

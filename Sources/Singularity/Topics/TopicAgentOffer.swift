@@ -28,7 +28,7 @@ struct TopicAgentOffer: View {
     @State private var adding: Set<String> = []
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             if explains {
                 Text("Add the topic agent")
                     .font(.headline)

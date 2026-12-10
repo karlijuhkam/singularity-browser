@@ -63,10 +63,10 @@ export function isState(value: unknown): value is TopicState {
     && typeof v.status === "string" && typeof v.version === "number";
 }
 
-/** The input's placeholder: "Write to <title>…". */
+/** The input's placeholder: "Message <title>". */
 export function placeholder(title: string | undefined): string {
   const name = (title ?? "").trim();
-  return "Write to " + (name === "" ? "this topic" : name) + "…";
+  return "Message " + (name === "" ? "this topic" : name);
 }
 
 /**

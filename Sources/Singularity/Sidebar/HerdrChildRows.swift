@@ -7,6 +7,16 @@ import SwiftUI
 /// saved, dragged, pinned or closed. A click shows the terminal in the tab's pane.
 /// Spec: `docs/superpowers/specs/2026-11-16-herdr-child-terminals-design.md`.
 
+/// The child rows' measures.
+private enum HerdrRowLayout {
+    /// Left free at the end of the tab's row for its close button (16 pt and the row's spacing).
+    static let closeButtonRoom: CGFloat = 24
+    /// Indent per level of a child row.
+    static let levelIndent: CGFloat = 12
+    /// Indent of the "and N more" line, under the first level's names.
+    static let moreIndent: CGFloat = 24
+}
+
 /// A terminal tab that has child terminals: its own row with a fold triangle, then their rows.
 ///
 /// All of it is one List row, and it is not tagged for the List's selection (like a split's row
@@ -21,7 +31,7 @@ struct TabWithChildrenRow: View {
     var body: some View {
         let isCollapsed = state.herdr.collapsed.contains(tab.id)
         let isSelected = space.selectedTabID == tab.id
-        VStack(alignment: .leading, spacing: 1) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
                 TabRow(tab: tab, space: space)
                     // A click shows the tab's own terminal; a drag moves the tab (onto the page
@@ -31,7 +41,7 @@ struct TabWithChildrenRow: View {
                     .overlay {
                         SidebarDragHandle(payload: .tab(tab.id), title: tab.displayTitle,
                                           onClick: { [state, id = tab.id] in state.showOwnTerminal(id) })
-                            .padding(.trailing, 22)
+                            .padding(.trailing, HerdrRowLayout.closeButtonRoom)
                     }
                 // Folded away, the tab's row says when something under it waits for the owner.
                 if isCollapsed, children.needsYou { HerdrMarkView(mark: .needsYou) }
@@ -40,15 +50,15 @@ struct TabWithChildrenRow: View {
                     if isCollapsed { state.herdr.collapsed.remove(tab.id) } else { state.herdr.collapsed.insert(tab.id) }
                 } label: {
                     Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                        .font(.system(size: 8, weight: .bold))
+                        .font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 14, height: 18)
+                        .frame(width: 12, height: 16)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(isCollapsed ? "Show the terminals under this one" : "Hide the terminals under this one")
             }
-            .frame(minHeight: 22)
+            .frame(minHeight: Chrome.subRowHeight)
             // The highlight reaches a little past the row, so the tab's icon stays in line with
             // the icons of the rows above and below.
             .background(HerdrRowHighlight(isOn: HerdrShown.ownIsHighlighted(isSelected: isSelected, shownChild: state.shownChild[tab.id]))
@@ -83,7 +93,7 @@ struct HerdrChildList: View {
             Text("and \(children.more) more")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
-                .padding(.leading, 22)
+                .padding(.leading, HerdrRowLayout.moreIndent)
         }
     }
 }
@@ -102,9 +112,9 @@ private struct HerdrChildRowView: View {
                 .truncationMode(.tail)
             Spacer(minLength: 0)
         }
-        .padding(.leading, CGFloat(row.level * 14))
+        .padding(.leading, CGFloat(row.level) * HerdrRowLayout.levelIndent)
         .padding(.trailing, 4)
-        .frame(minHeight: 20)
+        .frame(minHeight: Chrome.subRowHeight)
         .background(HerdrRowHighlight(isOn: isShown))
         .contentShape(Rectangle())
         .help(row.folder.map { "\(row.address) in \(HomePath.abbreviate($0))" } ?? row.address)
@@ -121,8 +131,8 @@ private struct HerdrRowHighlight: View {
     let isOn: Bool
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 5, style: .continuous)
-            .fill(Color.primary.opacity(isOn ? 0.14 : 0))
+        RoundedRectangle(cornerRadius: Chrome.rowRadius, style: .continuous)
+            .fill(Color.primary.opacity(isOn ? Chrome.selectedOpacity : 0))
     }
 }
 
@@ -140,14 +150,14 @@ struct HerdrMarkView: View {
             case .error:
                 Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
             case .done:
-                Image(systemName: "checkmark.circle").foregroundStyle(.green)
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
             case .idle:
                 Image(systemName: "circle").foregroundStyle(.secondary)
             case .none:
                 Color.clear
             }
         }
-        .font(.system(size: mark == .working || mark == .idle ? 7 : 10))
+        .font(.system(size: mark == .working || mark == .idle ? 6 : 10))
         .frame(width: 12, height: 12)
         .accessibilityLabel(Self.label(mark))
     }
@@ -179,7 +189,7 @@ struct HerdrChildStrip: View {
                 state.showOwnTerminal(tab.id)
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: "chevron.left").font(.system(size: 9, weight: .bold))
+                    Image(systemName: "chevron.left").font(.system(size: 9, weight: .semibold))
                     Text(verbatim: tab.displayTitle).lineLimit(1)
                 }
             }
@@ -191,8 +201,8 @@ struct HerdrChildStrip: View {
         }
         .font(.system(size: 11))
         .padding(.horizontal, 10)
-        .frame(height: 22)
-        .background(Color.primary.opacity(0.06))
+        .frame(height: Chrome.subRowHeight)
+        .background(Color.primary.opacity(Chrome.hoverOpacity))
     }
 }
 

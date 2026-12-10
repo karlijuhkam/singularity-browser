@@ -158,7 +158,7 @@ struct PluginPageCards: View {
                     .lineLimit(1)
                     .focusable(false)
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 12)
             .padding(.vertical, 6)
             .background(Color(nsColor: .windowBackgroundColor))
             .overlay(alignment: .top) { Divider() }

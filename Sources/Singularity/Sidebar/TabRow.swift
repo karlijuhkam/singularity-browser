@@ -37,7 +37,7 @@ struct TabRow: View {
                     state.closeTab(tab.id)
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
+                        .font(.system(size: 9, weight: .semibold))
                         .frame(width: 16, height: 16)
                         .contentShape(Rectangle())
                 }

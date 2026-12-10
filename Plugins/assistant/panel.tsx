@@ -385,12 +385,12 @@ function useSlowStart(status: ViewState["status"], version: number): boolean {
 
 function Settings({ state, request, close }: { state: ViewState; request: Request; close: () => void }) {
   const [folder, setFolder] = useState(state.configFolder);
-  /** "Saved." or why it wasn't. */
+  /** "Saved" or why it wasn't. */
   const [result, setResult] = useState<string | null>(null);
 
   async function save() {
     const reply = await request({ type: "setConfigFolder", path: folder });
-    setResult(isState(reply) ? "Saved." : errorOf(reply) ?? "The Assistant didn't answer.");
+    setResult(isState(reply) ? "Saved" : errorOf(reply) ?? "The Assistant didn't answer.");
   }
 
   return (

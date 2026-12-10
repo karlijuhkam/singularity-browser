@@ -5,6 +5,9 @@ import SwiftUI
 /// and the command palette floating on top when open. While the welcome flow is open it
 /// replaces the sidebar and content.
 struct MainView: View {
+    /// The grey a Space or an imported Arc Space is drawn in when it has no colour of its own.
+    static let fallbackSpaceColorHex = "#8A8F98"
+
     @Environment(AppState.self) private var state
     @Environment(\.openSettings) private var openSettings
     @Environment(\.openWindow) private var openWindow
@@ -177,7 +180,7 @@ extension MainView {
             .frame(width: 48)
             OverviewView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: Chrome.cardRadius, style: .continuous))
                 .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
                 .padding([.top, .bottom, .trailing], 8)
             if let pluginID = panelPlugin, let panelWidth = shownPanelWidth(windowWidth: windowWidth) {
@@ -205,7 +208,7 @@ extension MainView {
                 Group {
                     if topics { TopicView() } else { ContentArea() }
                 }
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: Chrome.cardRadius, style: .continuous))
                     .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
                     .padding([.top, .bottom, .trailing], 8)
                     // Hidden: the page has the whole window, with the same 8 pt margin on the left.
@@ -245,7 +248,7 @@ extension MainView {
                             VisualEffectBackground()
                             spaceTint
                         }
-                        .clipShape(UnevenRoundedRectangle(bottomTrailingRadius: 10, topTrailingRadius: 10, style: .continuous))
+                        .clipShape(UnevenRoundedRectangle(bottomTrailingRadius: Chrome.panelRadius, topTrailingRadius: Chrome.panelRadius, style: .continuous))
                         .shadow(color: .black.opacity(0.25), radius: 12, x: 2)
                     }
                 }
@@ -263,7 +266,7 @@ extension MainView {
     }
 
     private var spaceTint: some View {
-        Color(hex: state.shownSpace(in: windowID)?.colorHex ?? "#8A8F98").opacity(0.14)
+        Color(hex: state.shownSpace(in: windowID)?.colorHex ?? MainView.fallbackSpaceColorHex).opacity(0.14)
     }
 }
 

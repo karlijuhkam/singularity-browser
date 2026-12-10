@@ -56,6 +56,13 @@ import {
   type TopicState,
 } from "./stream-view.ts";
 
+/** A tool line's text; a failed one says so in words (not only by its look), once. The suffix is
+ *  conversation.ts's FAILED_SUFFIX, spelled out: that module reads files and can't be loaded here. */
+const FAILED_WORDS = " — not done";
+function toolText(tool: ToolLine): string {
+  return tool.status === "failed" && !tool.text.endsWith(FAILED_WORDS) ? tool.text + FAILED_WORDS : tool.text;
+}
+
 /** The page's bridge (window.singularity in the app; a fake in tests). */
 export type Bridge = {
   send(payload: unknown): Promise<unknown>;
@@ -456,7 +463,7 @@ function MessageView({ message, view }: { message: Message; view: CardsView }) {
           : <Answer key={"t" + i} classes={classes} text={piece.text} />)}
       {message.tools && message.tools.length > 0 && (
         <ul class={"tools" + (message.stale ? " stale" : "")}>
-          {message.tools.map((tool, i) => <li key={i} class={"tool " + tool.status}>{tool.text}</li>)}
+          {message.tools.map((tool, i) => <li key={i} class={"tool " + tool.status}>{toolText(tool)}</li>)}
         </ul>
       )}
       {named.map((tabID) => <NamedItem key={tabID} tabID={tabID} view={view} />)}
@@ -529,7 +536,7 @@ function Footer(props: {
             case "stop":
               return <button key="stop" type="button" onClick={props.stop}>Stop</button>;
             case "sendNow":
-              return <button key="sendNow" type="button" disabled={draft.trim() === "" && (state.queue?.length ?? 0) === 0} onClick={props.sendNow}>Send now</button>;
+              return <button key="sendNow" type="button" disabled={draft.trim() === "" && (state.queue?.length ?? 0) === 0} onClick={props.sendNow}>Send Now</button>;
             case "send":
               return <button key="send" type="button" disabled={!sendable || draft.trim() === ""} onClick={props.send}>Send</button>;
           }

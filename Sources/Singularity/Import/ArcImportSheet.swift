@@ -15,7 +15,7 @@ struct ArcImportSheet: View {
     @State private var file = ArcImport.defaultFile
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             Text("Import from Arc").font(.headline)
 
             if let problem {
@@ -38,8 +38,8 @@ struct ArcImportSheet: View {
                             )) {
                                 HStack(spacing: 8) {
                                     Circle()
-                                        .fill(Color(hex: space.colorHex ?? "#8A8F98"))
-                                        .frame(width: 10, height: 10)
+                                        .fill(Color(hex: space.colorHex ?? MainView.fallbackSpaceColorHex))
+                                        .frame(width: 8, height: 8)
                                     Text(space.name)
                                     Spacer()
                                     Text(summary(space))

@@ -11,7 +11,7 @@ struct EmojiField: View {
     @FocusState private var isFocused: Bool
 
     /// A few to pick from where a full picker would be too much (the launcher icon menu).
-    static let suggestions = ["🤖", "🧠", "🔥", "⚡️", "🛠️", "🧪", "🚀", "🐙", "🦀", "📦"]
+    static let suggestions = ["📁", "🧭", "📝", "🧰", "🎧", "🌿", "🛠️", "🧪", "🔍", "📦"]
 
     var body: some View {
         HStack(spacing: 6) {

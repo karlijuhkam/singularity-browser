@@ -113,7 +113,7 @@ struct HomeSections: View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let waiting = HomeOverview.waiting(state: state, space: space)
             let terminals = HomeOverview.terminals(state: state, space: space)
-            VStack(alignment: .leading, spacing: 28) {
+            VStack(alignment: .leading, spacing: 24) {
                 if !waiting.isEmpty {
                     section("Waiting for you (\(waiting.count))") {
                         ForEach(waiting) { row in waitingRow(row) }
@@ -141,7 +141,7 @@ struct HomeSections: View {
     private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title)
-                .font(.system(size: 11, weight: .semibold))
+                .font(Chrome.sectionFont)
                 .foregroundStyle(.secondary)
                 .padding(.leading, 8)
             VStack(alignment: .leading, spacing: 2) { content() }
@@ -152,10 +152,17 @@ struct HomeSections: View {
 
     private func waitingRow(_ row: HomeOverview.WaitingRow) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: row.isApproval ? "hand.raised" : "circle.fill")
-                .font(.system(size: row.isApproval ? 12 : 7))
-                .foregroundStyle(Color.orange)
-                .frame(width: 16)
+            // One 16 pt box for both marks, so the titles line up.
+            Group {
+                if row.isApproval {
+                    Image(systemName: "hand.raised")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.orange)
+                } else {
+                    StateDot(kind: .needsYou)
+                }
+            }
+            .frame(width: 16)
             Text(verbatim: row.title.isEmpty ? row.source : "\(row.source) · \(row.title)")
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -189,7 +196,7 @@ struct HomeSections: View {
                     .frame(width: 16)
                 Text(Self.word(row.state))
                     .foregroundStyle(.secondary)
-                    .frame(width: 58, alignment: .leading)
+                    .frame(width: 56, alignment: .leading)
                 Text(verbatim: [row.program, row.title.isEmpty ? nil : row.title].compactMap { $0 }.joined(separator: " · "))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -197,8 +204,8 @@ struct HomeSections: View {
                     Text(verbatim: project)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
                         .background(.quaternary, in: Capsule())
                         .lineLimit(1)
                 }
@@ -210,8 +217,8 @@ struct HomeSections: View {
                 }
                 if row.isNew {
                     Text("new")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
             }
             .modifier(HomeRowStyle())
@@ -349,10 +356,11 @@ private struct HomeRowStyle: ViewModifier {
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .padding(.vertical, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
-            .background(hovered ? Color.primary.opacity(0.06) : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(hovered ? Color.primary.opacity(Chrome.hoverOpacity) : .clear,
+                        in: RoundedRectangle(cornerRadius: Chrome.rowRadius, style: .continuous))
             .onHover { hovered = $0 }
     }
 }

@@ -112,22 +112,22 @@ style.textContent = `
     --text: #1d1d1f; --quiet: #6e6e73; --line: #d2d2d7; --page: #ffffff; --field: #ffffff; --bad: #b3261e;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --text: #f5f5f7; --quiet: #98989d; --line: #3a3a3c; --page: #1c1c1e; --field: #2c2c2e; --bad: #ff8a80; }
+    :root { --text: #f5f5f7; --quiet: #98989d; --line: #3a3a3c; --page: #1e1e20; --field: #2c2c2e; --bad: #ff8a80; }
   }
   body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.45 -apple-system, system-ui, sans-serif; }
-  main { max-width: 34rem; margin: 0 auto; padding: 2.5rem 1.25rem; }
-  h1 { margin: 0 0 1rem; font-size: 1.5rem; }
-  form { display: flex; gap: 0.5rem; }
+  main { max-width: 544px; margin: 0 auto; padding: 40px 20px; }
+  h1 { margin: 0 0 16px; font-size: 24px; font-weight: 600; }
+  form { display: flex; gap: 8px; }
   input, button { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 6px; background: var(--field); }
-  input { flex: 1; min-width: 0; padding: 0.45rem 0.6rem; }
-  button { padding: 0.45rem 0.8rem; cursor: pointer; }
-  ul { list-style: none; margin: 1rem 0 0; padding: 0; }
-  li { display: flex; align-items: baseline; gap: 0.75rem; padding: 0.6rem 0; border-top: 1px solid var(--line); }
+  input { flex: 1; min-width: 0; padding: 8px 12px; }
+  button { padding: 8px 12px; cursor: pointer; }
+  ul { list-style: none; margin: 16px 0 0; padding: 0; }
+  li { display: flex; align-items: baseline; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
   li .text { flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-  li button { padding: 0.15rem 0.5rem; font-size: 0.85rem; }
-  time, .quiet { color: var(--quiet); font-size: 0.85rem; white-space: nowrap; }
-  .quiet { margin: 1rem 0 0; }
-  .error { margin: 1rem 0 0; color: var(--bad); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+  li button { padding: 4px 8px; font-size: 13px; }
+  time, .quiet { color: var(--quiet); font-size: 13px; white-space: nowrap; }
+  .quiet { margin: 16px 0 0; }
+  .error { margin: 16px 0 0; color: var(--bad); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 `;
 document.head.append(style);
 

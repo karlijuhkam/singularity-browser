@@ -1,11 +1,8 @@
 import SingularityCore
 import SwiftUI
 
-/// The colour that means "an agent did / is doing this".
-let agentTint = Color(hex: "#9B6BDF")
-
-/// Shown next to a tab's title: sparkles if an agent opened the tab, pulsing while an agent
-/// is working on it.
+/// Shown next to a tab's title: the accent "working" dot while an agent is working on the tab,
+/// else a quiet pointer glyph if an agent opened it.
 struct AgentBadge: View {
     @Environment(AppState.self) private var state
     let tab: BrowserTab
@@ -13,16 +10,22 @@ struct AgentBadge: View {
     var body: some View {
         let busy = state.isAgentBusy(tab.id)
         if busy || tab.openedByAgent {
-            Image(systemName: "sparkles")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(busy ? agentTint : Color.secondary.opacity(0.7))
-                .symbolEffect(.pulse, isActive: busy)
-                .help(busy ? "An agent is working on this tab" : "Opened by an agent")
+            Group {
+                if busy {
+                    StateDot(kind: .working)
+                } else {
+                    Image(systemName: "cursorarrow.rays")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 12, height: 12)
+            .help(busy ? "An agent is working on this tab" : "Opened by an agent")
         }
     }
 }
 
-/// A soft agent-coloured background behind a tab row/chip/header while an agent works on it.
+/// A soft accent background behind a tab row/chip/header while an agent works on it.
 struct AgentBusyBackground: ViewModifier {
     @Environment(AppState.self) private var state
     let tabID: UUID
@@ -32,7 +35,7 @@ struct AgentBusyBackground: ViewModifier {
         content.background {
             if state.isAgentBusy(tabID) {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(agentTint.opacity(0.18))
+                    .fill(Color.accentColor.opacity(0.10))
                     .padding(.horizontal, -4)
                     .transition(.opacity)
             }
@@ -58,8 +61,6 @@ struct AgentActivitySheet: View {
         let entries = Array((state.agentLogs[space.id] ?? []).suffix(40).reversed())
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
-                Image(systemName: "sparkles")
-                    .foregroundStyle(agentTint)
                 Text("Agent activity in \(space.name)")
                     .font(.headline)
                 Spacer()

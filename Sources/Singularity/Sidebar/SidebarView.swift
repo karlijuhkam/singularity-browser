@@ -94,9 +94,9 @@ private struct PluginPanelButton: View {
             state.togglePluginPanel()
         } label: {
             Image(systemName: "bubble.left.and.text.bubble.right")
-                .font(.system(size: 12))
+                .font(.system(size: Chrome.iconGlyph))
                 .foregroundStyle(state.pluginPanelButtonLit ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
-                .frame(width: 28, height: 28)
+                .frame(width: Chrome.iconButton.width, height: Chrome.iconButton.height)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -125,8 +125,8 @@ private struct NavigationButtons: View {
     private func iconButton(_ symbol: String, help: String, enabled: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 13, weight: .medium))
-                .frame(width: 26, height: 24)
+                .font(.system(size: Chrome.iconGlyph, weight: .medium))
+                .frame(width: Chrome.iconButton.width, height: Chrome.iconButton.height)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
@@ -154,7 +154,7 @@ private struct AddressRow: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: addressSymbol)
-                        .font(.system(size: 10))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                     Text(addressText)
                         .lineLimit(1)
@@ -177,9 +177,9 @@ private struct AddressRow: View {
                     copied = state.copySelectedAddress()
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 30)
+                        .frame(width: Chrome.iconButton.width, height: Chrome.iconButton.height)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -188,7 +188,7 @@ private struct AddressRow: View {
             }
         }
         .font(.system(size: 12))
-        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: Chrome.cardRadius, style: .continuous))
         // The tick turns back into the copy symbol after two seconds, or at once on another tab.
         // (`.task(id:)` starts again, and cancels the previous wait, each time `copied` changes.)
         .task(id: copied) {
@@ -325,9 +325,9 @@ private struct EmptySectionDropRow: View {
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, minHeight: 26)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Chrome.rowRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: Chrome.rowRadius, style: .continuous)
                     .strokeBorder(isTargeted ? Color.accentColor : Color.secondary.opacity(0.4),
                                   style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             )
@@ -341,7 +341,7 @@ private struct EmptySectionDropRow: View {
 
 /// The tint behind a header or folder while a dragged tab hovers over it.
 private func dropHighlight(_ isTargeted: Bool) -> some View {
-    RoundedRectangle(cornerRadius: 5, style: .continuous)
+    RoundedRectangle(cornerRadius: Chrome.rowRadius, style: .continuous)
         .fill(Color.accentColor.opacity(isTargeted ? 0.25 : 0))
 }
 
@@ -384,7 +384,7 @@ private struct SidebarItemRow: View {
         case .split(let groupID, let tabIDs):
             // Not tagged: the chips handle selection themselves, so a click on one chip isn't
             // overridden by the List selecting "the row".
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 SplitRow(groupID: groupID, tabIDs: tabIDs, space: space)
                 // The child terminals of the split's terminal tabs hang under its row. A child is
                 // on screen whenever its split is, also in a pane that isn't focused.
@@ -415,7 +415,7 @@ private struct SplitRow: View {
         let compact = tabIDs.count >= 4
         let marks = state.inbox.inbox.tabAttention
         let splitIsShown = space.selectedTabID.map(tabIDs.contains) ?? false
-        HStack(spacing: 3) {
+        HStack(spacing: 4) {
             ForEach(tabIDs, id: \.self) { id in
                 if let tab = space.tab(id) {
                     // A terminal chip whose pane shows one of its child terminals drops to the
@@ -423,7 +423,7 @@ private struct SplitRow: View {
                     let focused = splitIsShown && HerdrShown.ownIsHighlighted(isSelected: space.selectedTabID == id,
                                                                               shownChild: state.shownChild[id])
                     let attention = marks[id]
-                    HStack(spacing: 5) {
+                    HStack(spacing: 6) {
                         TabIcon(tab: tab, space: space)
                             .frame(width: 14, height: 14)
                             // No room for the mark beside a compact chip's icon: on its corner.
@@ -445,12 +445,14 @@ private struct SplitRow: View {
                         }
                     }
                     .padding(.horizontal, 6)
-                    .frame(maxWidth: .infinity, minHeight: 22, alignment: compact ? .center : .leading)
+                    .frame(maxWidth: .infinity, minHeight: Chrome.subRowHeight, alignment: compact ? .center : .leading)
                     .background(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Color.primary.opacity(focused ? 0.14 : (splitIsShown ? 0.07 : 0.04)))
+                        // Focused pane: selected; the rest of a shown split: hovered; else half that.
+                        RoundedRectangle(cornerRadius: Chrome.rowRadius, style: .continuous)
+                            .fill(Color.primary.opacity(focused ? Chrome.selectedOpacity
+                                                        : (splitIsShown ? Chrome.hoverOpacity : Chrome.hoverOpacity / 2)))
                     )
-                    .agentBusyBackground(id, cornerRadius: 5)
+                    .agentBusyBackground(id, cornerRadius: Chrome.rowRadius)
                     .contentShape(Rectangle())
                     // A click is like a tab's own row: it brings back its own terminal when its
                     // pane shows a child terminal (for any other tab it is just selecting it).
@@ -467,7 +469,7 @@ private struct SplitRow: View {
                 }
             }
         }
-        .padding(.vertical, 1)
+        .padding(.vertical, 2)
     }
 }
 
@@ -617,17 +619,17 @@ extension FolderGroup {
 private struct ClassicTopicsSection: View {
     @Environment(AppState.self) private var state
     @Environment(\.browserWindowID) private var windowID
-    static let spacing: CGFloat = 1
+    static let spacing: CGFloat = 2
     /// About eight rows; more scroll.
-    static let maxHeight: CGFloat = 216
+    static let maxHeight: CGFloat = 224
 
     var body: some View {
         let rows = state.classicTopicRows(in: windowID)
         if !rows.isEmpty {
             let shown = state.showsClassicTopic(in: windowID) ? state.selectedTopic(in: windowID)?.id : nil
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: "Topics")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(Chrome.sectionFont)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 8)
                     .padding(.top, 4)
@@ -651,7 +653,7 @@ private struct ClassicTopicsSection: View {
 private struct ClassicTopicRow: View {
     @Environment(AppState.self) private var state
     @Environment(\.browserWindowID) private var windowID
-    static let height: CGFloat = 26
+    static let height: CGFloat = Chrome.rowHeight
     let topic: ThreadSummary
     let kind: TopicGroupKind
     let isSelected: Bool
@@ -674,8 +676,8 @@ private struct ClassicTopicRow: View {
             }
             .padding(.horizontal, 8)
             .frame(height: Self.height)
-            .background(isSelected ? AnyShapeStyle(Color.primary.opacity(0.1)) : AnyShapeStyle(Color.clear),
-                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(isSelected ? AnyShapeStyle(Color.primary.opacity(Chrome.selectedOpacity)) : AnyShapeStyle(Color.clear),
+                        in: RoundedRectangle(cornerRadius: Chrome.rowRadius, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -694,9 +696,9 @@ private struct NewTerminalButton: View {
             state.openTerminal()
         } label: {
             Image(systemName: "terminal")
-                .font(.system(size: 12))
+                .font(.system(size: Chrome.iconGlyph))
                 .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
+                .frame(width: Chrome.iconButton.width, height: Chrome.iconButton.height)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -715,9 +717,9 @@ private struct NewChatButton: View {
             state.newChat(in: windowID)
         } label: {
             Image(systemName: "bubble.left.and.bubble.right")
-                .font(.system(size: 12))
+                .font(.system(size: Chrome.iconGlyph))
                 .foregroundStyle(.secondary)
-                .frame(width: 28, height: 28)
+                .frame(width: Chrome.iconButton.width, height: Chrome.iconButton.height)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -758,7 +760,7 @@ struct TopicStateDot: View {
     var body: some View {
         Circle()
             .fill(color)
-            .frame(width: 7, height: 7)
+            .frame(width: 6, height: 6)
             .accessibilityLabel(Text(verbatim: TopicSidebar.label(kind)))
     }
 

@@ -69,7 +69,7 @@ struct OnboardingView: View {
             ScrollView {
                 stepControls
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 28)
+                    .padding(.top, 24)
                     .padding(.bottom, 8)
                     .id(flow.step)
                     .transition(.opacity)
@@ -96,14 +96,14 @@ struct OnboardingView: View {
     // MARK: Footer
 
     private var footer: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             StepDots(steps: flow.visibleSteps, current: flow.step)
             // Leaves the whole flow from any step. Esc does the same (the cancel shortcut).
             Button("Skip setup") { state.closeWelcome() }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 .keyboardShortcut(.cancelAction)
-                .padding(.leading, 14)
+                .padding(.leading, 16)
             Spacer(minLength: 12)
             Group {
                 if flow.canGoBack {
@@ -215,19 +215,19 @@ private struct StepHeader: View {
         VStack(alignment: .leading, spacing: 12) {
             // A `String` value (not a literal) is shown as-is, never read as Markdown.
             Text(title)
-                .font(.system(size: titleSize, weight: .bold))
+                .font(.system(size: titleSize, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
             Text(text)
                 .font(.system(size: textSize))
                 .foregroundStyle(.secondary)
-                .lineSpacing(3)
+                .lineSpacing(4)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
     private var title: String {
         switch step {
-        case .welcome: "Welcome to Singularity"
+        case .welcome: "A browser built around Spaces"
         case .space: "Your first Space"
         case .agents: "Connect your agent"
         case .plugins: "Plugins"
@@ -236,7 +236,7 @@ private struct StepHeader: View {
 
     private var text: String {
         switch step {
-        case .welcome: "A browser built around Spaces. Web pages, terminals and the pages your agents make sit side by side in one sidebar."
+        case .welcome: "Singularity puts web pages, terminals and the pages your agents make side by side in one sidebar."
         case .space: "A Space keeps its own tabs, logins and working folder."
         case .agents: "Agents you already use can drive this browser. They ask before acting."
         case .plugins: "Small add-ons you can read and approve."
@@ -250,11 +250,11 @@ private struct StepDots: View {
     let current: OnboardingStep
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
             ForEach(steps, id: \.self) { step in
                 Circle()
                     .fill(step == current ? Color.primary : Color.primary.opacity(0.2))
-                    .frame(width: 7, height: 7)
+                    .frame(width: 8, height: 8)
             }
         }
         .accessibilityElement(children: .ignore)

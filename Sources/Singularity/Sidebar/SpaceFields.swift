@@ -42,7 +42,7 @@ struct SpaceFields: View {
                 }
             }
         case .roomy:
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 24) {
                 labelled("Name") {
                     TextField("Name", text: $name)
                         .labelsHidden()

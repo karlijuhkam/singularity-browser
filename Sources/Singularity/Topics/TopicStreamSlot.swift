@@ -60,7 +60,7 @@ struct TopicStreamSlot: View {
                 PluginNotRunningView(title: title, reason: reason)
             }
         case .shownElsewhere:
-            VStack(spacing: 10) {
+            VStack(spacing: 12) {
                 Text(verbatim: "Shown in another window")
                     .foregroundStyle(.secondary)
                 Button("Show Here") { state.bringTopicStreamHere(in: windowID) }
@@ -79,7 +79,7 @@ struct TopicStreamSlot: View {
             VStack(alignment: .leading, spacing: 20) {
                 TopicAgentOffer()
                     .padding(16)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.5)))
+                    .background(RoundedRectangle(cornerRadius: Chrome.cardRadius).fill(.quaternary.opacity(0.5)))
                 leftOffSection
             }
             .frame(maxWidth: 520, alignment: .leading)

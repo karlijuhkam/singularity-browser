@@ -28,10 +28,10 @@ private struct PrivateNote: View {
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: "eye.slash")
-                .font(.system(size: 34, weight: .light))
+                .font(.system(size: 32, weight: .light))
                 .foregroundStyle(.secondary)
             Text("Private window")
-                .font(.title2.weight(.semibold))
+                .font(Chrome.titleFont)
             Text("Pages you open here keep no history, and their cookies and site data live only in memory until the last private window is closed. Downloads stay in your Downloads folder. Agents, plugins and extensions can't see this window.")
                 .font(.callout)
                 .foregroundStyle(.secondary)

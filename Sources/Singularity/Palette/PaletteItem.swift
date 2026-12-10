@@ -400,14 +400,14 @@ enum PaletteResults {
         items.append(command("new-folder", "New Folder…", "folder.badge.plus") { state.promptNewFolder() })
         items.append(command("artifacts-folder", "Show Artifacts Folder in Finder", "folder") { state.revealArtifactsFolder() })
         items.append(command("notes-folder", "Show Notes Folder in Finder", "folder") { state.revealNotesFolder() })
-        items.append(command("agent-log", "Show Agent Log File", "sparkles") { state.revealAgentLog() })
+        items.append(command("agent-log", "Show Agent Log File", "doc.text.magnifyingglass") { state.revealAgentLog() })
         items.append(command("new-space", "New Space…", "plus.square.on.square") {
             state.showSpaceEditor(spaceID: nil)
         })
         items.append(command("edit-space", "Edit Space “\(space.name)”…", "slider.horizontal.3") {
             state.showSpaceEditor(spaceID: space.id)
         })
-        items.append(command("welcome", "Welcome to Singularity…", "sparkle") { state.showWelcome() })
+        items.append(command("welcome", "Welcome to Singularity…", "questionmark.circle") { state.showWelcome() })
         // Listed even in a copy that doesn't update itself (the palette has no disabled rows); it then does nothing.
         items.append(command("check-updates", "Check for Updates…", "arrow.down.circle") { state.updates.checkNow() })
         #if DEBUG

@@ -18,8 +18,8 @@ struct OverviewButton: View {
                 .font(.system(size: 13, weight: .medium))
                 .frame(width: 28, height: 28)
                 .background(.quaternary.opacity(shown ? 1 : 0.6),
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            in: RoundedRectangle(cornerRadius: Chrome.rowRadius, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: Chrome.rowRadius, style: .continuous))
         }
         .buttonStyle(.plain)
         .foregroundStyle(shown || count > 0 ? HierarchicalShapeStyle.primary : .secondary)
