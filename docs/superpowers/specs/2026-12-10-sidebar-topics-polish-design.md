@@ -70,7 +70,7 @@ while it works.
   - Old `space.json` files must still decode.
   - Old builds that read a new file must not crash. Losing the new order in an old build is
     acceptable.
-- **Moving existing data** (builder's call): existing top-level folders go to the **top of
+- **Moving existing data** (builder's call): existing top-level folders go to the **end of
   Pinned**, in their current order. That is the closest to where they are drawn today (Pinned's
   tabs, then folders). The owner can drag them to Tabs.
 - **Tabs inside a folder** follow the folder. A folder's place decides where its tabs are drawn,
@@ -166,7 +166,7 @@ project knows.
 
 - Each pill on the topic strip shows a **✕** while the pointer is over it, and has a right-click
   menu with **Close** (and "Keep" for a one-off, as now). Both close the tab the normal way
-  (`closeTab`: terminals ask as usual, and undo works as for any tab).
+  (`closeTab`: terminals ask as usual; the app has no tab undo).
 - **⌘W** with a topic tab on the stage closes that tab. The builder checks what it does today and
   makes it so.
 - Closing the tab on the stage puts the next pill on the stage. Builder's call: the next to the
@@ -185,6 +185,7 @@ project knows.
     covers the urgent case.
 - **"Send now"** (a button beside Stop while answering): stops the current turn (the existing
   Stop), then sends the draft together with anything queued as one message.
+- **Stop keeps the queue** (builder's call): nothing is sent by itself after Stop. The next message (or "Send now") goes together with the queue.
 - The queue is in memory only. New Chat clears it, and so does the topic's program ending.
 - **During a quiet turn**: the existing rule (a message interrupts the quiet turn and is sent when
   it ends, after at most 5 s) still holds. Builder's call: the message shows as an ordinary sent
