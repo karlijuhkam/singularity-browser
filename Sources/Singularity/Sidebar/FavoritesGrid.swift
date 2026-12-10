@@ -49,6 +49,11 @@ struct FavoritesGrid: View {
                 }
             }
         }
+        // Measure the width the sidebar offers, not the grid's own: the fixed columns hold the grid
+        // at its old width, so measuring the grid itself never lets it shrink, and a narrowed
+        // sidebar was pushed wider than its column (cut off on both sides). `minWidth: 0` makes
+        // this frame take the offered width even while the grid inside is still wider.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .onReceive(NotificationCenter.default.publisher(for: TabDragSession.didBegin)) { _ in isDraggingTab = true }
         .onReceive(NotificationCenter.default.publisher(for: TabDragSession.didEnd)) { _ in isDraggingTab = false }

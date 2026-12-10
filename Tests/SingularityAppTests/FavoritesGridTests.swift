@@ -55,6 +55,38 @@ extension AppTests {
         #expect(FavoritesGrid.columnCount(width: 0) == 1)
     }
 
+    /// Narrowing the sidebar takes the grid down to fewer columns. It used to measure its own width,
+    /// which its fixed columns held, so it stayed four across and pushed the whole sidebar wider
+    /// than its column (cut off on both sides).
+    @Test func gridFollowsANarrowerSidebar() async throws {
+        let f = try make()
+        defer { finish(f) }
+        for id in f.tabs.prefix(4) { #expect(f.state.addFavorite(id)) }
+        let box = WidthBox()
+        let view = VStack(alignment: .leading, spacing: 0) { FavoritesGrid(); Spacer(minLength: 0) }
+            .environment(f.state)
+        let window = host(WidthBoxView(box: box, content: view), size: NSSize(width: 300, height: 200))
+        defer { window.orderOut(nil) }
+
+        func tileEdges() -> (min: CGFloat, max: CGFloat)? {
+            let frames = SidebarDragHandleProbe.handles(in: window.contentView!).map { $0.convert($0.bounds, to: nil) }
+            guard frames.count == 4 else { return nil }
+            return (frames.map(\.minX).min()!, frames.map(\.maxX).max()!)
+        }
+        func settle(_ check: () -> Bool) async throws {
+            for _ in 0..<30 where !check() { try await Task.sleep(for: .milliseconds(100)) }
+        }
+
+        try await settle { tileEdges() != nil }
+        #expect(try #require(tileEdges()).max <= 216)
+
+        box.width = 100 // two 44 pt tiles and a gap fit
+        try await settle { (tileEdges()?.max ?? .infinity) <= 100 && (tileEdges()?.min ?? -1) >= 0 }
+        let edges = try #require(tileEdges())
+        #expect(edges.min >= 0)
+        #expect(edges.max <= 100)
+    }
+
     // MARK: Clicks, drags, drops
 
     @Test func tileClickSelectsAndDragKeepsPanesDown() async throws {
@@ -192,4 +224,17 @@ extension AppTests {
         }
     }
 }
+}
+
+/// A width a test can change after the view is on screen.
+@MainActor @Observable final class WidthBox {
+    var width: CGFloat = 216
+}
+
+private struct WidthBoxView<Content: View>: View {
+    let box: WidthBox
+    let content: Content
+    var body: some View {
+        content.frame(width: box.width).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
 }
