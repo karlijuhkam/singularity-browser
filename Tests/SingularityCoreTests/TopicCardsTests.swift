@@ -617,3 +617,157 @@ import Testing
         #expect(!roots(false, memory).contains(base + "/threads/beta.md"))
     }
 }
+
+/// Task 9F: `singularity.topic.projectFiles`' reading rules (`TopicProjectFiles`): the project's
+/// `CLAUDE.md` and `.claude/CLAUDE.md` and the cwd's memory folder's `.md` files, regular files
+/// only (lstat before open), within the caps, never through a link out of their folder. Temp
+/// folders only, never the real account.
+@Suite struct TopicProjectFilesTests {
+    private func tempFolder() throws -> String {
+        let base = FileManager.default.temporaryDirectory.appending(path: "sg-pf-" + UUID().uuidString.prefix(8))
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return TopicCards.resolvedPath(base.path)!
+    }
+
+    private func write(_ path: String, _ text: String) throws {
+        try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: URL(filePath: path))
+    }
+
+    /// `proj` (a project) and the account folder `acc` holding its memory folder.
+    private func world() throws -> (base: String, memory: String, inputs: (_ work: Bool) -> TopicReadRoots.Inputs) {
+        let base = try tempFolder()
+        let fm = FileManager.default
+        for folder in ["proj", "data/topics/t/work", "threads", "acc/projects/-other/memory"] {
+            try fm.createDirectory(atPath: base + "/" + folder, withIntermediateDirectories: true)
+        }
+        let memory = base + "/acc/projects/" + TopicReadRoots.projectSlug(base + "/proj") + "/memory"
+        try fm.createDirectory(atPath: memory, withIntermediateDirectories: true)
+        let inputs: (Bool) -> TopicReadRoots.Inputs = { work in
+            TopicReadRoots.Inputs(cwd: work ? base + "/data/topics/t/work" : base + "/proj",
+                                  workInData: work ? "topics/t/work" : nil, threadFile: base + "/threads/a.md",
+                                  accountFolder: base + "/acc", dataFolder: base + "/data", threadsFolder: base + "/threads")
+        }
+        return (base, memory, inputs)
+    }
+
+    private func names(_ files: [TopicProjectFiles.File]) -> [String] { files.map(\.name) }
+
+    @Test func memoryNamesOrderAndLimits() {
+        #expect(TopicProjectFiles.memoryNames(["b.md", "MEMORY.md", "a.md", ".hidden.md", "x.txt", "sub/c.md", "Z.md", ".md", "noext"])
+                == ["MEMORY.md", "Z.md", "a.md", "b.md"])
+        #expect(TopicProjectFiles.memoryNames(["a.md"]) == ["a.md"])
+        let many = (0..<300).map { String(format: "n%03d.md", $0) } + ["MEMORY.md"]
+        let kept = TopicProjectFiles.memoryNames(many)
+        #expect(kept.count == TopicProjectFiles.maxMemoryFiles)
+        #expect(kept.first == "MEMORY.md")
+        #expect(kept[1] == "n000.md")
+        #expect(TopicProjectFiles.maxFileBytes == 64 * 1024)
+        #expect(TopicProjectFiles.maxTotalBytes == 512 * 1024)
+        #expect(TopicProjectFiles.maxMemoryFiles == 200)
+        #expect(TopicProjectFiles.projectNames == ["CLAUDE.md", ".claude/CLAUDE.md"])
+    }
+
+    @Test func readsTheProjectsInstructionsAndMemoryOnly() throws {
+        let (base, memory, inputs) = try world()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        try write(base + "/proj/CLAUDE.md", "root rules")
+        try write(base + "/proj/.claude/CLAUDE.md", "dot rules")
+        try write(base + "/proj/secret.txt", "no")
+        try write(base + "/proj/.claude/settings.json", "{}")
+        try write(memory + "/MEMORY.md", "- [a](a.md)")
+        try write(memory + "/a.md", "fact a")
+        try write(memory + "/notes.txt", "no")
+        try write(base + "/acc/projects/-other/memory/MEMORY.md", "other")
+        try write(base + "/acc/CLAUDE.md", "account")
+        let files = TopicProjectFiles.read(inputs(false))
+        #expect(names(files) == ["CLAUDE.md", ".claude/CLAUDE.md", "memory/MEMORY.md", "memory/a.md"])
+        #expect(files.map(\.text) == ["root rules", "dot rules", "- [a](a.md)", "fact a"])
+    }
+
+    @Test func emptyForTheWorkFolderAndWithoutAnAccount() throws {
+        let (base, _, inputs) = try world()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        try write(base + "/data/topics/t/work/CLAUDE.md", "planted")
+        #expect(TopicProjectFiles.read(inputs(true)).isEmpty)
+        // No account folder: the project's instructions still come, no memory.
+        try write(base + "/proj/CLAUDE.md", "root")
+        var noAccount = inputs(false)
+        noAccount.accountFolder = nil
+        #expect(names(TopicProjectFiles.read(noAccount)) == ["CLAUDE.md"])
+    }
+
+    /// A leaf link out of the folder, a linked `.claude` folder (goworkabit-web's kind), and a
+    /// linked memory file are all left out. A link that stays inside its folder is read.
+    @Test func linksOutOfTheFolderAreLeftOut() throws {
+        let (base, memory, inputs) = try world()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let fm = FileManager.default
+        try write(base + "/outside/CLAUDE.md", "outside")
+        try write(base + "/outside/dot/CLAUDE.md", "outside dot")
+        try fm.createSymbolicLink(atPath: base + "/proj/CLAUDE.md", withDestinationPath: base + "/outside/CLAUDE.md")
+        try fm.createSymbolicLink(atPath: base + "/proj/.claude", withDestinationPath: base + "/outside/dot")
+        try write(base + "/acc/projects/-other/memory/b.md", "other project")
+        try fm.createSymbolicLink(atPath: memory + "/b.md", withDestinationPath: base + "/acc/projects/-other/memory/b.md")
+        try write(memory + "/real.md", "real")
+        try fm.createSymbolicLink(atPath: memory + "/same.md", withDestinationPath: memory + "/real.md")
+        #expect(names(TopicProjectFiles.read(inputs(false))) == ["memory/real.md", "memory/same.md"])
+        // A link inside the project is fine.
+        try fm.removeItem(atPath: base + "/proj/CLAUDE.md")
+        try write(base + "/proj/docs/rules.md", "inside")
+        try fm.createSymbolicLink(atPath: base + "/proj/CLAUDE.md", withDestinationPath: base + "/proj/docs/rules.md")
+        #expect(TopicProjectFiles.read(inputs(false)).first == TopicProjectFiles.File(name: "CLAUDE.md", text: "inside"))
+    }
+
+    /// A linked memory folder (to another project's) is no memory at all.
+    @Test func aLinkedMemoryFolderIsNotRead() throws {
+        let (base, memory, inputs) = try world()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        try FileManager.default.removeItem(atPath: memory)
+        try write(base + "/acc/projects/-other/memory/MEMORY.md", "other")
+        try FileManager.default.createSymbolicLink(atPath: memory, withDestinationPath: base + "/acc/projects/-other/memory")
+        #expect(TopicProjectFiles.read(inputs(false)).isEmpty)
+    }
+
+    /// A FIFO is never opened (it would block); a folder named like a file is skipped.
+    @Test(.timeLimit(.minutes(1))) func onlyRegularFilesAreRead() throws {
+        let (base, memory, inputs) = try world()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        #expect(mkfifo(base + "/proj/CLAUDE.md", 0o600) == 0)
+        #expect(mkfifo(memory + "/MEMORY.md", 0o600) == 0)
+        try FileManager.default.createDirectory(atPath: memory + "/dir.md", withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: memory + "/fifo-link.md", withDestinationPath: memory + "/MEMORY.md")
+        try write(memory + "/ok.md", "ok")
+        let start = Date()
+        #expect(names(TopicProjectFiles.read(inputs(false))) == ["memory/ok.md"])
+        #expect(Date().timeIntervalSince(start) < 5)
+    }
+
+    /// Over 64 KB, not UTF-8 or holding a NUL: left out. The total stops at 512 KB, in order.
+    @Test func capsAndTextRules() throws {
+        let (base, memory, inputs) = try world()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let fm = FileManager.default
+        try write(base + "/proj/CLAUDE.md", String(repeating: "a", count: TopicProjectFiles.maxFileBytes))
+        try write(base + "/proj/.claude/CLAUDE.md", String(repeating: "b", count: TopicProjectFiles.maxFileBytes + 1))
+        try Data([0x66, 0xFF, 0xFE]).write(to: URL(filePath: memory + "/bad.md"))
+        try write(memory + "/nul.md", "a\u{0}b")
+        try fm.createDirectory(atPath: memory, withIntermediateDirectories: true)
+        // Nine more full files: 1 + 9 = 10 × 64 KB > 512 KB, so the last two don't fit.
+        for i in 0..<9 { try write(memory + "/m\(i).md", String(repeating: "m", count: TopicProjectFiles.maxFileBytes)) }
+        let files = TopicProjectFiles.read(inputs(false))
+        #expect(names(files) == ["CLAUDE.md"] + (0..<7).map { "memory/m\($0).md" })
+        #expect(files.reduce(0) { $0 + $1.text.utf8.count } <= TopicProjectFiles.maxTotalBytes)
+    }
+
+    /// A project that is (or holds) the account folder: its CLAUDE.md is the account's, which
+    /// loads by itself, and a closed folder's files are never handed out.
+    @Test func aProjectInsideAClosedFolderGetsNothingFromIt() throws {
+        let (base, _, inputs) = try world()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        try write(base + "/threads/CLAUDE.md", "threads")
+        var odd = inputs(false)
+        odd.cwd = base + "/threads"
+        #expect(TopicProjectFiles.read(odd).isEmpty)
+    }
+}

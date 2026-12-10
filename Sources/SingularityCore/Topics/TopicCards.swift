@@ -354,22 +354,26 @@ public struct TopicReadRoots: Equatable, Sendable {
         if let account = inputs.accountFolder {
             let base = account.hasSuffix("/") ? String(account.dropLast()) : account
             allowed += accountEntries.compactMap { resolve(base + "/" + $0) }
-            // The cwd's memory (never the work folder's): only `projects/<one name>/memory`, and only
-            // when it resolves to exactly that place, so a link there (to another project's memory,
-            // to the threads folder) is no root. Other projects, transcripts and `projects` stay closed.
-            if inputs.workInData == nil, let memory = inputs.projectMemory, memory.hasPrefix(base + "/projects/"),
-               let resolvedAccount = resolve(base) {
-                let rest = memory.dropFirst(base.count + "/projects/".count)
-                let parts = rest.split(separator: "/", omittingEmptySubsequences: false)
-                if parts.count == 2, parts[1] == "memory", !parts[0].isEmpty, parts[0] != ".", parts[0] != "..",
-                   let resolved = resolve(memory),
-                   resolved == (resolvedAccount == "/" ? "" : resolvedAccount) + "/projects/" + rest {
-                    allowed.append(resolved)
-                }
-            }
+            if let memory = memoryRoot(inputs, resolve: resolve) { allowed.append(memory) }
         }
         let closed = [data, resolve(inputs.threadsFolder), inputs.accountFolder.flatMap(resolve)].compactMap { $0 }
         return TopicReadRoots(allowed: allowed, closed: closed)
+    }
+
+    /// The cwd's memory folder, resolved, when it is a root (never the work folder's): only
+    /// `<account>/projects/<one name>/memory`, and only when it resolves to exactly that place, so a
+    /// link there (to another project's memory, to the threads folder) is none. Other projects,
+    /// transcripts and `projects` stay closed. Shared by `make` and `TopicProjectFiles`.
+    public static func memoryRoot(_ inputs: Inputs, resolve: (String) -> String? = TopicCards.resolvedPath) -> String? {
+        guard inputs.workInData == nil, let account = inputs.accountFolder, let memory = inputs.projectMemory else { return nil }
+        let base = account.hasSuffix("/") ? String(account.dropLast()) : account
+        guard memory.hasPrefix(base + "/projects/"), let resolvedAccount = resolve(base) else { return nil }
+        let rest = memory.dropFirst(base.count + "/projects/".count)
+        let parts = rest.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[1] == "memory", !parts[0].isEmpty, parts[0] != ".", parts[0] != "..",
+              let resolved = resolve(memory),
+              resolved == (resolvedAccount == "/" ? "" : resolvedAccount) + "/projects/" + rest else { return nil }
+        return resolved
     }
 
     // MARK: - The cwd's project memory (spec 2026-12-10 item 3; spike Q9, Q10)

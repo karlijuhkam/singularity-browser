@@ -19,6 +19,7 @@ final class TopicCardMemory {
 /// The data a plugin with `topics` draws its stream page's cards from (plan 2, Task 7):
 /// `singularity.topic.items(topicID)`, `.card(tabID)`, `.stage(topicID, tabID)`,
 /// `.context(topicID)`, `.resolvePath(topicID, path)` (inside the topic's read roots or not, R-41),
+/// `.projectFiles(topicID)` (the project's CLAUDE.md files and its memory folder's text, Task 9F),
 /// `.reportConnectors(topicID, list)` and `.onChange(cb)`.
 ///
 /// Every request needs `topics` approved (`PluginManager.answerTopicRequest`) and an open topic in
@@ -132,6 +133,21 @@ extension AppState {
             // As things are after the wait: still an open topic.
             guard topicProgramContext(topic) != nil else { return inside(false) }
             return inside(answer)
+        case "topic.projectFiles":
+            // Task 9F (the owner's approved widening): the text of the topic's project's CLAUDE.md
+            // and .claude/CLAUDE.md and of its memory folder in the Space's account, read by the
+            // app off the main actor under `TopicProjectFiles`' rules (regular files only, lstat
+            // before open, the size caps, never through a link out of the folder). Empty for the
+            // work folder. The text is untrusted, for the plugin to wrap, and is never logged.
+            guard let topic = uuid("topicID"), let inputs = topicReadRootInputs(topic, pluginID: pluginID) else {
+                return refuse(Self.topicCardNotATopic)
+            }
+            let files = await Task.detached { TopicProjectFiles.read(inputs) }.value
+            // As things are after the wait: still an open topic.
+            guard topicProgramContext(topic) != nil else { return refuse(Self.topicCardNotATopic) }
+            return .object(["ok": .bool(true), "files": .array(files.map { file in
+                .object(["name": .string(file.name), "text": .string(file.text)])
+            })])
         case "topic.reportConnectors":
             guard let topic = uuid("topicID"), let context = topicProgramContext(topic) else { return refuse(Self.topicCardNotATopic) }
             guard case .array(let list)? = fields["connectors"] else { return refuse("connectors must be a list of {name, url}") }

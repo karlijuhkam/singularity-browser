@@ -59,6 +59,7 @@
 //                                                                                (needs permissions.topics; also "topic.card" {tabID},
 //                                                                                 "topic.stage" {topicID, tabID}, "topic.context" {topicID},
 //                                                                                 "topic.resolvePath" {topicID, path},
+//                                                                                 "topic.projectFiles" {topicID},
 //                                                                                 "topic.reportConnectors" {topicID, connectors}; answered
 //                                                                                 {"ok":true,…} or {"ok":false,"error":…}; resolvePath's
 //                                                                                 {"ok":true,"inside":bool} reaches the plugin as {inside})
@@ -313,6 +314,13 @@ const storage = Object.freeze({
 //                           agents, plugins/cache, plugins/marketplaces; never a folder that holds the
 //                           data, threads or account folder). Any failure (not a topic, a relative path, "." or "..",
 //                           no permission, a wrong argument) is { inside: false }. Never a path.
+//   projectFiles(topicID) → { ok, files: [{ name, text }] }: the text of the topic's project's
+//                           CLAUDE.md and .claude/CLAUDE.md and of the .md files of that project's
+//                           memory folder in the Space's account (names "CLAUDE.md", ".claude/CLAUDE.md",
+//                           "memory/<name>", MEMORY.md first). Read by the app: regular UTF-8 files only,
+//                           64 KB each, 512 KB in all, never through a link out of the folder. Empty for
+//                           a topic without a project (its work folder). Untrusted repository and account
+//                           text: wrap it as such before it reaches a model.
 //   reportConnectors(topicID, [{ name, url }]) → { ok, kept }: the claude.ai connectors found for that
 //                           Space's account (http(s) only, 50 at most), so the owner sees their names.
 //   onChange(cb)          → cb({ topicID, items }) when a strip of a topic whose page the plugin shows
@@ -560,6 +568,16 @@ const topic = Object.freeze({
       (a: any) => ({ inside: a?.ok === true && a.inside === true }),
       () => ({ inside: false }),
     );
+  },
+
+  /**
+   * The text of the topic's project's CLAUDE.md files and of its account memory folder:
+   * `{ ok, files: [{ name, text }] }` (empty for the work folder), or `{ ok: false, error }`.
+   */
+  projectFiles(topicID: string): Promise<any> {
+    if (typeof topicID !== "string") return Promise.reject(new TypeError("topic.projectFiles(topicID: string)"));
+    if (!reach.topics) return Promise.resolve({ ok: false, error: "needs the topics permission" });
+    return requestAppData("topic.projectFiles", { topicID });
   },
 
   /** The claude.ai connectors found for the topic's Space account: `[{ name, url }]`. */

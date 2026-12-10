@@ -48,6 +48,7 @@ private struct TopicCardWorkspace {
               if (Array.isArray(p.stage)) return await singularity.topic.stage(p.stage[0], p.stage[1]);
               if (typeof p.context === "string") return await singularity.topic.context(p.context);
               if (Array.isArray(p.resolve)) return await singularity.topic.resolvePath(p.resolve[0], p.resolve[1]);
+              if (typeof p.projectFiles === "string") return await singularity.topic.projectFiles(p.projectFiles);
               if (typeof p.report === "string") return await singularity.topic.reportConnectors(p.report, p.list);
               if (p.changes) return { changes };
               return { unknown: true };
@@ -587,6 +588,90 @@ struct TopicCardTests {
         #expect(await inside(rig, UUID(), cwd + "/a.md") == false)
         #expect(await rig.manager.answerTopicRequest(pluginID: "nobody", name: "topic.resolvePath",
                                                      payload: .object(["topicID": s(rig.alpha), "path": .string(cwd)])) == .object(refusal("not allowed")))
+    }
+
+    // MARK: - The project's files (Task 9F)
+
+    /// `topic.projectFiles` through the real host: the `files` list as (name, text) pairs.
+    private func projectFiles(_ rig: Rig, _ topic: UUID) async -> [(String, String)]? {
+        let answer = await ask(rig, ["projectFiles": s(topic)])
+        guard answer["ok"] == .bool(true), case .array(let list)? = answer["files"] else { return nil }
+        return list.compactMap { entry in
+            guard case .object(let file) = entry, case .string(let name)? = file["name"],
+                  case .string(let text)? = file["text"] else { return nil }
+            return (name, text)
+        }
+    }
+
+    @Test(.timeLimit(.minutes(2))) func projectFilesReturnsClaudeMdAndMemoryOnly() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let (account, memory) = try projectAndAccount(rig)
+        let proj = try #require(TopicCards.resolvedPath(rig.appRoot.path)) + "/proj"
+        func write(_ path: String, _ text: String) throws {
+            try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: URL(filePath: path))
+        }
+        try write(proj + "/CLAUDE.md", "project rules")
+        try write(proj + "/.claude/CLAUDE.md", "dot rules")
+        try write(proj + "/secret.txt", "secret")
+        try write(memory + "/MEMORY.md", "- [a](a.md)")
+        try write(memory + "/a.md", "fact a")
+        try write(account + "/projects/-other/memory/MEMORY.md", "other")
+        try write(account + "/CLAUDE.md", "account")
+        let files = try #require(await projectFiles(rig, rig.alpha))
+        #expect(files.map(\.0) == ["CLAUDE.md", ".claude/CLAUDE.md", "memory/MEMORY.md", "memory/a.md"])
+        #expect(files.map(\.1) == ["project rules", "dot rules", "- [a](a.md)", "fact a"])
+    }
+
+    @Test(.timeLimit(.minutes(2))) func projectFilesRefusedForAClosedTopicOrTopicsOff() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        _ = try projectAndAccount(rig)
+        #expect(await ask(rig, ["projectFiles": s(UUID())]) == refusal(AppState.topicCardNotATopic))
+        await rig.state.closeTopic(rig.beta)?.value
+        #expect(await ask(rig, ["projectFiles": s(rig.beta)]) == refusal(AppState.topicCardNotATopic))
+        rig.state.mutateSpace(rig.workID) { $0.topicsEnabled = false }
+        #expect(await ask(rig, ["projectFiles": s(rig.alpha)]) == refusal(AppState.topicCardNotATopic))
+    }
+
+    @Test(.timeLimit(.minutes(2))) func projectFilesSkipALinkOutOfTheFolder() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let (_, memory) = try projectAndAccount(rig)
+        let base = try #require(TopicCards.resolvedPath(rig.appRoot.path))
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: base + "/outside/dot", withIntermediateDirectories: true)
+        try Data("outside".utf8).write(to: URL(filePath: base + "/outside/CLAUDE.md"))
+        try Data("outside dot".utf8).write(to: URL(filePath: base + "/outside/dot/CLAUDE.md"))
+        try fm.createSymbolicLink(atPath: base + "/proj/CLAUDE.md", withDestinationPath: base + "/outside/CLAUDE.md")
+        try fm.createSymbolicLink(atPath: base + "/proj/.claude", withDestinationPath: base + "/outside/dot")
+        try fm.createSymbolicLink(atPath: memory + "/x.md", withDestinationPath: base + "/outside/CLAUDE.md")
+        try Data("kept".utf8).write(to: URL(filePath: memory + "/y.md"))
+        let files = try #require(await projectFiles(rig, rig.alpha))
+        #expect(files.map(\.0) == ["memory/y.md"])
+    }
+
+    @Test(.timeLimit(.minutes(2))) func projectFilesEmptyForTheWorkFolder() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let data = try PluginProcess.realPath(rig.ws.paths.pluginsDataDirectory(id))
+        _ = await ask(rig, ["context": s(rig.alpha)])   // makes the work folder
+        let work = data + "/topics/" + rig.alpha.uuidString.lowercased() + "/work"
+        try Data("planted".utf8).write(to: URL(filePath: work + "/CLAUDE.md"))
+        let files = try #require(await projectFiles(rig, rig.alpha))
+        #expect(files.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(2))) func projectFilesNeedsTheTopicsPermission() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        _ = try projectAndAccount(rig)
+        #expect(await rig.manager.answerTopicRequest(pluginID: "nobody", name: "topic.projectFiles",
+                                                     payload: .object(["topicID": s(rig.alpha)])) == .object(refusal("not allowed")))
+        // With `topics` the same request answers.
+        #expect(await rig.manager.answerTopicRequest(pluginID: id, name: "topic.projectFiles",
+                                                     payload: .object(["topicID": s(rig.alpha)])) == .object(["ok": .bool(true), "files": .array([])]))
     }
 
     // MARK: - Change events

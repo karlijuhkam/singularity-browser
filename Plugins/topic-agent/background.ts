@@ -76,6 +76,7 @@ import {
   chosenServerNames,
   discoverConnectors,
   LEAVE_PROMPT,
+  projectPrompt,
   REFRESH_PROMPT,
   TopicRun,
   type TopicSpawn,
@@ -123,6 +124,8 @@ type Dependencies = {
       context(topicID: string): Promise<Answer>;
       /** R-41: whether a path, resolved by the app, is inside the topic's read roots. Never a path. */
       resolvePath?(topicID: string, path: string): Promise<{ inside: boolean } | unknown>;
+      /** Task 9F: the project's CLAUDE.md files and its account memory files, as untrusted text. */
+      projectFiles?(topicID: string): Promise<Answer>;
       reportConnectors(topicID: string, list: { name: string; url: string }[]): Promise<Answer>;
       onChange?(handler: (change: { topicID: string; items: unknown[] }) => void): void;
       /** The owner left a topic or came back to it (a hint; nothing is answered). */
@@ -463,6 +466,8 @@ export function createTopicAgent(deps: Dependencies) {
   async function startRunNow(topic: Topic, resume: string | undefined, forOwner: boolean): Promise<string | null> {
     const ready = await prepare(topic);
     if (typeof ready === "string") return ready;
+    // Before the checks below: an await after them would reopen "started meanwhile".
+    const project = await projectText(topic);
     if (runs.has(topic.id)) return null; // started meanwhile
     const room = makeRoom(forOwner);
     if (room !== null) return room;
@@ -498,6 +503,7 @@ export function createTopicAgent(deps: Dependencies) {
         cwd,
         browser: ready.browser,
         resume,
+        projectPrompt: project,
         askOwner: (card, signal) => askOwner(topic, current, card, signal),
         // Read when each call is judged: a discovery may finish later (discover{}).
         // `quiet`: a leave note or a refresh runs with nobody watching; its door tools are narrowed.
@@ -510,6 +516,23 @@ export function createTopicAgent(deps: Dependencies) {
     );
     runs.set(topic.id, run);
     return null;
+  }
+
+  /**
+   * The project's instructions and memory for the system prompt (Task 9F): what
+   * `singularity.topic.projectFiles` gives, through `projectPrompt` (MEMORY.md left out: it loads by
+   * itself, spike Q8). Any failure or odd answer is "": the run starts without them.
+   */
+  async function projectText(topic: Topic): Promise<string> {
+    if (!api.projectFiles) return "";
+    try {
+      const answer = await api.projectFiles(topic.id);
+      if (!answer?.ok || !Array.isArray(answer.files)) return "";
+      return projectPrompt(answer.files, true);
+    } catch (e) {
+      log("couldn't read the project's files: " + errorText(e));
+      return "";
+    }
   }
 
   /** The topic's context and the door, or the text that says why the agent can't start. */

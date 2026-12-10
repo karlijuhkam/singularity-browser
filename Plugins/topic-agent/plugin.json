@@ -1,7 +1,7 @@
 {
   "id": "topic-agent",
   "name": "Topic Agent",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "An agent for each topic, running on the topic's Space Claude account.",
   "author": "Karli Juhkam",
   "background": "background.ts",
