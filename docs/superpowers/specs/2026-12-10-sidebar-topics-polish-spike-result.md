@@ -4,7 +4,7 @@ Run by hand on 2026-12-10 with the owner's OK, under the gwb account
 (`CLAUDE_CONFIG_DIR=~/.claude-gwb`), `claude` 2.1.341, `@anthropic-ai/claude-agent-sdk` 0.3.323,
 Bun 1.4.4. Every answer below comes from a run (the init message, the SDK's `getContextUsage()`,
 the `canUseTool` log, marker files written by hooks and by the probe MCP server) or from the
-SDK's `sdk.d.ts`. 19 runs in all, model `haiku`, about $0.84.
+SDK's `sdk.d.ts`. 26 runs in all (debug and untrusted runs included), model `haiku`, about $0.85.
 
 ## How it was run
 
@@ -119,7 +119,7 @@ It also loads things the spec wanted left out:
 - `CANARY-PARENT-MD` (the `CLAUDE.md` in the folder above) **loads**.
 - In goworkabit-web (B2) `~/.claude/CLAUDE.md`, the **personal** account's file, also loads as an
   ancestor's `.claude/CLAUDE.md` of a path under `~`. So do two `.claude/rules/*.md` files reached
-  through the project's `.claude` link into ai-handbook.
+  through the project's `.claude` link into another repository.
 
 `CANARY-IMPORT` (an `@`-import from outside the project) is **not** loaded: no `memoryFiles` entry,
 and the agent saw only the `@` line. Under `["user"]` none of the project's files load (A2): only
@@ -141,7 +141,9 @@ and the agent saw only the `@` line. Under `["user"]` none of the project's file
   `/Users/karlijuhkam/Developer/goworkabit-web`. The memory and the transcript use the resolved
   path's slug, and no folder named after the link was made.
 - **Not a git repository** (the canary): the cwd itself.
-- **Not tried:** a git worktree.
+- **A linked git worktree** (Q9-git-worktree, a `git worktree add` of a scratch repository): the
+  system prompt names the *main* worktree's memory folder (`…-wt-main/memory/`), the same as a run
+  in the main checkout (Q9-git-main). So the key is the canonical git root.
 
 **Q10 Slug rule.** Compared `ls ~/.claude-gwb/projects` and the memory path the system prompt named
 against each run's cwd:
@@ -171,7 +173,18 @@ against each run's cwd:
 - What a plugin also brings:
   - `hooks/hooks.json`, which `disableAllHooks` covers;
   - `.mcp.json`, which `skipMcpDiscovery` skips;
-  - skills' `allowed-tools`, the known limit I-2.
+  - **skills' `allowed-tools`, which widens the agent:**
+    - **The test.** A scratch plugin's skill declared `allowed-tools: Read, mcp__singularity__ping`
+      (Q12c, under `["user"]`, `canUseTool` allowing `Skill`).
+    - **What happened.** Once the skill ran, its Read of a file outside the cwd ran *without*
+      reaching `canUseTool`, and the token came back. The `Skill` call itself did reach
+      `canUseTool`. The ping wasn't offered at that moment, so it shows nothing.
+    - **No fix in the managed tier.** It is the same with the `managedSettings` locks (Q12d,
+      `allowManagedPermissionRulesOnly` included): the `.d.ts` says host-delivered `--plugin-dir`
+      plugins keep their `allowed-tools`.
+    - **Why it is worse than I-2.** Project skills through `plugins` would let any `SKILL.md` or
+      command committed to the repository pre-approve reads outside the read roots. That is I-2,
+      stretched from the owner's account skills to files in the repository.
 - `additionalDirectories: [<project>]` under `["user"]` (A7) loads nothing (no skills, no
   `CLAUDE.md`). It would also make the folder a working directory, whose reads skip `canUseTool`.
 
@@ -180,7 +193,7 @@ against each run's cwd:
   - `ls -la` of the gwb memory folder;
   - `shasum` of `~/.claude-gwb/settings.json` (there is no `settings.local.json`) and of
     `~/.claude/settings*.json`;
-  - `git status --porcelain` of goworkabit-web and of ai-handbook (its `.claude` is a link there);
+  - `git status --porcelain` of goworkabit-web and of the repository its `.claude` links into;
   - `ls -la ~/Developer/goworkabit-web/.claude/`.
 - **Changed:** `~/.claude-gwb/.claude.json`, Claude's own state file. No trust entry was added or
   changed.
@@ -197,6 +210,9 @@ against each run's cwd:
     - `-private-var-folders-42-n7jsxy9d1-l4bm7xqvpg44z80000gn-T-cctest-a`
     - `-Users-karlijuhkam-Developer-goworkabit-web-app`
     - `-Users-karlijuhkam-Developer-sg-spike-mem-proj`
+    - `-private-tmp-claude-501-s-149709307930-scratchpad-sg-spike-mem-q12cwd`
+    - `-private-tmp-claude-501-s-149709307930-scratchpad-sg-spike-mem-wt-main`
+    - `-private-tmp-claude-501-s-149709307930-scratchpad-sg-spike-mem-wt-main-wt`
   - The goworkabit-web runs added their transcripts to its existing folder. Its `memory/` is
     unchanged.
 
@@ -221,13 +237,14 @@ on `managedSettings`, which an admin tier silently drops.
 { ...sdkOptions(topic),                      // settingSources: ["user"], unchanged
   systemPrompt: { type: "preset", preset: "claude_code",
     append: TOPIC_SYSTEM_PROMPT + projectFilesText },   // singularity.topic.projectFiles: CLAUDE.md, .claude/CLAUDE.md
-  plugins: [{ type: "local", path: "<project>/.claude", skipMcpDiscovery: true }] }  // only if Task 8/9 take skills this way (Q12)
+}
 ```
 
 - The memory index needs nothing: it loads by itself under `["user"]` (Q8). What remains is the
   new read root for `<account>/projects/<slug>/memory/`.
-- With the plugin route, project skills show as `.claude:<name>`. Without it, project skills are a
-  known limit.
+- **Project skills are a known limit on route F.** The `plugins` route would load them (as
+  `.claude:<name>`), but their `allowed-tools` frontmatter pre-approves tools past `canUseTool`, and
+  no option removes that (Q12c, Q12d). Using it anyway would need the owner's OK.
 
 | | Project `CLAUDE.md` + skills | Memory index |
 |---|---|---|
@@ -240,8 +257,9 @@ on `managedSettings`, which an admin tier silently drops.
   and a door call skip `canUseTool` (Q1). They can be neutralised only through `managedSettings`,
   which an admin tier silently drops.
 - The project's `env` reaches the program and the door, and no option removes it (Q5).
-- Route F widens nothing: it stays on `["user"]`, which showed none of these (A2, A6, A6b).
+- Route F, without project skills, widens nothing: it stays on `["user"]`, which showed none of
+  these (A2). The plugin route for skills does widen (Q12c), so it is left out.
 
 Slug rule (Q10): every UTF-16 code unit of the cwd's resolved path that is not `[A-Za-z0-9]` becomes `-`; if that is longer than 200, keep its first 200, then `-` and `Math.abs(javaHash(path)).toString(36)` (`h = (h << 5) - h + code | 0`).
-Memory key (Q9): the slug of the git root of the cwd's resolved (symlink-free) path, else of the resolved cwd itself; the transcript folder is always the cwd's own slug.
+Memory key (Q9): the slug of the canonical git root of the cwd's resolved (symlink-free) path (for a linked worktree, the main worktree's root), else of the resolved cwd itself; the transcript folder is always the cwd's own slug.
 Ruling: F
