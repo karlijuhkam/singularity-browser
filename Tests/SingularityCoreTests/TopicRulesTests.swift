@@ -216,4 +216,51 @@ import Testing
         #expect(TopicRules.classicFolders(of: docs.id, in: space, topicFolders: topics).map(\.id) == [plainInDocs.id])
         #expect(TopicRules.classicFolders(of: nil, in: space, topicFolders: []).map(\.id) == [docs.id, topicTop.id])
     }
+
+    // MARK: Folder moves keep topics apart (Task 3)
+
+    /// Top-level P (plain, with child C), T (a topic's folder, with child TI), O (holding topic U).
+    private func folderWorld() -> (space: Space, p: UUID, c: UUID, t: UUID, ti: UUID, o: UUID, u: UUID) {
+        let p = Folder(name: "P"), t = Folder(name: "T"), o = Folder(name: "O")
+        let c = Folder(name: "C", parentID: p.id), ti = Folder(name: "TI", parentID: t.id), u = Folder(name: "U", parentID: o.id)
+        let space = Space(name: "Work", slug: "work", colorHex: "#000000", folders: [p, c, t, ti, o, u])
+        return (space, p.id, c.id, t.id, ti.id, o.id, u.id)
+    }
+
+    @Test func folderMoveIntoATopicsFolderIsRefused() {
+        let w = folderWorld(), topics: Set<UUID> = [w.t, w.u]
+        #expect(!TopicRules.folderMoveAllowed(w.p, to: .folder(w.t), space: w.space, topicFolders: topics))
+        #expect(!TopicRules.folderMoveAllowed(w.p, to: .folder(w.ti), space: w.space, topicFolders: topics))
+        #expect(!TopicRules.folderMoveAllowed(w.p, to: .folder(w.u), space: w.space, topicFolders: topics))
+    }
+
+    @Test func aTopicsFolderNeverMoves() {
+        let w = folderWorld(), topics: Set<UUID> = [w.t, w.u]
+        for section in [SidebarSection.pinned, .open, .folder(w.p)] {
+            #expect(!TopicRules.folderMoveAllowed(w.t, to: section, space: w.space, topicFolders: topics))
+            #expect(!TopicRules.folderMoveAllowed(w.ti, to: section, space: w.space, topicFolders: topics))
+            #expect(!TopicRules.folderMoveAllowed(w.u, to: section, space: w.space, topicFolders: topics))
+        }
+    }
+
+    @Test func folderMoveIntoItsOwnChildIsRefused() {
+        let w = folderWorld()
+        #expect(!TopicRules.folderMoveAllowed(w.p, to: .folder(w.p), space: w.space, topicFolders: []))
+        #expect(!TopicRules.folderMoveAllowed(w.p, to: .folder(w.c), space: w.space, topicFolders: []))
+    }
+
+    @Test func aPlainFolderMoveIsAllowed() {
+        let w = folderWorld(), topics: Set<UUID> = [w.t, w.u]
+        #expect(TopicRules.folderMoveAllowed(w.c, to: .pinned, space: w.space, topicFolders: topics))
+        #expect(TopicRules.folderMoveAllowed(w.c, to: .open, space: w.space, topicFolders: topics))
+        #expect(TopicRules.folderMoveAllowed(w.c, to: .folder(w.o), space: w.space, topicFolders: topics))
+        #expect(TopicRules.folderMoveAllowed(w.p, to: .open, space: w.space, topicFolders: topics))
+        #expect(!TopicRules.folderMoveAllowed(w.p, to: .favorites, space: w.space, topicFolders: topics))
+    }
+
+    @Test func aFolderHoldingATopicMayMoveToTheTopLevel() {
+        let w = folderWorld(), topics: Set<UUID> = [w.t, w.u]
+        #expect(TopicRules.folderMoveAllowed(w.o, to: .open, space: w.space, topicFolders: topics))
+        #expect(TopicRules.folderMoveAllowed(w.o, to: .pinned, space: w.space, topicFolders: topics))
+    }
 }

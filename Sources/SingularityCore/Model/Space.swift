@@ -266,22 +266,66 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
         return false
     }
 
-    /// Puts a folder inside another one (nil = top level), as the last folder there. Refused when
-    /// the target is the folder itself or inside it: that would cut the folder off from the tree.
+    /// Puts a folder inside another one, as the last folder there, or (nil) at the end of Tabs.
+    /// Refused when the target is the folder itself or inside it (see `moveFolder(_:to:atRow:hiding:)`).
     public mutating func moveFolder(_ id: UUID, into parentID: UUID?) {
-        guard let index = folders.firstIndex(where: { $0.id == id }) else { return }
         if let parentID {
-            guard folder(parentID) != nil, !isFolder(parentID, inside: id) else { return }
+            moveFolder(id, to: .folder(parentID), atRow: .max)
+        } else {
+            moveFolder(id, to: .open, atRow: .max)
         }
-        // A top-level folder that goes inside another leaves its section: the folders drawn
-        // after it stay where they were, and its own place means nothing any more.
-        if parentID != nil, childFolders(of: nil).contains(where: { $0.id == id }) {
-            reanchorFolders(leaving: [id])
+    }
+
+    /// Moves a folder (a drop of its header row, or the menu's Move to):
+    /// - `.pinned` / `.open`: a top-level folder of that section, in front of the drawn entry at
+    ///   `row` (counted before the move, `hiding` left out; past the end = last), as `moveTab` does.
+    /// - `.folder(p)`: inside `p`, in front of `p`'s drawn child folder at `row` (counted before the
+    ///   move, `hiding` left out); a row past them (among `p`'s tabs, which come after its folders)
+    ///   or `.max` = the last of them.
+    /// A top-level folder that leaves its section takes nothing along: the folders drawn after it
+    /// are re-anchored to what stays. A nested folder has no `place`. False, with nothing changed,
+    /// for an unknown folder or target, `.favorites`, or a target that is the folder or inside it
+    /// (that would cut it off from the tree). Topics' folders are `TopicRules.folderMoveAllowed`'s.
+    @discardableResult
+    public mutating func moveFolder(_ id: UUID, to section: SidebarSection, atRow row: Int, hiding: Set<UUID> = []) -> Bool {
+        guard folder(id) != nil else { return false }
+        let wasTopLevel = childFolders(of: nil).contains { $0.id == id }
+        switch section {
+        case .favorites:
+            return false
+        case .pinned, .open:
+            guard let top = FolderSection(section) else { return false }
+            moveEntry(.folder(id), to: top, atRow: row, hiding: hiding) { space in
+                if wasTopLevel { space.reanchorFolders(leaving: [id]) }
+                guard let index = space.folders.firstIndex(where: { $0.id == id }) else { return }
+                space.folders[index].parentID = nil
+                space.folders[index].place = FolderPlace(section: top, after: nil) // placed for real by `setEntryOrder`
+            }
+            return true
+        case .folder(let parentID):
+            guard folder(parentID) != nil, !isFolder(parentID, inside: id) else { return false }
+            let drawn = childFolders(of: parentID).map(\.id).filter { !hiding.contains($0) }
+            var targetIndex = max(0, row)
+            if targetIndex < drawn.count, drawn[targetIndex] == id { targetIndex += 1 }
+            let target = targetIndex < drawn.count ? drawn[targetIndex] : nil
+            let foldersBefore = folders, childrenBefore = childFolders(of: parentID).map(\.id)
+            let wasInside = folder(id)?.parentID == parentID && childrenBefore.contains(id)
+
+            if wasTopLevel { reanchorFolders(leaving: [id]) }
+            guard let index = folders.firstIndex(where: { $0.id == id }) else { return false }
+            var moved = folders.remove(at: index)
+            moved.parentID = parentID
+            moved.place = nil
+            // `childFolders` keeps `folders` order: right before the target, or last of them.
+            if let target, let at = folders.firstIndex(where: { $0.id == target }) {
+                folders.insert(moved, at: at)
+            } else {
+                folders.append(moved)
+            }
+            // Dropped where it was: nothing changes.
+            if wasInside, childFolders(of: parentID).map(\.id) == childrenBefore { folders = foldersBefore }
+            return true
         }
-        var moved = folders.remove(at: index)
-        moved.parentID = parentID
-        if parentID != nil { moved.place = nil }
-        folders.append(moved)
     }
 
     // MARK: - Favorites

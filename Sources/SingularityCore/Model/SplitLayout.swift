@@ -494,32 +494,61 @@ extension Space {
         let adjusted = destination - offsets.filter { $0 < destination }.count
         for offset in offsets.sorted(by: >) { items.remove(at: offset) }
         items.insert(contentsOf: moving, at: adjusted)
+        fillSlots(of: section, with: items)
+    }
 
-        // New order of this section's tabs: each row's tabs (in their current array order), then
-        // any tabs not shown as rows here (members of a split whose row lives in another section).
+    /// Puts `section`'s tabs into the array slots the section already has, in the order of `items`:
+    /// each row's tabs (in their current array order), then any tabs not shown as rows here
+    /// (members of a split whose row lives in another section). Other sections' tabs keep their slots.
+    private mutating func fillSlots(of section: SidebarSection, with items: [SidebarItem]) {
         let sectionTabs = tabs(in: section).map(\.id)
         var newOrder: [UUID] = []
+        var placed = Set<UUID>()
         for item in items {
             let members = Set(item.tabIDs)
-            newOrder += sectionTabs.filter { members.contains($0) }
+            for id in sectionTabs where members.contains(id) && placed.insert(id).inserted { newOrder.append(id) }
         }
-        newOrder += sectionTabs.filter { !newOrder.contains($0) }
+        newOrder += sectionTabs.filter { !placed.contains($0) }
 
         let slots = tabs.indices.filter { tabs[$0].section == section }
-        let byID = Dictionary(uniqueKeysWithValues: tabs.map { ($0.id, $0) })
+        let byID = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for (slot, id) in zip(slots, newOrder) {
             if let tab = byID[id] { tabs[slot] = tab }
         }
     }
 
-    /// Moves a single tab to row `row` of a section (a drop between rows in the sidebar; `row`
-    /// counts the rows of `sidebarItems(in: section)` as they are before the move). Works within
-    /// a section too. A tab that is part of a split stands for the split's row (a pane header's
-    /// drag carries one tab of its split): the whole split moves, as `moveSplit` does.
-    public mutating func moveTab(_ id: UUID, to section: SidebarSection, atRow row: Int) {
+    /// Lays out Pinned or Tabs as `entries`, the section's full list (hidden folders included, as
+    /// `sidebarEntries(in:)` gives it): the rows' tabs take the section's array slots in this order
+    /// (as `moveSidebarItems` does), and each folder is placed after the entry before it (its
+    /// `anchorID`; the first entry: the section's top). Only the folders' places change.
+    public mutating func setEntryOrder(_ entries: [SidebarEntry], in section: FolderSection) {
+        fillSlots(of: section.sidebarSection, with: entries.compactMap { entry in
+            if case .item(let item) = entry { return item }
+            return nil
+        })
+        var previous: UUID?
+        for entry in entries {
+            if case .folder(let id) = entry, let index = folders.firstIndex(where: { $0.id == id }) {
+                folders[index].place = FolderPlace(section: section, after: previous)
+            }
+            previous = entry.anchorID
+        }
+    }
+
+    /// Moves a single tab to row `row` of a section (a drop between rows in the sidebar). Works
+    /// within a section too. A tab that is part of a split stands for the split's row (a pane
+    /// header's drag carries one tab of its split): the whole split moves, as `moveSplit` does.
+    /// In Pinned and Tabs `row` counts the drawn entries before the move (`sidebarEntries(in:hiding:)`,
+    /// folders included, `hiding` left out) and the tab goes in front of the entry at `row`; past the
+    /// end = last (see `moveEntry`). In a folder `row` counts `sidebarItems(in:)` as before.
+    public mutating func moveTab(_ id: UUID, to section: SidebarSection, atRow row: Int, hiding: Set<UUID> = []) {
         guard let tab = tab(id), !tab.isFavorite, section != .favorites else { return }
         if let group = splitGroup(containing: id) {
-            moveSplit(group.id, to: section, atRow: row)
+            moveSplit(group.id, to: section, atRow: row, hiding: hiding)
+            return
+        }
+        if let top = FolderSection(section) {
+            moveEntry(.item(.tab(id)), to: top, atRow: row, hiding: hiding) { $0.moveTab(id, to: section) }
             return
         }
         if case .folder(let folderID) = section, !folders.contains(where: { $0.id == folderID }) { return }
@@ -544,14 +573,26 @@ extension Space {
         [sidebarItems(in: .pinned), sidebarItems(in: .open), sidebarItems(in: section)]
     }
 
-    /// Moves a split's row to row `row` of `section` (rows of `sidebarItems(in: section)` before
-    /// the move, as `onInsert` counts them; past the end = last). Every tab of the split goes to
-    /// that section, side by side in their current sidebar order, also those that were in another
-    /// section (a split can span sections, e.g. a terminal opened in a split in a folder lands in
-    /// Tabs). The split itself (`splits`) doesn't change. An unknown split or folder: nothing moves.
-    public mutating func moveSplit(_ groupID: UUID, to section: SidebarSection, atRow row: Int) {
+    /// Moves a split's row to row `row` of `section` (past the end = last; in Pinned and Tabs `row`
+    /// counts drawn entries, as for `moveTab`). Every tab of the split goes to that section, side by
+    /// side in their current sidebar order, also those that were in another section (a split can
+    /// span sections, e.g. a terminal opened in a split in a folder lands in Tabs). The split itself
+    /// (`splits`) doesn't change. An unknown split or folder: nothing moves.
+    public mutating func moveSplit(_ groupID: UUID, to section: SidebarSection, atRow row: Int, hiding: Set<UUID> = []) {
         guard let group = splits.first(where: { $0.id == groupID }), section != .favorites else { return }
         if case .folder(let folderID) = section, !folders.contains(where: { $0.id == folderID }) { return }
+        let memberIDs = Set(group.root.tabIDs)
+        if let top = FolderSection(section) {
+            let entry = SidebarEntry.item(.split(groupID: groupID, tabIDs: group.root.tabIDs))
+            moveEntry(entry, to: top, atRow: row, hiding: hiding) { space in
+                space.reanchorFolders(leaving: memberIDs)
+                var members = space.tabsInSidebarOrder.filter { memberIDs.contains($0.id) }
+                space.tabs.removeAll { memberIDs.contains($0.id) }
+                for index in members.indices { members[index].place(in: section) }
+                space.tabs.append(contentsOf: members) // `setEntryOrder` gives them their slots
+            }
+            return
+        }
 
         // The row the split goes in front of (nil: the end). Members may be scattered, so the
         // place is found by that row's tab, not by counting. Dropped onto its own position (its
@@ -564,7 +605,6 @@ extension Space {
         let anchorTabs = anchorRow < rows.count ? Set(rows[anchorRow].tabIDs) : []
         let anchor = tabs.first { anchorTabs.contains($0.id) && $0.section == section }?.id
 
-        let memberIDs = Set(group.root.tabIDs)
         let foldersBefore = folders, rowsBefore = rowsOf(section)
         defer { if rowsOf(section) == rowsBefore { folders = foldersBefore } } // dropped where it was
         reanchorFolders(leaving: memberIDs)
@@ -577,6 +617,36 @@ extension Space {
             tabs.insert(contentsOf: members, at: index)
         } else {
             tabs.append(contentsOf: members) // array order is per section: the section's end
+        }
+    }
+
+    /// One move into Pinned or Tabs at a drawn row, for a tab's or split's row or a folder:
+    /// 1. The entry it goes in front of is picked from the drawn entries (`hiding` left out) before
+    ///    anything changes: the one at `row`, or the next one when that is `moving` itself (dropped
+    ///    onto its own row); none past the end.
+    /// 2. `change` puts it into the section as before (a tab's `place(in:)`, a split's gathered
+    ///    members, a folder made top-level), re-anchoring what it leaves.
+    /// 3. In the section's full list (hidden folders included) it goes right before that entry,
+    ///    so after any hidden folder between the two drawn rows, or last; `setEntryOrder` lays it out.
+    /// 4. When Pinned and Tabs are drawn as before, it was dropped where it was: the folders keep
+    ///    the places they had (a hidden folder isn't moved by a drop that changes nothing drawn).
+    mutating func moveEntry(_ moving: SidebarEntry, to section: FolderSection, atRow row: Int, hiding: Set<UUID>,
+                   change: (inout Space) -> Void) {
+        let drawn = sidebarEntries(in: section, hiding: hiding)
+        var targetIndex = max(0, row)
+        if targetIndex < drawn.count, drawn[targetIndex].id == moving.id { targetIndex += 1 }
+        let target = targetIndex < drawn.count ? drawn[targetIndex].id : nil
+        let foldersBefore = folders
+        let drawnBefore = [sidebarEntries(in: .pinned, hiding: hiding), sidebarEntries(in: .open, hiding: hiding)]
+
+        change(&self)
+        var full = sidebarEntries(in: section).filter { $0.id != moving.id }
+        let index = target.flatMap { target in full.firstIndex { $0.id == target } } ?? full.count
+        full.insert(moving, at: index)
+        setEntryOrder(full, in: section)
+
+        if [sidebarEntries(in: .pinned, hiding: hiding), sidebarEntries(in: .open, hiding: hiding)] == drawnBefore {
+            folders = foldersBefore
         }
     }
 }

@@ -46,6 +46,15 @@ public struct Folder: Codable, Hashable, Identifiable, Sendable {
 public enum FolderSection: String, Codable, Hashable, Sendable {
     case pinned, open
 
+    /// Pinned or Tabs for `.pinned` or `.open`; nil for favorites and folders.
+    public init?(_ section: SidebarSection) {
+        switch section {
+        case .pinned: self = .pinned
+        case .open: self = .open
+        default: return nil
+        }
+    }
+
     /// The tab section with the same rows.
     public var sidebarSection: SidebarSection {
         switch self {

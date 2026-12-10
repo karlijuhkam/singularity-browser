@@ -244,6 +244,212 @@ import Testing
         #expect(s == before)
     }
 
+    // Task 2's review: with entries A, F, B a drop meaning "A below F" (row 2, in front of B)
+    // was taken for no move, because rows counted tabs only.
+    @Test func aTabDroppedBelowAFolderMovesThere() {
+        let a = web("A"), b = web("B")
+        let f = Folder(name: "F", place: FolderPlace(section: .open, after: a.id))
+        var s = space([a, b], folders: [f])
+        s.moveTab(a.id, to: .open, atRow: 2)
+        #expect(s.sidebarEntries(in: .open) == [.folder(f.id), .item(.tab(a.id)), .item(.tab(b.id))])
+        s.moveTab(a.id, to: .open, atRow: 0)
+        #expect(s.sidebarEntries(in: .open) == [.item(.tab(a.id)), .folder(f.id), .item(.tab(b.id))])
+    }
+
+    // MARK: Moves by drawn row (Task 3)
+
+    @Test func setEntryOrderGivesBackTheSameEntries() {
+        let p = web("P", pinned: true), a = web("A"), b = web("B"), c = web("C")
+        var s = space([a, p, b, c])
+        do { let r = s.split(c.id, beside: b.id, edge: .right); #expect(r) }
+        let group = s.splitGroup(containing: b.id)!
+        let row = SidebarItem.split(groupID: group.id, tabIDs: group.root.tabIDs)
+        let f = Folder(name: "F"), g = Folder(name: "G")
+        s.folders = [f, g]
+        let order: [SidebarEntry] = [.folder(g.id), .item(row), .folder(f.id), .item(.tab(a.id))]
+        s.setEntryOrder(order, in: .open)
+        #expect(s.sidebarEntries(in: .open) == order)
+        #expect(s.folder(g.id)?.place == FolderPlace(section: .open, after: nil))
+        #expect(s.folder(f.id)?.place == FolderPlace(section: .open, after: c.id))
+        #expect(s.sidebarEntries(in: .pinned) == [.item(.tab(p.id))])
+        #expect(s.tabs.map(\.id) == [b.id, p.id, c.id, a.id]) // Pinned's slot stays where it was
+    }
+
+    @Test func aFolderMovesBetweenPinnedRows() {
+        let p1 = web("P1", pinned: true), p2 = web("P2", pinned: true)
+        let f = Folder(name: "F")
+        var s = space([p1, p2], folders: [f])
+        #expect(s.sidebarEntries(in: .pinned) == [.item(.tab(p1.id)), .item(.tab(p2.id)), .folder(f.id)])
+        let moved = s.moveFolder(f.id, to: .pinned, atRow: 1)
+        #expect(moved)
+        #expect(s.sidebarEntries(in: .pinned) == [.item(.tab(p1.id)), .folder(f.id), .item(.tab(p2.id))])
+    }
+
+    @Test func aFolderMovesWithinItsSection() {
+        let a = web("A"), b = web("B"), c = web("C")
+        let f = Folder(name: "F", place: FolderPlace(section: .open, after: a.id))
+        var s = space([a, b, c], folders: [f])
+        // Row 3 counts the entries before the move: in front of C.
+        s.moveFolder(f.id, to: .open, atRow: 3)
+        #expect(s.sidebarEntries(in: .open) == [.item(.tab(a.id)), .item(.tab(b.id)), .folder(f.id), .item(.tab(c.id))])
+        s.moveFolder(f.id, to: .open, atRow: 0)
+        #expect(s.sidebarEntries(in: .open) == [.folder(f.id), .item(.tab(a.id)), .item(.tab(b.id)), .item(.tab(c.id))])
+        s.moveFolder(f.id, to: .open, atRow: .max)
+        #expect(s.sidebarEntries(in: .open) == [.item(.tab(a.id)), .item(.tab(b.id)), .item(.tab(c.id)), .folder(f.id)])
+        // Onto its own row or the gap right after it: nothing changes.
+        let before = s
+        s.moveFolder(f.id, to: .open, atRow: 3)
+        s.moveFolder(f.id, to: .open, atRow: 4)
+        #expect(s == before)
+    }
+
+    @Test func aFolderMovesFromPinnedToTabs() {
+        let p = web("P", pinned: true), a = web("A"), b = web("B")
+        let f = Folder(name: "F", place: FolderPlace(section: .pinned, after: p.id))
+        let g = Folder(name: "G", place: FolderPlace(section: .pinned, after: f.id))
+        var s = space([p, a, b], folders: [f, g])
+        let moved = s.moveFolder(f.id, to: .open, atRow: 1)
+        #expect(moved)
+        #expect(s.sidebarEntries(in: .open) == [.item(.tab(a.id)), .folder(f.id), .item(.tab(b.id))])
+        // G, drawn after F, stays where it was.
+        #expect(s.sidebarEntries(in: .pinned) == [.item(.tab(p.id)), .folder(g.id)])
+    }
+
+    @Test func aFolderGoesInsideAnotherAtTheEnd() {
+        let a = web("A")
+        let g = Folder(name: "G", place: FolderPlace(section: .open, after: nil))
+        let x = Folder(name: "X", parentID: g.id)
+        let f = Folder(name: "F", place: FolderPlace(section: .open, after: a.id))
+        let h = Folder(name: "H", place: FolderPlace(section: .open, after: f.id))
+        var s = space([a], folders: [g, x, f, h])
+        let moved = s.moveFolder(f.id, to: .folder(g.id), atRow: .max)
+        #expect(moved)
+        #expect(s.childFolders(of: g.id).map(\.id) == [x.id, f.id])
+        #expect(s.folder(f.id)?.place == nil)
+        #expect(s.sidebarEntries(in: .open) == [.folder(g.id), .item(.tab(a.id)), .folder(h.id)])
+    }
+
+    @Test func aFolderDropsBetweenChildFolders() {
+        let g = Folder(name: "G")
+        let x = Folder(name: "X", parentID: g.id), y = Folder(name: "Y", parentID: g.id)
+        let f = Folder(name: "F")
+        let inside = web("I", in: g.id)
+        var s = space([inside], folders: [g, x, y, f])
+        s.moveFolder(f.id, to: .folder(g.id), atRow: 1)
+        #expect(s.childFolders(of: g.id).map(\.id) == [x.id, f.id, y.id])
+        // Within the same folder the row counts the child folders before the move.
+        s.moveFolder(y.id, to: .folder(g.id), atRow: 0)
+        #expect(s.childFolders(of: g.id).map(\.id) == [y.id, x.id, f.id])
+        s.moveFolder(y.id, to: .folder(g.id), atRow: 2)
+        #expect(s.childFolders(of: g.id).map(\.id) == [x.id, y.id, f.id])
+        // A row among the folder's tabs is clamped: last of the folders.
+        s.moveFolder(x.id, to: .folder(g.id), atRow: 7)
+        #expect(s.childFolders(of: g.id).map(\.id) == [y.id, f.id, x.id])
+        #expect(s.tab(inside.id)?.folderID == g.id)
+    }
+
+    @Test func aFolderIsRefusedIntoItselfOrItsChild() {
+        let f = Folder(name: "F")
+        let c = Folder(name: "C", parentID: f.id)
+        var s = space([], folders: [f, c])
+        let before = s.folders
+        let results = [
+            s.moveFolder(f.id, to: .folder(f.id), atRow: 0),
+            s.moveFolder(f.id, to: .folder(c.id), atRow: .max),
+            s.moveFolder(f.id, to: .favorites, atRow: 0),
+            s.moveFolder(UUID(), to: .open, atRow: 0),
+            s.moveFolder(f.id, to: .folder(UUID()), atRow: 0),
+        ]
+        #expect(results == [false, false, false, false, false])
+        #expect(s.folders == before)
+    }
+
+    @Test func moveFolderIntoNilMeansTheEndOfTabs() {
+        let p = web("P", pinned: true), a = web("A")
+        let g = Folder(name: "G")
+        let f = Folder(name: "F", parentID: g.id)
+        var s = space([p, a], folders: [g, f])
+        s.moveFolder(f.id, into: nil)
+        #expect(s.folder(f.id)?.parentID == nil)
+        #expect(s.sidebarEntries(in: .open) == [.item(.tab(a.id)), .folder(f.id)])
+        #expect(s.sidebarEntries(in: .pinned) == [.item(.tab(p.id)), .folder(g.id)])
+    }
+
+    @Test func aTabDropsBetweenAFolderAndATab() {
+        let a = web("A"), b = web("B"), c = web("C", pinned: true)
+        let f = Folder(name: "F", place: FolderPlace(section: .open, after: a.id))
+        var s = space([a, b, c], folders: [f])
+        var t = s
+        s.moveTab(c.id, to: .open, atRow: 1)
+        #expect(s.sidebarEntries(in: .open) == [.item(.tab(a.id)), .item(.tab(c.id)), .folder(f.id), .item(.tab(b.id))])
+        t.moveTab(c.id, to: .open, atRow: 2)
+        #expect(t.sidebarEntries(in: .open) == [.item(.tab(a.id)), .folder(f.id), .item(.tab(c.id)), .item(.tab(b.id))])
+    }
+
+    @Test func aSplitRowDropsBeforeAFolder() {
+        let a = web("A"), b = web("B"), c = web("C", pinned: true), d = web("D", pinned: true)
+        let f = Folder(name: "F", place: FolderPlace(section: .open, after: a.id))
+        var s = space([a, b, c, d], folders: [f])
+        do { let r = s.split(d.id, beside: c.id, edge: .right); #expect(r) }
+        let group = s.splitGroup(containing: c.id)!
+        let row = SidebarItem.split(groupID: group.id, tabIDs: group.root.tabIDs)
+        s.moveSplit(group.id, to: .open, atRow: 1)
+        #expect(s.sidebarEntries(in: .open) == [.item(.tab(a.id)), .item(row), .folder(f.id), .item(.tab(b.id))])
+        #expect(s.sidebarEntries(in: .pinned) == [])
+        // And below the folder: row 3 is in front of B.
+        s.moveSplit(group.id, to: .open, atRow: 3)
+        #expect(s.sidebarEntries(in: .open) == [.item(.tab(a.id)), .folder(f.id), .item(row), .item(.tab(b.id))])
+    }
+
+    @Test func aDropNextToAHiddenTopicFolderLandsWhereDrawn() {
+        let a = web("A"), b = web("B"), c = web("C", pinned: true)
+        let h = Folder(name: "H", place: FolderPlace(section: .open, after: a.id))
+        var s = space([a, b, c], folders: [h])
+        #expect(s.sidebarEntries(in: .open, hiding: [h.id]) == [.item(.tab(a.id)), .item(.tab(b.id))])
+        s.moveTab(c.id, to: .open, atRow: 1, hiding: [h.id])
+        #expect(s.sidebarEntries(in: .open) == [.item(.tab(a.id)), .folder(h.id), .item(.tab(c.id)), .item(.tab(b.id))])
+    }
+
+    @Test func aHiddenFolderStaysWhereItSatWhenATabMovesOverIt() {
+        let a = web("A"), b = web("B")
+        let h = Folder(name: "H", place: FolderPlace(section: .open, after: a.id))
+        var s = space([a, b], folders: [h])
+        let before = s
+        // A dropped in the gap right after its own drawn row: no move, H stays after A.
+        s.moveTab(a.id, to: .open, atRow: 1, hiding: [h.id])
+        #expect(s == before)
+    }
+
+    @Test func withoutFoldersRowsCountAsBefore() throws {
+        // The cases of CoreTests' dropsATabAtARowOfAnotherSection and SplitTests' split moves,
+        // in a Space without folders: rows count as they did.
+        var s = space((0..<5).map { web("T\($0)") })
+        let ids = s.tabs.map(\.id)
+        func rows(_ section: SidebarSection) -> [UUID] { s.sidebarItems(in: section).flatMap(\.tabIDs) }
+        s.moveTab(ids[0], to: .pinned, atRow: 0)
+        s.moveTab(ids[1], to: .pinned, atRow: 0)
+        #expect(rows(.pinned) == [ids[1], ids[0]])
+        s.moveTab(ids[3], to: .open, atRow: 2)        // [2,3,4]: onto the gap after itself
+        #expect(rows(.open) == [ids[2], ids[3], ids[4]])
+        s.moveTab(ids[2], to: .open, atRow: 3)
+        #expect(rows(.open) == [ids[3], ids[4], ids[2]])
+        s.moveTab(ids[2], to: .open, atRow: 0)
+        #expect(rows(.open) == [ids[2], ids[3], ids[4]])
+        s.moveTab(ids[2], to: .open, atRow: 99)
+        #expect(rows(.open) == [ids[3], ids[4], ids[2]])
+        s.moveTab(ids[0], to: .open, atRow: 1)
+        #expect(rows(.open) == [ids[3], ids[0], ids[4], ids[2]])
+        #expect(rows(.pinned) == [ids[1]])
+        #expect(s.folders.isEmpty)
+        // A split's row, by one of its tabs.
+        do { let r = s.split(ids[4], beside: ids[3], edge: .right); #expect(r) }
+        let group = try #require(s.splitGroup(containing: ids[3]))
+        s.moveTab(ids[4], to: .open, atRow: 3)        // rows: [3,4], 0, 2
+        #expect(s.sidebarItems(in: .open).map(\.tabIDs) == [[ids[0]], [ids[2]], [ids[3], ids[4]]])
+        s.moveSplit(group.id, to: .pinned, atRow: 0)
+        #expect(s.sidebarItems(in: .pinned).map(\.tabIDs) == [[ids[3], ids[4]], [ids[1]]])
+    }
+
     @Test func droppingASplitOnItsOwnRowChangesNothing() {
         let a = web("A"), b = web("B"), c = web("C")
         var s = space([a, b, c])

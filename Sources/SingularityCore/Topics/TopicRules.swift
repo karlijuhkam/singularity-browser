@@ -139,4 +139,22 @@ public enum TopicRules {
     public static func classicFolders(of parentID: UUID?, in space: Space, topicFolders: Set<UUID>) -> [Folder] {
         space.childFolders(of: parentID).filter { !topicFolders.contains($0.id) }
     }
+
+    /// May the owner move folder `id` to `section` (a drag of its header, the menu's Move to)?
+    /// Topics never nest and a topic's folder stays where it is: no when `id` is a topic's folder
+    /// or inside one, when the target folder is a topic's folder or inside one, when the target is
+    /// `id` or inside it, or for favorites. A folder holding a topic may move (the topic goes along,
+    /// still nested in nothing that is a topic).
+    public static func folderMoveAllowed(_ id: UUID, to section: SidebarSection, space: Space, topicFolders: Set<UUID>) -> Bool {
+        if topicFolders.contains(where: { space.isFolder(id, inside: $0) }) { return false }
+        switch section {
+        case .favorites:
+            return false
+        case .pinned, .open:
+            return true
+        case .folder(let target):
+            if target == id || space.isFolder(target, inside: id) { return false }
+            return !topicFolders.contains { space.isFolder(target, inside: $0) }
+        }
+    }
 }
