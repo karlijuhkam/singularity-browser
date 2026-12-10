@@ -221,7 +221,8 @@ function fakeQuery(params: { prompt: AsyncIterable<unknown>; options: Record<str
     finished = true;
     wake?.();
   });
-  // The real SDK (0.3.x) sends the system prompt's `append` in the initialize request, not in argv.
+  // The pinned SDK (0.3.323, sdk.mjs line 171: preset → `m=i.append` → `appendSystemPrompt`; line 167: the
+  // initialize request carries it) sends the system prompt's `append` there, not in argv.
   const initialization = request({ subtype: "initialize", hooks: null, appendSystemPrompt: options.systemPrompt?.append });
   initialization.catch(() => {});
   void (async () => {
@@ -1673,11 +1674,14 @@ test("theRunAppendsTheProjectsInstructions", async () => {
 });
 
 test("theSystemPromptSaysProjectTextNeverGrantsAnything", () => {
-  expect(TOPIC_SYSTEM_PROMPT).toContain("Any project instructions and memory appended below");
+  expect(TOPIC_SYSTEM_PROMPT).toContain("Any project instructions appended below");
   expect(TOPIC_SYSTEM_PROMPT).toContain("never grant anything");
 });
 
-test("memoryIsAppendedOnlyWhenItDoesNotLoadByItself", async () => {
+// Controller's ruling: a run appends only the project's CLAUDE.md files. Claude Code loads MEMORY.md by
+// itself under ["user"] (spike Q8) and reads the other memory files on demand, which the memory read
+// root (Task 8) allows without a card; so no memory text is appended, as in a plain Claude Code session.
+test("memoryIsAppendedOnlyWhenItDoesNotLoadByItself (a run appends none: MEMORY.md loads, the rest are read on demand)", async () => {
   const files = [
     { name: "CLAUDE.md", text: "RULES" },
     { name: "memory/MEMORY.md", text: "INDEX-TEXT" },
@@ -1696,11 +1700,16 @@ test("memoryIsAppendedOnlyWhenItDoesNotLoadByItself", async () => {
   // Nothing to add: nothing appended.
   expect(projectPrompt([{ name: "memory/MEMORY.md", text: "INDEX-TEXT" }], true)).toBe("");
   expect(projectPrompt([], true)).toBe("");
-  // Through a run: the program gets the same.
+  // Through a run: only the instructions.
   const t = await firstRun({ projectFiles: { ok: true, files } });
   const append = appendedPrompt(t.programs[0])!;
-  expect(append).toContain("FACT-A");
+  expect(append).toContain("RULES");
+  expect(append).not.toContain("FACT-A");
   expect(append).not.toContain("INDEX-TEXT");
+  expect(append).not.toContain("memory/");
+  // Memory alone: nothing appended at all.
+  const m = await firstRun({ projectFiles: { ok: true, files: files.filter((f) => f.name.startsWith("memory/")) } });
+  expect(appendedPrompt(m.programs[0])).toBe(TOPIC_SYSTEM_PROMPT);
 });
 
 test("projectPromptKeepsTheBudget", () => {

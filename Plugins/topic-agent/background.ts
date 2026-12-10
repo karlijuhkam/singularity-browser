@@ -519,16 +519,18 @@ export function createTopicAgent(deps: Dependencies) {
   }
 
   /**
-   * The project's instructions and memory for the system prompt (Task 9F): what
-   * `singularity.topic.projectFiles` gives, through `projectPrompt` (MEMORY.md left out: it loads by
-   * itself, spike Q8). Any failure or odd answer is "": the run starts without them.
+   * The project's instructions for the system prompt (Task 9F): the CLAUDE.md files that
+   * `singularity.topic.projectFiles` gives, through `projectPrompt`. No memory text: Claude Code
+   * loads MEMORY.md by itself under ["user"] (spike Q8) and reads the other memory files on demand,
+   * which the memory read root allows without a card. Any failure or odd answer is "": the run
+   * starts without them.
    */
   async function projectText(topic: Topic): Promise<string> {
     if (!api.projectFiles) return "";
     try {
       const answer = await api.projectFiles(topic.id);
       if (!answer?.ok || !Array.isArray(answer.files)) return "";
-      return projectPrompt(answer.files, true);
+      return projectPrompt(answer.files, false);
     } catch (e) {
       log("couldn't read the project's files: " + errorText(e));
       return "";
