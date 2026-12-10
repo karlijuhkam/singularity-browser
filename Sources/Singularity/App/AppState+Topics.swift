@@ -394,6 +394,20 @@ extension AppState {
         return stages
     }
 
+    /// A topic's tab is about to be closed by the owner: when it is the topic's stage, the next
+    /// pill to the right (else the left) takes the stage, so the strip doesn't jump back to its
+    /// first item. `stageOpen` stays as it is. Called before the tab leaves its Space; the agent's
+    /// close doesn't call it (it keeps `firstStage`'s rule).
+    func stepStageAside(closing tabID: UUID, spaceID: UUID) {
+        guard let space = space(spaceID), let folderID = topicFolder(holding: tabID, in: space),
+              let topic = TopicRules.topics(in: space, threads: threads.threads).first(where: {
+                  if case .resolved(_, let folder) = $0.pointer { return folder == folderID }
+                  return false
+              }),
+              stage(of: topic) == tabID, let (_, items) = topicItems(topic) else { return }
+        topicMemory.places[topic.id, default: TopicPlace()].stageTabID = TopicRules.stageAfterClosing(tabID, items: items)
+    }
+
     /// The front window in topic mode with a topic: its selected tab is the topic's stage while no
     /// other window shows it, else nothing (the view then says it is shown elsewhere). Called after
     /// a tab closed and its neighbour was picked, after a Space switch, and when topic mode or a

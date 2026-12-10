@@ -49,6 +49,11 @@ struct TopicStrip: View {
         return "\(title), \(badge) new"
     }
 
+    /// A pill's context menu: Close, and Keep for a one-off page.
+    static func pillMenuTitles(isOneOff: Bool) -> [String] {
+        isOneOff ? ["Close", "Keep"] : ["Close"]
+    }
+
     /// The terminal's state dot (as in the inbox's Running list): accent while working, orange
     /// while it waits for the owner, green when done, grey otherwise.
     static func dotColor(_ state: TerminalBoard.State?) -> Color {
@@ -107,6 +112,19 @@ private struct TopicPill: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(Color.accentColor)
             }
+            if hovering {
+                Button {
+                    state.closeTab(item.tabID, in: space.id)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .frame(width: 14, height: 14)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(Text("Close"))
+            }
         }
         .font(.system(size: 12))
         .padding(.horizontal, 9)
@@ -119,5 +137,9 @@ private struct TopicPill: View {
             }
         }
         .onHover { hovering = $0 }
+        .contextMenu {
+            Button("Close") { state.closeTab(item.tabID, in: space.id) }
+            if item.isOneOff { Button("Keep") { state.keepOneOff(item.tabID) } }
+        }
     }
 }

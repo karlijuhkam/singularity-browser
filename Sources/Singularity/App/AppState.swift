@@ -1487,6 +1487,8 @@ final class AppState {
             program: terminals.existingSession(tabID)?.foregroundProgram) {
             guard askToCloseTerminals("Close this terminal?", warning) else { return }
         }
+        // In a topic, the next pill takes the stage when this one was on it (the owner's close only).
+        if !byAgent { stepStageAside(closing: tabID, spaceID: spaceID) }
         shownChild[tabID] = nil
         web.removeControllers(for: [tabID])
         terminals.removeSessions(for: [tabID])

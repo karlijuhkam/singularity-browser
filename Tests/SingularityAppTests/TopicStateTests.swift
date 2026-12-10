@@ -680,6 +680,91 @@ extension AppTests {
         #expect(f.work.tab(f.a1) == nil)
     }
 
+    /// ⌘W closes the stage tab; the next pill to the right takes the stage and is selected.
+    @Test func commandWClosesTheStageTabAndShowsTheNextPill() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f)
+        f.state.showTopic(topics.alpha, in: nil)
+        f.state.putOnStage(f.a2, in: nil)
+        f.state.closeTabCommand()
+        #expect(f.work.tab(f.a2) == nil)
+        #expect(f.state.stageTabID(in: nil) == f.aTerminal)
+        #expect(f.state.stageIsOpen(in: nil))
+        #expect(f.state.selectedSpace?.selectedTabID == f.aTerminal)
+    }
+
+    @Test func closingANonStagePillKeepsTheStage() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f)
+        f.state.showTopic(topics.alpha, in: nil)
+        f.state.putOnStage(f.a2, in: nil)
+        f.state.closeTab(f.a1)
+        #expect(f.work.tab(f.a1) == nil)
+        #expect(f.state.stageTabID(in: nil) == f.a2)
+        #expect(f.state.selectedSpace?.selectedTabID == f.a2)
+    }
+
+    @Test func closingTheLastTopicTabKeepsTheTopicShown() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f)
+        // Classic topic view.
+        f.state.showTopic(topics.beta, in: nil)
+        #expect(f.state.showsClassicTopic(in: nil))
+        f.state.closeTab(f.b1)
+        #expect(f.work.tab(f.b1) == nil)
+        #expect(f.state.showsClassicTopic(in: nil))
+        #expect(f.state.selectedTopic(in: nil)?.id == topics.beta)
+        #expect(f.state.stageTabID(in: nil) == nil)
+        // Focus.
+        let b2 = BrowserTab.web(URL(string: "about:blank")!, title: "b2")
+        f.state.mutateSpace(f.workID) { space in
+            space.append(b2)
+            space.moveTab(b2.id, to: .folder(f.betaID))
+        }
+        f.state.enterFocus(topics.beta, in: nil)
+        f.state.putOnStage(b2.id, in: nil)
+        f.state.closeTab(b2.id)
+        #expect(f.state.windowMode(in: nil) == .topics)
+        #expect(f.state.selectedTopic(in: nil)?.id == topics.beta)
+        #expect(f.state.stageTabID(in: nil) == nil)
+    }
+
+    /// The agent's close keeps today's rule: the first kept item takes the stage.
+    @Test func anAgentsCloseIsUnchanged() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f)
+        f.state.showTopic(topics.alpha, in: nil)
+        f.state.putOnStage(f.a2, in: nil)
+        f.state.closeTab(f.a2, byAgent: true)
+        #expect(f.state.stageTabID(in: nil) == f.a1)
+    }
+
+    @Test func closingABusyTerminalPillStillAsks() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let topics = try await writeTopics(f)
+        // A herdr-core terminal hangs under the tab: closing it asks, as for any tab.
+        let line = String(decoding: try JSONSerialization.data(withJSONObject: ["seq": 1, "terminals": [
+            ["address": "t1", "name": HerdrCore.terminalName(tabID: f.aTerminal), "parent": NSNull(), "state": "live",
+             "labels": [String: String](), "status": NSNull(), "created_ms": 0],
+            ["address": "t2", "name": "dev-server", "parent": "t1", "state": "live",
+             "labels": [String: String](), "status": NSNull(), "created_ms": 1],
+        ]]), as: UTF8.self)
+        f.state.herdr.feed(line: line)
+        var asked: [String] = []
+        f.state.askToCloseTerminals = { asked.append($1); return false }
+        f.state.showTopic(topics.alpha, in: nil)
+        f.state.putOnStage(f.aTerminal, in: nil)
+        f.state.closeTab(f.aTerminal)
+        #expect(asked.count == 1)
+        #expect(f.work.tab(f.aTerminal) != nil)
+        #expect(f.state.stageTabID(in: nil) == f.aTerminal)
+    }
+
     /// New Chat in classic: an untitled topic ("New chat HH:mm") on a new folder of the same name,
     /// shown once listed in the classic topic view (no focus, the sidebar stays), with the keyboard
     /// asked for its chat box.

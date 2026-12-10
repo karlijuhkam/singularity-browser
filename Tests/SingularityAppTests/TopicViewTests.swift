@@ -235,6 +235,11 @@ extension AppTests {
         #expect(TopicStrip.pillLabel(title: "PR\u{202E} 3004", badge: 99).hasSuffix(", 99 new"))
     }
 
+    @Test func aPillsMenuOffersClose() {
+        #expect(TopicStrip.pillMenuTitles(isOneOff: false) == ["Close"])
+        #expect(TopicStrip.pillMenuTitles(isOneOff: true) == ["Close", "Keep"])
+    }
+
     @Test func pillClickPutsOnStage() async throws {
         let f = try make()
         defer { finish(f) }

@@ -132,6 +132,14 @@ public enum TopicRules {
         return items.first { !$0.isOneOff }?.tabID
     }
 
+    /// The item that takes the stage when `closed` goes: the one right of it in strip order, else
+    /// the one to its left, else nil (it was the only one, or isn't in `items`).
+    public static func stageAfterClosing(_ closed: UUID, items: [TopicItem]) -> UUID? {
+        guard let index = items.firstIndex(where: { $0.tabID == closed }) else { return nil }
+        if items.indices.contains(index + 1) { return items[index + 1].tabID }
+        return index > 0 ? items[index - 1].tabID : nil
+    }
+
     /// The folders the classic tab list shows under `parentID` (nil: the top level): every child
     /// folder but the folders of open topics (`topicFolders`), which are rows of the Topics section
     /// instead (owner correction 2). A topic folder's own subfolders and tabs are its items, so they

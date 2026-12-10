@@ -151,6 +151,28 @@ import Testing
         #expect(items[1].title == "kept")
     }
 
+    private func item(_ id: UUID) -> TopicItem {
+        TopicItem(tabID: id, kind: .web(url: url), title: "", isOneOff: false, board: nil)
+    }
+
+    @Test func stageAfterClosingTakesTheRightNeighbour() {
+        let ids = (0..<3).map { _ in UUID() }
+        let items = ids.map(item)
+        #expect(TopicRules.stageAfterClosing(ids[0], items: items) == ids[1])
+        #expect(TopicRules.stageAfterClosing(ids[1], items: items) == ids[2])
+    }
+
+    @Test func stageAfterClosingTakesTheLeftAtTheEnd() {
+        let ids = (0..<3).map { _ in UUID() }
+        #expect(TopicRules.stageAfterClosing(ids[2], items: ids.map(item)) == ids[1])
+    }
+
+    @Test func stageAfterClosingTheOnlyItemIsNil() {
+        let id = UUID()
+        #expect(TopicRules.stageAfterClosing(id, items: [item(id)]) == nil)
+        #expect(TopicRules.stageAfterClosing(UUID(), items: []) == nil)
+    }
+
     @Test func oneOffsToDropTakesOnlyOffScreenOneOffsUnderTheTopic() {
         var w = world()
         let sub = Folder(name: "Sub", parentID: w.folder.id)
