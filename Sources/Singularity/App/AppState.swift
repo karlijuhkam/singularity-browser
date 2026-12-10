@@ -1421,7 +1421,12 @@ final class AppState {
     private func newTerminal(inFolder folderID: UUID?, alwaysAsk: Bool, launcher: Launcher? = nil) {
         guard let space = selectedSpace else { return }
         closeWelcome()
-        switch space.terminalStart(inFolder: folderID, alwaysAsk: alwaysAsk) {
+        // Inside an open topic's folder that has no project, the topic's project: the Space's first
+        // (where its agent works), instead of the picker.
+        let inTopic = folderID.map { id in
+            space.topicsEnabled && topicFolderIDs(in: space).contains { space.isFolder(id, inside: $0) }
+        } ?? false
+        switch space.terminalStart(inFolder: folderID, alwaysAsk: alwaysAsk, fallback: inTopic ? space.projects.first : nil) {
         case .start(let directory, let projectID):
             var tabID: UUID?
             mutateSpace(space.id) {

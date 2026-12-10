@@ -386,7 +386,8 @@ extension AgentToolbox {
             }
             projectID = project.id
         } else {
-            projectID = current.effectiveProject(ofFolder: folderID)?.id
+            // The folder's project, else the Space's first (where the topic's agent works).
+            projectID = TopicRules.topicProject(folderID: folderID, in: current)?.id
         }
         // Checked here for the answer's text; `openTopicTerminal` checks it again and opens nothing then.
         guard state.topicTerminalEnvironment(current) != nil else { throw ToolError(Self.accountUnusable) }

@@ -104,11 +104,12 @@ extension Space {
     /// - A Space without projects never asks: the Space's folder.
     /// - `alwaysAsk` is "New Terminal in…".
     /// - Inside a folder with a project (own or inherited): that project.
+    /// - Otherwise `fallback` (a topic's folder: the Space's first project), when the Space has it.
     /// - Otherwise: ask.
-    public func terminalStart(inFolder folderID: UUID?, alwaysAsk: Bool) -> TerminalStart {
+    public func terminalStart(inFolder folderID: UUID?, alwaysAsk: Bool, fallback: Project? = nil) -> TerminalStart {
         if projects.isEmpty { return .start(directory: workingDirectory, projectID: nil) }
         if alwaysAsk { return .ask }
-        if let project = effectiveProject(ofFolder: folderID) {
+        if let project = effectiveProject(ofFolder: folderID) ?? project(fallback?.id) {
             return .start(directory: project.path, projectID: project.id)
         }
         return .ask

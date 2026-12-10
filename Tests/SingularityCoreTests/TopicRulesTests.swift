@@ -332,4 +332,43 @@ import Testing
         #expect(TopicRules.projectForTabTopic(tab: t, space: w.space, parentFolder: nil) == nil)
     }
 
+
+    // MARK: - Where a topic starts (spec 2026-12-10, item 3)
+
+    /// Space "Work": projects first and second; folder `own` (project second) holding `inner`;
+    /// folder `bare` (no project).
+    private func startWorld() -> (space: Space, first: Project, second: Project, own: Folder, inner: Folder, bare: Folder) {
+        let first = Project(name: "first", path: "/p/first"), second = Project(name: "second", path: "/p/second")
+        let own = Folder(name: "Own", projectID: second.id)
+        let inner = Folder(name: "Inner", parentID: own.id)
+        let bare = Folder(name: "Bare")
+        let space = Space(name: "Work", slug: "work", colorHex: "#000000", folders: [own, inner, bare], projects: [first, second])
+        return (space, first, second, own, inner, bare)
+    }
+
+    @Test func topicProjectFallsBackToTheSpacesFirst() {
+        let w = startWorld()
+        #expect(TopicRules.topicProject(folderID: w.bare.id, in: w.space) == w.first)
+        #expect(TopicRules.topicProject(folderID: UUID(), in: w.space) == w.first)
+    }
+
+    @Test func topicProjectPrefersTheFoldersOwn() {
+        let w = startWorld()
+        #expect(TopicRules.topicProject(folderID: w.own.id, in: w.space) == w.second)
+        #expect(TopicRules.topicProject(folderID: w.inner.id, in: w.space) == w.second)
+    }
+
+    @Test func topicProjectIsNilWithoutProjects() {
+        var w = startWorld()
+        w.space.setProjects([])
+        #expect(TopicRules.topicProject(folderID: w.bare.id, in: w.space) == nil)
+        #expect(TopicRules.topicProject(folderID: w.own.id, in: w.space) == nil)
+    }
+
+    /// The fallback is the topic's only: a folder's own project rule doesn't change.
+    @Test func effectiveProjectIsUnchanged() {
+        let w = startWorld()
+        #expect(w.space.effectiveProject(ofFolder: w.bare.id) == nil)
+        #expect(w.space.effectiveProject(ofFolder: w.inner.id) == w.second)
+    }
 }

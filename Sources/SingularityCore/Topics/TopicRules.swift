@@ -148,6 +148,13 @@ public enum TopicRules {
         space.childFolders(of: parentID).filter { !topicFolders.contains($0.id) }
     }
 
+    /// Where a topic works (spec 2026-12-10, item 3): its folder's project (own or inherited),
+    /// else the Space's first project; nil only in a Space without projects (the topic agent then
+    /// starts in its own empty work folder). `Space.effectiveProject` itself is unchanged.
+    public static func topicProject(folderID: UUID, in space: Space) -> Project? {
+        space.effectiveProject(ofFolder: folderID) ?? space.projects.first
+    }
+
     /// "Make Topic" on a tab or terminal (spec 2026-12-10, item 1): the new folder's name, the tab's
     /// title cleaned as a captured line (`CaptureRules.clean`: one line, no control characters) and
     /// cut to 60 characters, or "Topic" when nothing is left.

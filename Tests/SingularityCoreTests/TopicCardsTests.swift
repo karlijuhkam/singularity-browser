@@ -403,4 +403,170 @@ import Testing
         #expect(!r.contains(work + "/a.md"))
         #expect(r.contains(base + "/threads/alpha.md"))
     }
+
+    // MARK: - The cwd's project memory (spec 2026-12-10 item 3; spike Q9, Q10)
+
+    /// The rule as the spike found it, written out again here: every UTF-16 code unit outside
+    /// [A-Za-z0-9] is "-".
+    private func plainSlug(_ path: String) -> String {
+        String(path.utf16.map { u -> Character in
+            let ascii = (0x30...0x39).contains(u) || (0x41...0x5A).contains(u) || (0x61...0x7A).contains(u)
+            return ascii ? Character(UnicodeScalar(u)!) : "-"
+        })
+    }
+
+    @Test func projectSlugMatchesClaudeCode() {
+        #expect(TopicReadRoots.projectSlug("/Users/karlijuhkam/Developer/goworkabit-web") == "-Users-karlijuhkam-Developer-goworkabit-web")
+        #expect(TopicReadRoots.projectSlug("/Users/karlijuhkam/.herdr/worktrees/x") == "-Users-karlijuhkam--herdr-worktrees-x")
+        // The spike's listing: "_" and "." and the temp folder.
+        #expect(TopicReadRoots.projectSlug("/private/var/folders/42/n7jsxy9d1_l4bm7xqvpg44z80000gn/T/cctest")
+                == "-private-var-folders-42-n7jsxy9d1-l4bm7xqvpg44z80000gn-T-cctest")
+        // "_", space, ".", "-", "ä" (one code unit), "😀" (two: a surrogate pair). Built from
+        // scalars so the source file's normalisation can't change the count.
+        let odd = "/slug/a_b c.d-\u{E4}\u{1F600}"
+        #expect(TopicReadRoots.projectSlug(odd) == "-slug-a-b-c-d----")
+        #expect(TopicReadRoots.projectSlug(odd) == plainSlug(odd))
+        // Taken as given, never normalised: precomposed "ä" is one "-"; decomposed "a" + combining
+        // diaeresis keeps the "a" and makes the mark one "-".
+        #expect(TopicReadRoots.projectSlug("/x\u{E4}") == "-x-")
+        #expect(TopicReadRoots.projectSlug("/x\u{61}\u{308}") == "-xa-")
+    }
+
+    @Test func projectSlugOfALongPathEndsInItsHash() {
+        // 200 characters stay as they are; 201 get cut to 200, "-" and the hash.
+        let p200 = "/" + String(repeating: "a", count: 199)
+        #expect(TopicReadRoots.projectSlug(p200) == plainSlug(p200))
+        let p201 = "/" + String(repeating: "b", count: 200)
+        // Hand-computed with Bun: Math.abs(javaHash(p201)).toString(36) == "86ms41".
+        #expect(TopicReadRoots.projectSlug(p201) == String(plainSlug(p201).prefix(200)) + "-86ms41")
+        // The spike's real folder (Q10): Claude Code named it "…-component3-abcd-v7wpkx".
+        let part = "_abcdefghijklmnopqrstuvwxyz0123456789abcdefgh"
+        let long = "/private/tmp/claude-501/s/149709307930/scratchpad/sg-spike-mem/slug/long"
+            + (1...6).map { "/component\($0)" + part }.joined()
+        #expect(long.utf16.count == 408)
+        let slug = TopicReadRoots.projectSlug(long)
+        #expect(slug == String(plainSlug(long).prefix(200)) + "-v7wpkx")
+        #expect(slug.hasSuffix("-component3-abcd-v7wpkx"))
+        // A negative hash: its absolute value (Bun: "5hvcwf"); the hash is over the path, not the slug.
+        let accented = "/" + String(repeating: "\u{E9}", count: 250)
+        #expect(TopicReadRoots.projectSlug(accented) == String(repeating: "-", count: 200) + "-5hvcwf")
+        // Int32.min has no positive Int32: Math.abs gives 2147483648.
+        #expect(TopicReadRoots.base36Magnitude(Int32.min) == String(2_147_483_648, radix: 36))
+    }
+
+    /// A folder with a `.git` folder, one inside it, a plain folder, a linked worktree of `main`
+    /// (absolute and relative `gitdir:`), and a `.git` file planted to name `main`'s worktree.
+    private func gitWorld() throws -> String {
+        let base = try tempFolder()
+        let fm = FileManager.default
+        func dir(_ path: String) throws { try fm.createDirectory(atPath: base + "/" + path, withIntermediateDirectories: true) }
+        func file(_ path: String, _ text: String) throws { try Data(text.utf8).write(to: URL(filePath: base + "/" + path)) }
+        for d in ["repo/.git", "repo/app/src", "plain/sub", "main/.git/worktrees/wt", "main/.git/worktrees/rel",
+                  "wt/sub", "rel", "evil", "half/.git/worktrees/h", "half-wt"] { try dir(d) }
+        try file("main/.git/worktrees/wt/gitdir", base + "/wt/.git\n")
+        try file("wt/.git", "gitdir: " + base + "/main/.git/worktrees/wt\n")
+        try file("main/.git/worktrees/rel/gitdir", "../../../../rel/.git\n")
+        try file("rel/.git", "gitdir: ../main/.git/worktrees/rel\n")
+        // Planted: names wt's worktree, whose back-pointer names wt, not evil.
+        try file("evil/.git", "gitdir: " + base + "/main/.git/worktrees/wt\n")
+        // Not a worktree's place: no back-pointer at all.
+        try file("half-wt/.git", "gitdir: " + base + "/half/.git/worktrees/h\n")
+        return base
+    }
+
+    @Test func memoryKeyIsTheCanonicalGitRoot() throws {
+        let base = try gitWorld()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        #expect(TopicReadRoots.memoryKeyFolder(resolvedCwd: base + "/repo") == base + "/repo")
+        #expect(TopicReadRoots.memoryKeyFolder(resolvedCwd: base + "/repo/app/src") == base + "/repo")
+        #expect(TopicReadRoots.memoryKeyFolder(resolvedCwd: base + "/plain/sub") == base + "/plain/sub")
+        // A linked worktree: the main worktree's root.
+        #expect(TopicReadRoots.memoryKeyFolder(resolvedCwd: base + "/wt") == base + "/main")
+        #expect(TopicReadRoots.memoryKeyFolder(resolvedCwd: base + "/wt/sub") == base + "/main")
+        #expect(TopicReadRoots.memoryKeyFolder(resolvedCwd: base + "/rel") == base + "/main")
+        // A `.git` file whose worktree doesn't point back stays its own root.
+        #expect(TopicReadRoots.memoryKeyFolder(resolvedCwd: base + "/evil") == base + "/evil")
+        #expect(TopicReadRoots.memoryKeyFolder(resolvedCwd: base + "/half-wt") == base + "/half-wt")
+    }
+
+    @Test func projectMemoryFolderUsesTheResolvedGitRoot() throws {
+        let base = try gitWorld()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        try FileManager.default.createSymbolicLink(atPath: base + "/link", withDestinationPath: base + "/repo/app")
+        let account = "/acc/"
+        #expect(TopicReadRoots.projectMemory(account: account, cwd: base + "/link")
+                == "/acc/projects/" + TopicReadRoots.projectSlug(base + "/repo") + "/memory")
+        #expect(TopicReadRoots.projectMemory(account: "/acc", cwd: base + "/wt/sub")
+                == "/acc/projects/" + TopicReadRoots.projectSlug(base + "/main") + "/memory")
+        #expect(TopicReadRoots.projectMemory(account: "/acc", cwd: "relative") == nil)
+    }
+
+    /// Account folder `config` with two projects' folders; the cwd is `proj` (a project).
+    private func memoryWorld() throws -> (base: String, slug: String, roots: (_ work: Bool, _ memory: String?) -> TopicReadRoots) {
+        let (base, _, topic) = try readRootsWorld()
+        let slug = TopicReadRoots.projectSlug(base + "/proj")
+        for folder in ["config/projects/\(slug)/memory", "config/projects/-other/memory"] {
+            try FileManager.default.createDirectory(atPath: base + "/" + folder, withIntermediateDirectories: true)
+        }
+        let roots: (Bool, String?) -> TopicReadRoots = { work, memory in
+            let cwd = work ? base + "/data/topics/\(topic.uuidString.lowercased())/work" : base + "/proj"
+            return TopicReadRoots.make(TopicReadRoots.Inputs(
+                cwd: cwd, workInData: work ? "topics/\(topic.uuidString.lowercased())/work" : nil, threadFile: base + "/threads/alpha.md",
+                accountFolder: base + "/config", dataFolder: base + "/data", threadsFolder: base + "/threads",
+                projectMemory: memory))
+        }
+        return (base, slug, roots)
+    }
+
+    @Test func theCwdsMemoryIsARoot() throws {
+        let (base, slug, roots) = try memoryWorld()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let memory = base + "/config/projects/\(slug)/memory"
+        let r = roots(false, memory)
+        #expect(r.contains(memory))
+        #expect(r.contains(memory + "/MEMORY.md"))
+        #expect(r.contains(memory + "/notes/x.md"))
+        // Without it: closed, as before.
+        #expect(!roots(false, nil).contains(memory + "/MEMORY.md"))
+    }
+
+    @Test func otherProjectsAndTranscriptsStayClosed() throws {
+        let (base, slug, roots) = try memoryWorld()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let r = roots(false, base + "/config/projects/\(slug)/memory")
+        #expect(!r.contains(base + "/config/projects/\(slug)/abc.jsonl"))
+        #expect(!r.contains(base + "/config/projects/\(slug)"))
+        #expect(!r.contains(base + "/config/projects/-other/memory/x.md"))
+        #expect(!r.contains(base + "/config/projects"))
+        #expect(!r.contains(base + "/config"))
+        #expect(!r.contains(base + "/config/history.jsonl"))
+        // A memory path that is not `<account>/projects/<one name>/memory` is no root.
+        for odd in [base + "/config/projects", base + "/config/projects/\(slug)", base + "/config",
+                    base + "/config/projects/a/b/memory", base + "/elsewhere/projects/\(slug)/memory"] {
+            let o = roots(false, odd)
+            #expect(!o.contains(odd + "/MEMORY.md"), "\(odd)")
+        }
+    }
+
+    @Test func noMemoryRootForTheWorkFolder() throws {
+        let (base, slug, roots) = try memoryWorld()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let memory = base + "/config/projects/\(slug)/memory"
+        #expect(!roots(true, memory).contains(memory + "/MEMORY.md"))
+    }
+
+    /// A memory folder (or its project's folder) that is a link leads nowhere: no root.
+    @Test func linkedMemoryFolderIsNoRoot() throws {
+        let (base, slug, roots) = try memoryWorld()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let fm = FileManager.default
+        let memory = base + "/config/projects/\(slug)/memory"
+        try fm.removeItem(atPath: memory)
+        try fm.createSymbolicLink(atPath: memory, withDestinationPath: base + "/config/projects/-other/memory")
+        #expect(!roots(false, memory).contains(memory + "/x.md"))
+        #expect(!roots(false, memory).contains(base + "/config/projects/-other/memory/x.md"))
+        try fm.removeItem(atPath: memory)
+        try fm.createSymbolicLink(atPath: memory, withDestinationPath: base + "/threads")
+        #expect(!roots(false, memory).contains(base + "/threads/beta.md"))
+    }
 }

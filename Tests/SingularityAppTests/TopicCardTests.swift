@@ -525,6 +525,50 @@ struct TopicCardTests {
         #expect(await inside(rig, rig.alpha, account) == false)
     }
 
+    /// Spec 2026-12-10 item 3: a project (here the Space's first, the topic's folder has none) and
+    /// a temp account folder; returns the resolved account folder and the project's memory folder.
+    private func projectAndAccount(_ rig: Rig) throws -> (account: String, memory: String) {
+        let fm = FileManager.default
+        let base = try #require(TopicCards.resolvedPath(rig.appRoot.path))
+        try fm.createDirectory(atPath: base + "/proj", withIntermediateDirectories: true)
+        let account = base + "/account"
+        let memory = account + "/projects/" + TopicReadRoots.projectSlug(base + "/proj") + "/memory"
+        for folder in [memory, account + "/projects/-other/memory"] {
+            try fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        }
+        rig.state.mutateSpace(rig.workID) { $0.projects = [Project(name: "proj", path: base + "/proj")] }
+        rig.state.setTopicSettings(spaceID: rig.workID, enabled: true, claudeFolder: account, connectors: "https://mcp.linear.app/*")
+        return (account, memory)
+    }
+
+    @Test(.timeLimit(.minutes(2))) func resolvePathAllowsTheProjectsMemory() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let (account, memory) = try projectAndAccount(rig)
+        #expect(await inside(rig, rig.alpha, memory + "/MEMORY.md") == true)
+        #expect(await inside(rig, rig.alpha, memory + "/topic.md") == true)
+        // Its transcripts and the projects folder stay closed.
+        #expect(await inside(rig, rig.alpha, memory.replacingOccurrences(of: "/memory", with: "/abc.jsonl")) == false)
+        #expect(await inside(rig, rig.alpha, account + "/projects") == false)
+        // An account folder that doesn't exist: no memory root.
+        let missing = account + "-missing"
+        let missingMemory = missing + "/projects/" + TopicReadRoots.projectSlug(rig.appRoot.path) + "/memory/MEMORY.md"
+        rig.state.setTopicSettings(spaceID: rig.workID, enabled: true, claudeFolder: missing, connectors: "https://mcp.linear.app/*")
+        #expect(await inside(rig, rig.alpha, missingMemory) == false)
+        // A Space without projects: the work folder, so no memory root either.
+        rig.state.setTopicSettings(spaceID: rig.workID, enabled: true, claudeFolder: account, connectors: "https://mcp.linear.app/*")
+        rig.state.mutateSpace(rig.workID) { $0.setProjects([]) }
+        #expect(await inside(rig, rig.alpha, memory + "/MEMORY.md") == false)
+    }
+
+    @Test(.timeLimit(.minutes(2))) func resolvePathRefusesAnotherProjectsMemory() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        let (account, _) = try projectAndAccount(rig)
+        #expect(await inside(rig, rig.alpha, account + "/projects/-other/memory/MEMORY.md") == false)
+        #expect(await inside(rig, rig.alpha, account + "/projects/-other/memory") == false)
+    }
+
     /// R-41: `topic.resolvePath` answers only `{inside}`: a link out of the cwd, a relative path,
     /// "..", a non-topic and a plugin without `topics` are all `false`; no path ever comes back.
     @Test(.timeLimit(.minutes(2))) func resolvePathAnswersOnlyInside() async throws {

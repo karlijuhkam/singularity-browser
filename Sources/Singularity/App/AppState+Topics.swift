@@ -746,8 +746,9 @@ extension AppState {
     // MARK: - A topic's agent program
 
     /// What a plugin with `topics` gets for a program it starts for `topicID`: the topic's Space,
-    /// that Space's Claude account folder (nil = the default account) and the topic folder's
-    /// project as its working folder (nil = the topic's own work folder in the plugin's data
+    /// that Space's Claude account folder (nil = the default account) and the topic's project
+    /// (`TopicRules.topicProject`: the folder's, else the Space's first) as its working folder
+    /// (nil, a Space without projects = the topic's own work folder in the plugin's data
     /// folder, R-39). Nil, so the start is refused
     /// as "not a topic", unless `topicID` is an open topic on a folder that exists, in a Space with
     /// Topics on. The plugin chooses none of it.
@@ -758,7 +759,7 @@ extension AppState {
               TopicRules.topics(in: space, threads: [thread]).contains(where: { $0.id == topicID })
         else { return nil }
         return ProgramTopicContext(spaceID: spaceID, configFolder: space.claudeConfigFolder,
-                                   workingDirectory: space.effectiveProject(ofFolder: folderID)?.path)
+                                   workingDirectory: TopicRules.topicProject(folderID: folderID, in: space)?.path)
     }
 
     /// Is the topic's heading still New Chat's "New chat HH:mm"? Only then may its agent name it.

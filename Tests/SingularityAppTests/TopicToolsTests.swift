@@ -405,6 +405,22 @@ extension AppTests {
         #expect(rig.state.terminalEnvironments[plain.id] == ["CLAUDE_CONFIG_DIR": String?.none])
     }
 
+    /// A topic whose folder has no project (Beta): its terminal starts in the Space's first project.
+    @Test func startTerminalWithoutAProjectUsesTheSpacesFirst() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let known = Set(rig.work.tabs.map(\.id))
+        let betaCaller = AgentCaller.plugin(id: TopicToolsWorkspace.id, title: TopicToolsWorkspace.title, topic: rig.beta)
+        let result = await rig.call("topic_start_terminal", ["command": "ls"], caller: betaCaller, program: Self.betaProgram)
+        #expect(result.isError != true, "got \(text(result))")
+        let tab = try #require(rig.work.tabs.first { !known.contains($0.id) })
+        #expect(tab.folderID == rig.betaFolder)
+        #expect(tab.projectID == rig.checkout.id)
+        #expect(tab.workingDirectory == "~/Developer/checkout")
+        // The folder itself still has no project.
+        #expect(rig.work.folder(rig.betaFolder)?.projectID == nil)
+    }
+
     @Test func startTerminalRateLimited() async throws {
         let rig = try await Rig()
         defer { rig.tearDown() }

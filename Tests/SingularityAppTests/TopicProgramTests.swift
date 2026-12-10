@@ -239,11 +239,10 @@ struct TopicProgramTests {
         let alpha = environment(try await finished(rig, try await start(rig, "env", topic: rig.alpha)).text)
         #expect(alpha.env["CLAUDE_CONFIG_DIR"] == home + "/claude-work")
         #expect(alpha.pwd == rig.project.path)
-        // Beta: same account; no project, so the topic's own empty work folder, never the data
-        // folder that holds every topic's conversation (R-39).
+        // Beta: same account; its folder has no project, so the Space's first one (alpha's).
         let beta = environment(try await finished(rig, try await start(rig, "env", topic: rig.beta)).text)
         #expect(beta.env["CLAUDE_CONFIG_DIR"] == home + "/claude-work")
-        #expect(beta.pwd == rig.ws.paths.pluginsDataDirectory(id).path + "/topics/" + rig.beta.uuidString.lowercased() + "/work")
+        #expect(beta.pwd == rig.project.path)
         // The plugin's own program keeps what it asked for (the Assistant's way is unchanged).
         let own = environment(try await finished(rig, try await start(rig, "env", topic: nil)).text)
         #expect(own.env["CLAUDE_CONFIG_DIR"] == "/plugin/chose/this")
@@ -252,6 +251,23 @@ struct TopicProgramTests {
         rig.state.setTopicSettings(spaceID: rig.workID, enabled: true, claudeFolder: "", connectors: "")
         let plain = environment(try await finished(rig, try await start(rig, "env", topic: rig.alpha)).text)
         #expect(plain.env["CLAUDE_CONFIG_DIR"] == nil)
+
+        // A Space without projects: the topic's own empty work folder, never the data folder that
+        // holds every topic's conversation (R-39).
+        rig.state.mutateSpace(rig.workID) { $0.setProjects([]) }
+        let bare = environment(try await finished(rig, try await start(rig, "env", topic: rig.beta)).text)
+        #expect(bare.pwd == rig.ws.paths.pluginsDataDirectory(id).path + "/topics/" + rig.beta.uuidString.lowercased() + "/work")
+    }
+
+    /// Spec 2026-12-10 item 3: a topic whose folder has no project starts in the Space's first.
+    @Test func aTopicWithNoProjectStartsInTheSpacesFirstProject() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        #expect(rig.state.topicProgramContext(rig.beta)?.workingDirectory == rig.project.path)
+        #expect(rig.state.topicProgramContext(rig.alpha)?.workingDirectory == rig.project.path)
+        rig.state.mutateSpace(rig.workID) { $0.setProjects([]) }
+        #expect(rig.state.topicProgramContext(rig.beta) != nil)
+        #expect(rig.state.topicProgramContext(rig.beta)?.workingDirectory == nil)
     }
 
     @Test func notATopicRefused() async throws {

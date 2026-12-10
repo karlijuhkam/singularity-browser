@@ -96,6 +96,27 @@ import Testing
         }
     }
 
+    /// Inside a topic's folder without a project, New Terminal starts in the fallback (the Space's
+    /// first project) instead of asking; a folder's own project still wins.
+    @Test func terminalStartUsesTheFallbackInsteadOfAsking() {
+        let f = make()
+        let docs = TerminalStart.start(directory: "~/Developer/acme-docs", projectID: f.docs.id)
+        let web = TerminalStart.start(directory: "~/Developer/acme-web", projectID: f.web.id)
+        #expect(f.space.terminalStart(inFolder: f.loose.id, alwaysAsk: false, fallback: f.docs) == docs)
+        #expect(f.space.terminalStart(inFolder: nil, alwaysAsk: false, fallback: f.docs) == docs)
+        #expect(f.space.terminalStart(inFolder: f.task.id, alwaysAsk: false, fallback: f.docs) == web)
+        // A fallback the Space doesn't have counts as none.
+        let gone = Project(name: "gone", path: "/gone")
+        #expect(f.space.terminalStart(inFolder: f.loose.id, alwaysAsk: false, fallback: gone) == .ask)
+    }
+
+    /// "New Terminal in…" still asks with a fallback.
+    @Test func newTerminalInStillAsksWithAFallback() {
+        let f = make()
+        #expect(f.space.terminalStart(inFolder: f.loose.id, alwaysAsk: true, fallback: f.docs) == .ask)
+        #expect(f.space.terminalStart(inFolder: f.task.id, alwaysAsk: true, fallback: f.docs) == .ask)
+    }
+
     @Test func ghostFolderMeansNoFolder() throws {
         var f = make()
         let ghost = UUID()

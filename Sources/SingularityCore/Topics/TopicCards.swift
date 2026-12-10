@@ -298,15 +298,20 @@ public struct TopicReadRoots: Equatable, Sendable {
         public var accountFolder: String?
         public var dataFolder: String
         public var threadsFolder: String
+        /// The cwd's per-project Claude memory, `<account>/projects/<slug>/memory` (`projectMemory`),
+        /// unresolved; nil for the work folder or an unusable account folder. A root only when it
+        /// resolves to exactly that place inside the resolved account folder.
+        public var projectMemory: String?
 
         public init(cwd: String, workInData: String?, threadFile: String?, accountFolder: String?,
-                    dataFolder: String, threadsFolder: String) {
+                    dataFolder: String, threadsFolder: String, projectMemory: String? = nil) {
             self.cwd = cwd
             self.workInData = workInData
             self.threadFile = threadFile
             self.accountFolder = accountFolder
             self.dataFolder = dataFolder
             self.threadsFolder = threadsFolder
+            self.projectMemory = projectMemory
         }
     }
 
@@ -335,9 +340,108 @@ public struct TopicReadRoots: Equatable, Sendable {
         if let account = inputs.accountFolder {
             let base = account.hasSuffix("/") ? String(account.dropLast()) : account
             allowed += accountEntries.compactMap { resolve(base + "/" + $0) }
+            // The cwd's memory (never the work folder's): only `projects/<one name>/memory`, and only
+            // when it resolves to exactly that place, so a link there (to another project's memory,
+            // to the threads folder) is no root. Other projects, transcripts and `projects` stay closed.
+            if inputs.workInData == nil, let memory = inputs.projectMemory, memory.hasPrefix(base + "/projects/"),
+               let resolvedAccount = resolve(base) {
+                let rest = memory.dropFirst(base.count + "/projects/".count)
+                let parts = rest.split(separator: "/", omittingEmptySubsequences: false)
+                if parts.count == 2, parts[1] == "memory", !parts[0].isEmpty, parts[0] != ".", parts[0] != "..",
+                   let resolved = resolve(memory),
+                   resolved == (resolvedAccount == "/" ? "" : resolvedAccount) + "/projects/" + rest {
+                    allowed.append(resolved)
+                }
+            }
         }
         let closed = [data, resolve(inputs.threadsFolder), inputs.accountFolder.flatMap(resolve)].compactMap { $0 }
         return TopicReadRoots(allowed: allowed, closed: closed)
+    }
+
+    // MARK: - The cwd's project memory (spec 2026-12-10 item 3; spike Q9, Q10)
+
+    /// Claude Code's folder name for a path under `<account>/projects/` (spike Q10): every UTF-16
+    /// code unit outside [A-Za-z0-9] becomes "-" (so "ä" one, an emoji two; never normalised).
+    /// Longer than 200: its first 200, then "-" and the base-36 of the absolute Java-style hash of
+    /// the path itself (`h = (h << 5) - h + unit | 0`).
+    public static func projectSlug(_ path: String) -> String {
+        let units = path.utf16
+        let slug = String(String.UnicodeScalarView(units.map { unit -> Unicode.Scalar in
+            let ascii = (0x30...0x39).contains(unit) || (0x41...0x5A).contains(unit) || (0x61...0x7A).contains(unit)
+            return ascii ? Unicode.Scalar(UInt8(unit)) : "-"
+        }))
+        guard units.count > 200 else { return slug }
+        var hash: Int32 = 0
+        for unit in units { hash = (hash &<< 5) &- hash &+ Int32(unit) }
+        return String(slug.prefix(200)) + "-" + base36Magnitude(hash)
+    }
+
+    /// `Math.abs(h).toString(36)`: the magnitude, so Int32.min is 2147483648 (abs would trap).
+    public static func base36Magnitude(_ value: Int32) -> String {
+        String(value.magnitude, radix: 36)
+    }
+
+    /// The folder Claude Code keys a cwd's memory by (spike Q9): the canonical git root of
+    /// `resolvedCwd` (already symlink-free), else `resolvedCwd` itself. Read from files only, no
+    /// `git`: walking up, the first folder with a `.git`. A `.git` folder: that folder. A `.git`
+    /// file naming `<main>/.git/worktrees/<name>` (a linked worktree) whose `gitdir` file points
+    /// back at this `.git`: `<main>`, the main worktree's root. Any other `.git` file (a planted
+    /// one, a submodule): the folder that holds it.
+    public static func memoryKeyFolder(resolvedCwd: String) -> String {
+        let fm = FileManager.default
+        var folder = resolvedCwd
+        while true {
+            let dotGit = (folder == "/" ? "" : folder) + "/.git"
+            var isDirectory: ObjCBool = false
+            if fm.fileExists(atPath: dotGit, isDirectory: &isDirectory) {
+                if isDirectory.boolValue { return folder }
+                return linkedWorktreeMain(dotGit: dotGit, folder: folder) ?? folder
+            }
+            guard folder != "/", !folder.isEmpty else { return resolvedCwd }
+            let parent = (folder as NSString).deletingLastPathComponent
+            folder = parent.isEmpty ? "/" : parent
+        }
+    }
+
+    /// `<main>` for a linked worktree's `.git` file, nil for anything else.
+    private static func linkedWorktreeMain(dotGit: String, folder: String) -> String? {
+        guard let gitdir = pointer(in: dotGit, prefix: "gitdir:", relativeTo: folder) else { return nil }
+        let parts = gitdir.split(separator: "/")
+        guard parts.count >= 4, parts[parts.count - 3] == ".git", parts[parts.count - 2] == "worktrees" else { return nil }
+        let main = "/" + parts.dropLast(3).joined(separator: "/")
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: (main == "/" ? "" : main) + "/.git", isDirectory: &isDirectory),
+              isDirectory.boolValue,
+              // The worktree's own record must name this `.git`: anyone can write a `.git` file.
+              let back = pointer(in: gitdir + "/gitdir", prefix: nil, relativeTo: gitdir),
+              back == TopicCards.resolvedPath(dotGit) else { return nil }
+        return main
+    }
+
+    /// The path a small git pointer file holds (`gitdir: <path>`, or the whole first line), made
+    /// absolute against `relativeTo`, tidied and resolved; nil when unreadable or odd.
+    private static func pointer(in file: String, prefix: String?, relativeTo base: String) -> String? {
+        guard let handle = FileHandle(forReadingAtPath: file) else { return nil }
+        defer { try? handle.close() }
+        guard let data = try? handle.read(upToCount: 4096), let text = String(data: data, encoding: .utf8),
+              var line = text.split(whereSeparator: \.isNewline).first.map(String.init) else { return nil }
+        if let prefix {
+            guard line.hasPrefix(prefix) else { return nil }
+            line = String(line.dropFirst(prefix.count))
+        }
+        line = line.trimmingCharacters(in: .whitespaces)
+        guard !line.isEmpty, !line.contains("\0") else { return nil }
+        let absolute = line.hasPrefix("/") ? line : (base == "/" ? "" : base) + "/" + line
+        return TopicCards.resolvedPath(URL(filePath: absolute).standardized.path)
+    }
+
+    /// `<account>/projects/<slug>/memory` for a topic agent started in `cwd` (as given; resolved
+    /// here, symlinks followed): the slug of `memoryKeyFolder`. Nil when `cwd` can't be resolved.
+    /// Touches the disk.
+    public static func projectMemory(account: String, cwd: String) -> String? {
+        guard let resolved = TopicCards.resolvedPath(cwd) else { return nil }
+        let base = account.hasSuffix("/") ? String(account.dropLast()) : account
+        return base + "/projects/" + projectSlug(memoryKeyFolder(resolvedCwd: resolved)) + "/memory"
     }
 
     /// Whether `path`, already resolved, is inside a root and, for every closed folder it is in,

@@ -439,6 +439,47 @@ extension AppTests {
         #expect(!f.state.showsClassicTopic(in: nil))
     }
 
+    /// Spec 2026-12-10 item 3: New Terminal inside a topic whose folder has no project starts in
+    /// the Space's first project without the picker; "New Terminal in…" still asks; outside a topic
+    /// a folder without a project still asks.
+    @Test func newTerminalInATopicWithoutAProjectDoesNotAsk() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let web = Project(name: "web", path: "~/web"), api = Project(name: "api", path: "~/api")
+        f.state.mutateSpace(f.workID) { $0.projects = [web, api] }
+        let topics = try await writeTopics(f)
+        #expect(f.state.enterTopic(topics.alpha, in: nil) == .entered)
+        func newest(_ action: () -> Void) throws -> BrowserTab {
+            let before = Set(f.work.tabs.map(\.id))
+            action()
+            return try #require(f.work.tabs.first { !before.contains($0.id) })
+        }
+        let terminal = try newest { f.state.openTerminal() }
+        #expect(f.state.palette == nil)
+        #expect(terminal.folderID == f.alphaID)
+        #expect(terminal.projectID == web.id)
+        #expect(terminal.workingDirectory == "~/web")
+        // The folder is not given the project.
+        #expect(f.work.folder(f.alphaID)?.projectID == nil)
+        // New Terminal in… always asks.
+        f.state.openTerminalChoosingProject()
+        #expect(f.state.palette != nil)
+        f.state.palette = nil
+        // A folder in no topic still asks.
+        let gamma = Folder(name: "Gamma")
+        let loose = BrowserTab.web(URL(string: "about:blank")!, title: "g1")
+        f.state.mutateSpace(f.workID) { space in
+            space.folders.append(gamma)
+            space.append(loose)
+            space.moveTab(loose.id, to: .folder(gamma.id))
+        }
+        f.state.selectTab(loose.id)
+        #expect(!f.state.showsClassicTopic(in: nil))
+        f.state.openTerminal()
+        #expect(f.state.palette == .newTerminalIn(folderID: gamma.id, adoptForFolder: true))
+        f.state.palette = nil
+    }
+
     /// Moving the selected tab of a classic window into a topic's folder (Move to Folder, a drag)
     /// makes it that topic's item: the window shows the topic with it on the stage.
     @Test func movingTheSelectedTabIntoATopicShowsTheTopic() async throws {
