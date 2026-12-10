@@ -227,6 +227,7 @@ private struct AddressRow: View {
 
 private struct TabList: View {
     @Environment(AppState.self) private var state
+    @Environment(\.browserWindowID) private var windowID
     let space: Space
     /// True while a tab, a split's row or a folder is being dragged (from the sidebar or a pane
     /// header): any `TabDragSession`.
@@ -284,11 +285,17 @@ private struct TabList: View {
         // A right-click on the list's empty space (or a section title). Tab and folder rows have
         // their own `.contextMenu`, which wins over this one. Not `contextMenu(forSelectionType:)`:
         // on empty space it asked AppKit for the row view of row -1, which threw and crashed the
-        // test `aRightClickOnEmptySpaceOffersNewTabTerminalAndNote`.
+        // test `aRightClickOnEmptySpaceOffersNewTabTerminalNoteFolderAndChat`.
         .contextMenu {
             Button("New Tab") { state.openHome() }
             Button("New Terminal") { state.openTerminal() }
             Button("New Note") { state.newNote() }
+            Divider()
+            Button("New Folder…") { state.promptNewFolder() }
+            // A topic (an untitled "New chat HH:mm"), only while the Space has Topics on.
+            if state.newChatAvailable(in: windowID) {
+                Button("New Chat") { state.newChat(in: windowID) }
+            }
         }
         // No `onMove` on any of these ForEach: a drag SwiftUI takes for its own reorder can't
         // leave its section (it refuses every other place). Each move, also within a section,

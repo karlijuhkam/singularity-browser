@@ -386,19 +386,24 @@ extension AppTests {
         return []
     }
 
-    @Test func aRightClickOnEmptySpaceOffersNewTabTerminalAndNote() async throws {
+    @Test func aRightClickOnEmptySpaceOffersNewTabTerminalNoteFolderAndChat() async throws {
         let f = try await make()
         defer { finish(f) }
         let lastRow = f.outline.rect(ofRow: f.outline.numberOfRows - 1)
         let below = NSPoint(x: lastRow.midX, y: lastRow.maxY + 40)
         #expect(f.outline.bounds.contains(below))
         #expect(f.outline.row(at: below) == -1)
-        #expect(try menuTitles(f, at: below) == ["New Tab", "New Terminal", "New Note"])
+        #expect(try menuTitles(f, at: below) == ["New Tab", "New Terminal", "New Note", "New Folder…"])
         // A section's title (row 4, "Tabs") is no tab either.
         let title = f.outline.rect(ofRow: 4)
-        #expect(try menuTitles(f, at: NSPoint(x: title.midX, y: title.midY)) == ["New Tab", "New Terminal", "New Note"])
+        #expect(try menuTitles(f, at: NSPoint(x: title.midX, y: title.midY)) == ["New Tab", "New Terminal", "New Note", "New Folder…"])
 
-        // A tab's row keeps its own menu, without these three.
+        // With Topics on, it also offers New Chat (a new topic).
+        f.state.mutateSpace(f.state.selectedSpaceID!) { $0.topicsEnabled = true }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(try menuTitles(f, at: below) == ["New Tab", "New Terminal", "New Note", "New Folder…", "New Chat"])
+
+        // A tab's row keeps its own menu, without these.
         let tabRow = f.outline.rect(ofRow: 5)
         let titles = try menuTitles(f, at: NSPoint(x: tabRow.midX, y: tabRow.midY))
         #expect(titles.contains("Move to Folder"))
