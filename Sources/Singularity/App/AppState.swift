@@ -402,6 +402,7 @@ final class AppState {
         inbox.onBoardChange = { [weak self] tabID, before, after in
             self?.terminalBoardChanged(tabID: tabID, before: before, after: after)
         }
+        inbox.onWentToTerminal = { [weak self] tabID in self?.wentToTopicTerminal(tabID) }
         plugins.topicIsShown = { [weak self] topic in self?.topicIsShownInAnyWindow(topic) ?? false }
         plugins.topicRequestHandler = { [weak self] id, name, fields in
             await self?.answerTopicRequest(pluginID: id, name: name, fields: fields)

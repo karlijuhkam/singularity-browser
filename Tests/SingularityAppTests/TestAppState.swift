@@ -59,6 +59,11 @@ enum TestAppState {
         state.artifacts.stopAll()
         state.threads.stop()
         state.captureHotKey.stop()
+        // The topic checks' scheduled tasks hold the state weakly, but would still wake up later.
+        state.topicRefreshCheck?.cancel()
+        state.topicRefreshCheck = nil
+        state.topicTerminalCheck?.cancel()
+        state.topicTerminalCheck = nil
     }
 
     private struct OutsideTheTestFolder: Error, CustomStringConvertible {

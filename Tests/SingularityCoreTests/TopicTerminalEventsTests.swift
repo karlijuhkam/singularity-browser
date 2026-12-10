@@ -45,7 +45,10 @@ import Testing
         var gate = TopicTerminalEventGate()
         let tab = UUID()
         gate.offer(topic: UUID(), tabID: tab, state: .done, now: t0)
-        gate.withdraw(tabID: tab)
+        let first = gate.withdraw(tabID: tab)
+        let second = gate.withdraw(tabID: tab)
+        #expect(first)
+        #expect(!second)   // nothing was waiting any more
         #expect(gate.due(now: t0 + 60).send.isEmpty)
         #expect(gate.nextDeadline == nil)
     }

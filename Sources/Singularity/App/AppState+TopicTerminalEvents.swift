@@ -21,11 +21,15 @@ extension AppState {
         return nil
     }
 
-    /// The inbox's board row of a terminal changed (`InboxCenter.onBoardChange`). Working again (or
-    /// the row gone) withdraws a waiting change; a move into done or "needs you" in a heard
-    /// terminal is offered to the gate. Any other change (idle, say) leaves a waiting one alone.
+    /// The inbox's board row of a terminal changed (`InboxCenter.onBoardChange`). Working again, the
+    /// row gone, or the owner looking at the terminal right now (the inbox's own "looked at":
+    /// app active, window key, tab on screen) withdraws a waiting change and offers none; a move
+    /// into done or "needs you" in a heard terminal is offered to the gate. Any other change (idle,
+    /// say) leaves a waiting one alone.
     func terminalBoardChanged(tabID: UUID, before: TerminalBoard.Row?, after: TerminalBoard.Row?) {
-        if after == nil || after?.state == .working {
+        let lookedAt = InboxRules.isLookedAt(appIsActive: inbox.appIsActive(), windowIsKey: inbox.windowIsKey(),
+                                             tabIsOnScreen: isTabOnScreen(tabID))
+        if after == nil || after?.state == .working || lookedAt {
             topicTerminalGate.withdraw(tabID: tabID)
             scheduleTopicTerminalCheck()
             return
@@ -34,6 +38,13 @@ extension AppState {
               let topic = topicHearing(tabID: tabID) else { return }
         topicTerminalGate.offer(topic: topic, tabID: tabID, state: state, now: threads.now())
         scheduleTopicTerminalCheck()
+    }
+
+    /// The owner went to this terminal (`InboxCenter.onWentToTerminal`: selected it, its split or
+    /// Space, clicked or typed in it): a change waiting for its agent is withdrawn, they saw it.
+    /// Called on every keystroke in a terminal, so nothing is rescheduled unless one was waiting.
+    func wentToTopicTerminal(_ tabID: UUID) {
+        if topicTerminalGate.withdraw(tabID: tabID) { scheduleTopicTerminalCheck() }
     }
 
     /// Sends the changes that were quiet long enough, each only if the same topic still hears the

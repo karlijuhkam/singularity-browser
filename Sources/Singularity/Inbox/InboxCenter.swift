@@ -71,6 +71,9 @@ final class InboxCenter {
     /// A terminal's board row changed (only then): the app tells a topic agent that hears it
     /// (`AppState.terminalBoardChanged`).
     @ObservationIgnored var onBoardChange: (_ tabID: UUID, _ before: TerminalBoard.Row?, _ after: TerminalBoard.Row?) -> Void = { _, _, _ in }
+    /// The owner went to a terminal (`wentToTerminal`, every call): the app withdraws a change still
+    /// waiting for a topic agent (`AppState.wentToTopicTerminal`).
+    @ObservationIgnored var onWentToTerminal: (_ tabID: UUID) -> Void = { _ in }
     /// A browser approval arrived while Singularity is in the background: bounce the Dock icon
     /// once, as the approval sheet did. Tests replace it.
     @ObservationIgnored var requestAttention: () -> Void = { NSApp.requestUserAttention(.informationalRequest) }
@@ -202,6 +205,7 @@ final class InboxCenter {
     /// or clicked or typed in it. Its waiting/done entry and held requests go; approvals stay.
     /// Called on every keystroke in a terminal, so it returns at once when there is nothing.
     func wentToTerminal(_ tabID: UUID) {
+        onWentToTerminal(tabID)
         if favoriteUnseen[tabID] != nil { favoriteUnseen[tabID] = nil }
         dropWaitingSiteWrite(tabID)
         guard inbox.entries.contains(where: { $0.tabID == tabID && !Self.isApproval($0) }) else { return }

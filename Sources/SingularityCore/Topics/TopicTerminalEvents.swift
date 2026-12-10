@@ -85,9 +85,12 @@ public struct TopicTerminalEventGate: Sendable {
         pending[tabID] = Pending(topic: topic, state: state, deadline: now.addingTimeInterval(TopicTerminalEvents.quiet))
     }
 
-    /// The tab's change no longer matters (it was looked at, answered or closed).
-    public mutating func withdraw(tabID: UUID) {
-        pending[tabID] = nil
+    /// The tab's change no longer matters: its terminal works again, its board row is gone (the tab
+    /// closed or its program ended), or the owner went to the tab or is looking at it. Whether one
+    /// was waiting.
+    @discardableResult
+    public mutating func withdraw(tabID: UUID) -> Bool {
+        pending.removeValue(forKey: tabID) != nil
     }
 
     /// The changes that have been quiet long enough, oldest first, removed from the gate. Those over

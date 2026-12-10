@@ -138,7 +138,6 @@ struct TopicTerminalEventTests {
     }
 
     private func finish(_ rig: Rig) {
-        rig.state.topicTerminalCheck?.cancel()
         rig.manager.terminateAll()
         TestAppState.shutDown(rig.state)
         try? FileManager.default.removeItem(at: rig.appRoot)
@@ -247,6 +246,51 @@ struct TopicTerminalEventTests {
         #expect(rig.state.topicHearing(tabID: rig.alphaTerm) == nil)
         check(rig, at: 30)
         #expect(terminalEvents(rig).isEmpty)
+    }
+
+    /// The owner is looking at the terminal when it finishes: the agent isn't told, and (the inbox's
+    /// own rule) no entry is made, so there is no banner to miss either.
+    @Test func lookedAtTerminalSendsNothing() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        rig.state.selectTab(rig.alphaTerm)
+        rig.state.inbox.appIsActive = { true }
+        rig.state.inbox.windowIsKey = { true }
+        #expect(rig.state.isTabOnScreen(rig.alphaTerm))
+        signal(rig, record(.working), tab: rig.alphaTerm)
+        signal(rig, record(.done), tab: rig.alphaTerm)
+        #expect(!rig.state.inbox.inbox.entries.contains { $0.tabID == rig.alphaTerm })
+        check(rig, at: 60)
+        #expect(terminalEvents(rig).isEmpty)
+        // The same terminal while nobody looks: told.
+        rig.state.inbox.appIsActive = { false }
+        signal(rig, record(.working), tab: rig.alphaTerm)
+        signal(rig, record(.blocked, .permission), tab: rig.alphaTerm)
+        check(rig, at: 120)
+        #expect(terminalEvents(rig).map(\.note) == [note(rig.alphaTerm, .needsYou)])
+    }
+
+    /// A change waits its 30 s; the owner goes to the terminal meanwhile: nothing is sent.
+    @Test func goingToTheTerminalWithdraws() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        signal(rig, record(.done), tab: rig.alphaTerm)
+        rig.log.move(to: 10)
+        rig.state.inbox.wentToTerminal(rig.alphaTerm)
+        check(rig, at: 60)
+        #expect(terminalEvents(rig).isEmpty)
+        #expect(rig.state.topicTerminalGate.nextDeadline == nil)
+    }
+
+    /// Quitting cancels the scheduled check, as it does the refresh's: nothing runs after the quit.
+    @Test func quitCancelsTheCheck() async throws {
+        let rig = try await makeRig()
+        defer { finish(rig) }
+        signal(rig, record(.done), tab: rig.alphaTerm)
+        let scheduled = try #require(rig.state.topicTerminalCheck)
+        rig.state.threadsWillQuit()
+        #expect(scheduled.isCancelled)
+        #expect(rig.state.topicTerminalCheck == nil)
     }
 
     @Test func heardDoneHasNoBanner() async throws {

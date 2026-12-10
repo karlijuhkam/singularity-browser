@@ -329,6 +329,8 @@ extension AppState {
         leaveTimer = nil
         topicRefreshCheck?.cancel()
         topicRefreshCheck = nil
+        topicTerminalCheck?.cancel()
+        topicTerminalCheck = nil
         let due = leaveMachine.handle(.quit, now: threads.now())
         writeLeaveNotes(due, synchronously: true)
     }
