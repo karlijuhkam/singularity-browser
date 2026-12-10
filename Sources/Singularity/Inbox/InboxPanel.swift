@@ -160,7 +160,10 @@ final class InboxPanelController {
         let content = InboxPanelContent(center: center) { [weak self] height in
             self?.contentHeightChanged(height)
         }
-        let hosting = FirstClickHostingView(rootView: content)
+        // The panel is its own window, outside the main window's SwiftUI tree, so the app state
+        // must be handed down here: a favorite's card draws its icon with `TabIcon`, which reads
+        // it from the environment (0.27.0 and 0.27.1 stopped when the panel showed one).
+        let hosting = FirstClickHostingView(rootView: content.environment(center.state))
         // The panel's size is set here (layoutPanel), not by the SwiftUI content.
         hosting.sizingOptions = []
         hosting.frame = background.bounds

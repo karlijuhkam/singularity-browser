@@ -67,7 +67,9 @@ extension TabRow {
 
 /// A tab's icon: favicon for web pages, a symbol for terminals, artifacts and plugin pages.
 struct TabIcon: View {
-    @Environment(AppState.self) private var state
+    /// Optional: drawn in a window whose host forgot to hand the state down, the icon falls back to
+    /// a symbol instead of stopping the app.
+    @Environment(AppState.self) private var state: AppState?
     let tab: BrowserTab
     let space: Space
 
@@ -82,14 +84,14 @@ struct TabIcon: View {
             Image(systemName: "house")
                 .foregroundStyle(.secondary)
         } else if tab.isArtifact {
-            let isMissing = state.missingArtifactTabs.contains(tab.id)
+            let isMissing = state?.missingArtifactTabs.contains(tab.id) ?? false
             Image(systemName: isMissing ? "questionmark.square.dashed" : "doc.richtext")
                 .foregroundStyle(isMissing ? .tertiary : .secondary)
         } else if tab.isTerminal {
-            let session = state.terminals.existingSession(tab.id)
+            let session = state?.terminals.existingSession(tab.id)
             Image(systemName: session?.foregroundProgram != nil ? "terminal.fill" : "terminal")
                 .foregroundStyle(session?.isRunning == false ? .tertiary : .secondary)
-        } else if let host = tab.url?.host(), let image = state.favicons.image(slug: space.slug, host: host) {
+        } else if let host = tab.url?.host(), let image = state?.favicons.image(slug: space.slug, host: host) {
             Image(nsImage: image)
                 .resizable()
                 .interpolation(.high)
