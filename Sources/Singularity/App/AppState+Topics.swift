@@ -127,6 +127,14 @@ extension AppState {
         space.sidebarEntries(in: section, hiding: classicHiddenFolderIDs(in: space))
     }
 
+    /// May folder `folderID` move to `section` (`TopicRules.folderMoveAllowed`)? The one rule for
+    /// the drop, the menu's items and `moveFolder`. With Topics off too: a former topic's folder is
+    /// drawn as an ordinary one then, but topics never nest when Topics comes back on, so it keeps
+    /// its place and its menu items are disabled.
+    func mayMoveFolder(_ folderID: UUID, to section: SidebarSection, in space: Space) -> Bool {
+        TopicRules.folderMoveAllowed(folderID, to: section, space: space, topicFolders: topicFolderIDs(in: space))
+    }
+
     /// The folders the folder menu's "Move Folder to" offers for `folderID`: every folder it may go
     /// into (`TopicRules.folderMoveAllowed`), so never itself, a folder inside it, or a topic's
     /// folder or one inside it. Tree order, with depth.

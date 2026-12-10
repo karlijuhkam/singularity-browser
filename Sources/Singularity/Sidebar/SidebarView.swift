@@ -572,10 +572,11 @@ private struct FolderGroup: View {
                         let topLevel = space.childFolders(of: nil).contains { $0.id == folder.id }
                         let section = folder.place?.section ?? .pinned
                         Section("Top Level") {
+                            // Off, too, for a folder that may not move (a former topic's with Topics off).
                             Button("Pinned") { state.moveFolder(folder.id, to: .pinned, atRow: .max) }
-                                .disabled(topLevel && section == .pinned)
+                                .disabled((topLevel && section == .pinned) || !state.mayMoveFolder(folder.id, to: .pinned, in: space))
                             Button("Tabs") { state.moveFolder(folder.id, to: .open, atRow: .max) }
-                                .disabled(topLevel && section == .open)
+                                .disabled((topLevel && section == .open) || !state.mayMoveFolder(folder.id, to: .open, in: space))
                         }
                         // Not into itself, a folder inside it, or a topic's folder.
                         let targets = state.folderMoveTargets(for: folder.id, in: space)

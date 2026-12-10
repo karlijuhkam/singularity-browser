@@ -160,6 +160,33 @@ extension AppTests {
         #expect(targets == [other.id])
     }
 
+    /// Final review, Minor 2: with Topics off a topic's folder is drawn as an ordinary folder, but
+    /// topics still never nest (the rule holds for when Topics comes back on), so its moves stay
+    /// refused; the menu's items say so by being disabled (`mayMoveFolder`) instead of doing nothing.
+    @Test func aTopicsFolderWithTopicsOffKeepsItsPlaceAndItsMenuItemsAreOff() async throws {
+        let topicFolder = Folder(name: "T")
+        let other = Folder(name: "Other")
+        let f = try make { s in
+            s.append(page("Loose"))
+            s.folders = [topicFolder, other]
+        }
+        defer { finish(f) }
+        try await makeTopic(f, on: topicFolder.id, name: "T")
+        f.state.mutateSpace(f.spaceID) { $0.topicsEnabled = false }
+        #expect(f.state.mayMoveFolder(topicFolder.id, to: .pinned, in: f.space) == false)
+        #expect(f.state.mayMoveFolder(topicFolder.id, to: .open, in: f.space) == false)
+        #expect(f.state.mayMoveFolder(topicFolder.id, to: .folder(other.id), in: f.space) == false)
+        #expect(f.state.folderMoveTargets(for: topicFolder.id, in: f.space).isEmpty)
+        let before = f.space.folders
+        f.state.moveFolder(topicFolder.id, to: .open, atRow: .max)
+        f.state.moveFolder(topicFolder.id, into: other.id)
+        #expect(f.space.folders == before)
+        // An ordinary folder still moves.
+        #expect(f.state.mayMoveFolder(other.id, to: .open, in: f.space))
+        f.state.moveFolder(other.id, to: .open, atRow: .max)
+        #expect(f.space.folders.first { $0.id == other.id }?.place?.section == .open)
+    }
+
     @Test func aFolderIsNoFavorite() throws {
         let folder = Folder(name: "F")
         let f = try make { s in

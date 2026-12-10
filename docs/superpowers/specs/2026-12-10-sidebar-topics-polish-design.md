@@ -253,7 +253,8 @@ This section overrides the design above where they differ. The plan is
   menu (Move Folder to: "Top Level" Pinned / Tabs, then folders). A topic's folder, or a folder
   inside one, never moves, and no folder moves into a topic's folder or a folder inside one. A folder
   that holds a topic's may move and be moved into: the topic goes along and still nests in no topic
-  (`TopicRules.folderMoveAllowed`).
+  (`TopicRules.folderMoveAllowed`). This holds with Topics off too, where a topic's folder is drawn as
+  an ordinary one: it keeps its place, and its menu's Pinned and Tabs are disabled (`mayMoveFolder`).
 - **Pin and Move to Folder.** Pin lands at the end of Pinned, after its folders. Remove from Folder
   and "Top Level" land at the end of Tabs. The brief was silent; a pinned tab may sit below folders and
   the owner can drag it.

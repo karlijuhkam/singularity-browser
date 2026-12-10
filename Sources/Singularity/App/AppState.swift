@@ -1601,7 +1601,7 @@ final class AppState {
     /// never into itself or a folder inside it, never into, out of or with a topic's folder.
     func moveFolder(_ folderID: UUID, to section: SidebarSection, atRow row: Int) {
         guard let spaceID = selectedSpaceID, let space = space(spaceID),
-              TopicRules.folderMoveAllowed(folderID, to: section, space: space, topicFolders: topicFolderIDs(in: space))
+              mayMoveFolder(folderID, to: section, in: space)
         else { return }
         let hidden = classicHiddenFolderIDs(in: space)
         mutateSpace(spaceID) { $0.moveFolder(folderID, to: section, atRow: row, hiding: hidden) }
