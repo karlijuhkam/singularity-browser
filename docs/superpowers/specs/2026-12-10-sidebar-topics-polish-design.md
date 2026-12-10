@@ -228,3 +228,117 @@ project knows.
 - Make Topic from a real terminal running Claude Code.
 - A topic agent answering a gwb question from memory.
 - Queue and Send now with a real `claude`.
+
+## As built
+
+This section overrides the design above where they differ. The plan is
+`docs/superpowers/plans/2026-12-10-sidebar-topics-polish.md`; the spike's result is
+`docs/superpowers/specs/2026-12-10-sidebar-topics-polish-spike-result.md`.
+
+### Folders (items 2 and 6)
+
+- **Storage.** `Folder.place` (`FolderPlace`: a section, `pinned` or `open`, and `after`, the tab or
+  folder it follows) in `space.json`. A nil `place` draws at the end of Pinned. There is no decode
+  migration and no file is rewritten. An older build ignores the key and draws the folder with the
+  tabs, in `folders` order. An unreadable `place` reads as nil instead of failing the whole file.
+- **Folders migrate to the end of Pinned**, not the top (owner's ruling; the spec's own reason, "closest
+  to where they are drawn today", points there). The cost is that the owner drags them.
+- **One order.** `SidebarEntry` (`.item`, `.folder`) merges a section's rows and top-level folders.
+  `tabsInSidebarOrder` follows the drawn order, so a split's tabs now sit together at its row in ⌃Tab,
+  a closed tab's neighbour, the topic strip and `list_tabs` (they were apart before).
+- **Moves name drawn rows.** `moveTab`, `moveSplit` and `moveFolder(_:to:atRow:hiding:)` count drawn
+  entries, with the topics' folders hidden in classic. Dropping a row on its own gap moves nothing.
+- **Folders in the sidebar.** The header's `SidebarDragHandle` takes the click and the drag. Folders move
+  by drop (Pinned, Tabs, between rows, into another folder: before a child folder, or last) and by the
+  menu (Move Folder to: "Top Level" Pinned / Tabs, then folders). A topic's folder, or one that holds a
+  topic's, is refused both ways (`TopicRules.folderMoveAllowed`).
+- **Pin and Move to Folder.** Pin lands at the end of Pinned, after its folders. Remove from Folder
+  and "Top Level" land at the end of Tabs. The brief was silent; a pinned tab may sit below folders and
+  the owner can drag it.
+
+### Make Topic from a tab (item 1)
+
+- On a tab's context menu (also a split's chip, which moves the whole split) after Remove from Folder.
+  The folder is named from the title as the owner sees it, so an untitled terminal is "Terminal".
+- It goes at the tab's row when the row order supports it. **Inside a folder it lands last among that
+  folder's child folders**, because folders draw before tabs there (accepted, cosmetic).
+- A split's project comes from the right-clicked tab. When the topic can't be made, the Space is put
+  back as it was.
+
+### Closing a topic's tabs (item 4)
+
+- A pill's ✕ shows on hover, and its context menu has Close and, for a one-off, Keep. The stage moves
+  to the pill at the right, else the left (`TopicRules.stageAfterClosing`). The agent's own close
+  keeps the old rule. There is no tab undo in the app, so the spec's "undo works as for any tab" had
+  nothing to build.
+
+### The topic agent's project (item 3)
+
+- **The spike's answers** (the result file has every run): project settings widen the agent. Allow
+  rules and `additionalDirectories` skip `canUseTool`; the project's `env` reaches the door and every
+  program, and nothing removes it. `permissionMode`, MCP, hooks and local settings held. Memory
+  `MEMORY.md` loads under `["user"]` alone, keyed by the git root's path (a linked worktree uses its
+  main checkout). A session resumes across folders. Skills through a `plugins` entry bring
+  `allowed-tools`, which widens reads.
+- **The ruling, route F:** no project settings. The plugin keeps `settingSources: ["user"]`. The
+  project's `CLAUDE.md` comes through the new `singularity.topic.projectFiles`, and only the
+  instructions are appended to the system prompt, each wrapped as untrusted text. Memory: `MEMORY.md`
+  loads by itself, and the other memory files are read on demand through a new read root,
+  `<account>/projects/<key>/memory`. Nothing is appended for them.
+- **Known limits (tell the owner).** Project skills are left out. A linked `.claude` folder is left out
+  (for example goworkabit-web's), so its `.claude/CLAUDE.md` is missing; the root `CLAUDE.md` loads.
+- **Where a topic starts.** The folder's project, else the Space's first project, else the work folder.
+  **Topics that had no folder project now resume in the Space's first project**, not their work
+  folder. A terminal started inside a topic without a project goes to that project without asking.
+- **The spike's side effects.** It left 11 empty `memory/` folders under `~/.claude-gwb/projects` (listed
+  in the result file) and no change to any setting or repository.
+
+### Queue and Send now (item 5)
+
+- Messages sent while the agent answers are queued (shown as "Queued" bubbles with a ✕) and go as one
+  message when the turn ends. **Stop keeps the queue**, also through its 5 s fallback, and the next send
+  carries it. A start the app refused keeps it too. Only New Chat, an idle stop, an error that ends the
+  program and making room clear it. (Owner's ruling: cost, a stale queue after a crash-stop, which the
+  owner can clear with ✕.)
+- **Send now** stops the turn and sends the queue and the draft as one message. Until it goes, it shows
+  as a "Sending…" bubble. A Stop in between puts the text back first in the queue.
+- A queue that survives a quiet turn's error or a failed resume is re-sent with its message.
+- The plugin is at version 0.4.0, so an installed copy is offered the update
+  (`BundledPlugins.updateOffer` compares the version).
+
+### Deviations from the spec and plan
+
+- Folders to the end of Pinned, not the top (above).
+- No decode migration (above).
+- The topic agent loads no project settings and no project skills; it appends only the project's
+  `CLAUDE.md` (route F; see the spike result).
+- Memory is not appended. Claude Code loads `MEMORY.md` and the rest is read on demand.
+- Project text is wrapped as untrusted and `<` `>` become `‹` `›`, so code samples in a `CLAUDE.md` show
+  those marks.
+- `tabsInSidebarOrder` now calls `sidebarItems` (through `itemsInDrawnOrder`); the plan forbade only a
+  cycle, and there is none.
+- Stop keeps the queue (the plan said Stop clears it).
+
+### Parked minors
+
+- Folders: a hidden folder move returns true; a no-op drop may shuffle tab slots; `deleteFolder` on a
+  folder with no place gives its children fixed anchors; a rare cross-section split dissolve sends a
+  folder to the section's end.
+- Topics: worktree detection is by path shape, not `commondir` (it fails closed); the `.git` symlink is
+  not followed; the memory read root has a stat/open race (documented); main-actor disk reads in
+  `resolvePath`; the app sends up to 512 KB of memory text that the plugin drops.
+- Queue: a Send now text can be dropped on a failed resume though the queue is kept; a restored joined
+  entry plus a later draft can exceed the length limit; the quiet-turn page test is vacuous.
+- Pills grow on hover, and the ✕ is hover-only.
+
+### Not tried by hand
+
+- Dragging folders in the real app (a real header drag and click, not the tests' drop calls).
+- Make Topic from a real terminal running Claude Code, and the menu item in the running app (the
+  SwiftUI context menu inherits the row's environment).
+- The pill's ✕ and Keep on hover, and its Close menu.
+- A real `claude` honouring the appended system prompt.
+- A topic agent answering a gwb question from memory: the gwb topic actually seeing its `CLAUDE.md`
+  and memory.
+- Queue and Send now with a real `claude`: the queued and "Sending…" bubbles and Send now in the running
+  app.
