@@ -228,7 +228,8 @@ private struct AddressRow: View {
 private struct TabList: View {
     @Environment(AppState.self) private var state
     let space: Space
-    /// True while a tab is being dragged (from the sidebar or a pane header).
+    /// True while a tab, a split's row or a folder is being dragged (from the sidebar or a pane
+    /// header): any `TabDragSession`.
     @State private var isDraggingTab = false
 
     var body: some View {
@@ -242,14 +243,19 @@ private struct TabList: View {
         )
 
         List(selection: selection) {
-            let pinned = space.sidebarItems(in: .pinned)
-            // With nothing pinned, the section is there only while a tab is dragged, to drop it on.
-            // (It must be a row of the List: AppKit hands a drop to the List under the pointer, so
-            // an overlay on top of it never gets one.)
+            // Pinned and Tabs draw their rows and top-level folders in one order (a folder can sit
+            // between two tabs); topics' folders are left out: each topic is a row of the Topics
+            // section above the list (owner correction 2). `onInsert`'s row counts these entries,
+            // one per tab, split or folder (however much is open inside it), which is the row
+            // Core's moves expect (`classicEntries`, the same `hiding`).
+            let pinned = state.classicEntries(in: .pinned, space: space)
+            // With nothing pinned, the section is there only while something is dragged, to drop it
+            // on. (It must be a row of the List: AppKit hands a drop to the List under the pointer,
+            // so an overlay on top of it never gets one.)
             if !pinned.isEmpty || isDraggingTab {
                 Section {
-                    ForEach(pinned) { item in
-                        SidebarItemRow(item: item, space: space)
+                    ForEach(pinned) { entry in
+                        SidebarEntryRow(entry: entry, space: space)
                     }
                     .onInsert(of: TabDrop.types) { row, providers in drop(providers, in: .pinned, atRow: row) }
                     if pinned.isEmpty {
@@ -260,22 +266,10 @@ private struct TabList: View {
                 }
             }
 
-            // Topics' folders are not listed: each topic is a row of the Topics section above the
-            // list, and its folder's tabs and subfolders are its items (owner correction 2).
-            let topLevel = state.classicFolders(of: nil, in: space)
-            if !topLevel.isEmpty {
-                Section("Folders") {
-                    // Top-level folders; each FolderGroup lists the folders inside it itself.
-                    ForEach(topLevel) { folder in
-                        FolderGroup(folder: folder, space: space)
-                    }
-                }
-            }
-
             Section {
-                let open = space.sidebarItems(in: .open)
-                ForEach(open) { item in
-                    SidebarItemRow(item: item, space: space)
+                let open = state.classicEntries(in: .open, space: space)
+                ForEach(open) { entry in
+                    SidebarEntryRow(entry: entry, space: space)
                 }
                 .onInsert(of: TabDrop.types) { row, providers in drop(providers, in: .open, atRow: row) }
                 if open.isEmpty, isDraggingTab {
@@ -304,13 +298,14 @@ private struct TabList: View {
         .onReceive(NotificationCenter.default.publisher(for: TabDragSession.didEnd)) { _ in isDraggingTab = false }
     }
 
-    /// A tab dropped between two rows of a section, from this section or another.
+    /// A tab, split or folder dropped between two entries of Pinned or Tabs, from there or elsewhere.
     private func drop(_ providers: [NSItemProvider], in section: SidebarSection, atRow row: Int) {
         TabDrop.handle(providers) { dragged in state.moveDropped(dragged, to: section, atRow: row) }
     }
 }
 
-/// The only row of an empty Pinned or Tabs section while a tab is dragged: the place to drop it.
+/// The only row of an empty Pinned or Tabs section while a tab, split or folder is dragged: the
+/// place to drop it.
 /// (A section's title takes no drop, and neither does an empty section: the List refuses both.)
 private struct EmptySectionDropRow: View {
     @Environment(AppState.self) private var state
@@ -341,6 +336,24 @@ private struct EmptySectionDropRow: View {
 private func dropHighlight(_ isTargeted: Bool) -> some View {
     RoundedRectangle(cornerRadius: 5, style: .continuous)
         .fill(Color.accentColor.opacity(isTargeted ? 0.25 : 0))
+}
+
+/// One entry of Pinned or Tabs: a tab's or split's row, or a top-level folder with everything
+/// inside it.
+private struct SidebarEntryRow: View {
+    let entry: SidebarEntry
+    let space: Space
+
+    var body: some View {
+        switch entry {
+        case .item(let item):
+            SidebarItemRow(item: item, space: space)
+        case .folder(let id):
+            if let folder = space.folder(id) {
+                FolderGroup(folder: folder, space: space)
+            }
+        }
+    }
 }
 
 /// A sidebar row: a single tab (selectable List row), or a split shown as one row of chips.
@@ -465,14 +478,33 @@ private struct FolderGroup: View {
         DisclosureGroup(isExpanded: expanded) {
             // Folders inside this one first (the List indents them), then this folder's tabs.
             // A topic's folder inside this one is a row of the Topics section instead.
+            // A drop between two of them: a folder goes there (its row counts these folders), a
+            // tab or split goes first among this folder's tabs.
             ForEach(state.classicFolders(of: folder.id, in: space)) { child in
                 FolderGroup(folder: child, space: space)
             }
+            .onInsert(of: TabDrop.types) { row, providers in
+                TabDrop.handle(providers) { dragged in
+                    if case .folder = dragged {
+                        state.moveDropped(dragged, to: .folder(folder.id), atRow: row)
+                    } else {
+                        state.moveDropped(dragged, to: .folder(folder.id), atRow: 0)
+                    }
+                }
+            }
+            // A drop between two of the tabs: a tab or split goes there (its row counts these
+            // rows), a folder goes last among the folders above them.
             ForEach(space.sidebarItems(in: .folder(folder.id))) { item in
                 SidebarItemRow(item: item, space: space)
             }
             .onInsert(of: TabDrop.types) { row, providers in
-                TabDrop.handle(providers) { dragged in state.moveDropped(dragged, to: .folder(folder.id), atRow: row) }
+                TabDrop.handle(providers) { dragged in
+                    if case .folder = dragged {
+                        state.moveDropped(dragged, to: .folder(folder.id), atRow: .max)
+                    } else {
+                        state.moveDropped(dragged, to: .folder(folder.id), atRow: row)
+                    }
+                }
             }
         } label: {
             HStack(spacing: 6) {
@@ -501,9 +533,15 @@ private struct FolderGroup: View {
                 .background(dropHighlight(isDropTargeted))
                 .background(ListDragOperations())
                 // A folder is not a tab: its row can't be selected (a selected folder row would
-                // stay highlighted next to the tab's), and a click folds or unfolds it.
+                // stay highlighted next to the tab's), and a click folds or unfolds it. A drag
+                // carries the folder (`folder:<id>`) to another place in Pinned, Tabs or a folder.
+                // Not `.onTapGesture`: it takes the mouse-down from the List, and the header could
+                // not be dragged (as for a split's chips).
                 .selectionDisabled()
-                .onTapGesture { state.toggleFolder(folder.id) }
+                .overlay {
+                    SidebarDragHandle(payload: .folder(folder.id), title: folder.name,
+                                      onClick: { [state] in state.toggleFolder(folder.id) })
+                }
                 .onDrop(of: TabDrop.types, isTargeted: $isDropTargeted) { providers in
                     TabDrop.handle(providers) { dragged in state.moveDropped(dragged, to: .folder(folder.id), atRow: .max) }
                 }

@@ -22,8 +22,8 @@ extension AppTests {
         var space: Space { state.selectedSpace! }
     }
 
-    /// Rows: 0 "Pinned", 1 the pinned tab, 2 "Folders", 3 folder F, 4 its tab, 5 "Tabs", 6 and 7
-    /// the open tabs. The open tab in row 6 is selected (no page loads: nothing is shown).
+    /// Rows: 0 "Pinned", 1 the pinned tab, 2 folder F (no place yet: the end of Pinned), 3 its tab,
+    /// 4 "Tabs", 5 and 6 the open tabs. The open tab in row 5 is selected (no page loads).
     func make() async throws -> Fixture {
         MainRunLoopGuard.start
         let root = TestAppState.makeRoot()
@@ -52,7 +52,7 @@ extension AppTests {
         try await Task.sleep(for: .milliseconds(500))
         func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
         let outline = try #require(all(window.contentView!).compactMap { $0 as? NSOutlineView }.first)
-        #expect(outline.numberOfRows == 8)
+        #expect(outline.numberOfRows == 7)
         return Fixture(root: root, state: state, window: window, outline: outline,
                        pinned: pinned.id, inFolder: inFolder.id, open: open.id, folder: folder.id)
     }
@@ -101,7 +101,27 @@ extension AppTests {
         defer { dataSource.outlineView?(f.outline, draggingSession: session, endedAt: .zero, operation: []) }
         if settle { try await Task.sleep(for: .milliseconds(100)) }
         let info = StubDrag(pasteboard: pasteboard, source: f.outline, window: f.window, mask: localSourceMask(f.outline))
-        let item = f.outline.item(atRow: toRow())
+        return try await drop(f, info, toRow: toRow(), childIndex: childIndex, perform: perform)
+    }
+
+    /// A drag that doesn't come from the List itself: `payload` on the pasteboard as a
+    /// `SidebarDragHandleView` puts it there (a folder's header, a split's chip), offering move
+    /// and copy as that view does. The List knows of no row being dragged.
+    @discardableResult
+    func drag(_ f: Fixture, payload: TabDragPayload, toRow: Int, childIndex: Int, perform: Bool = true) async throws -> Bool {
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("sg-test-drag-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        let item = NSPasteboardItem()
+        item.setData(Data(payload.string.utf8), forType: .singularityTab)
+        pasteboard.clearContents()
+        pasteboard.writeObjects([item])
+        let info = StubDrag(pasteboard: pasteboard, source: nil, window: f.window, mask: [.move, .copy])
+        return try await drop(f, info, toRow: toRow, childIndex: childIndex, perform: perform)
+    }
+
+    private func drop(_ f: Fixture, _ info: StubDrag, toRow: Int, childIndex: Int, perform: Bool) async throws -> Bool {
+        let dataSource = try #require(f.outline.dataSource)
+        let item = f.outline.item(atRow: toRow)
         let proposed = dataSource.outlineView?(f.outline, validateDrop: info, proposedItem: item, proposedChildIndex: childIndex) ?? []
         guard !proposed.intersection(info.draggingSourceOperationMask).isEmpty else { return false }
         guard perform else { return true }
@@ -110,21 +130,33 @@ extension AppTests {
         return accepted
     }
 
+    /// Waits (not a fixed pause: a busy Mac, e.g. during a release's build, once needed more than
+    /// 300 ms) until the List has caught up.
+    func waitFor(_ check: () -> Bool) async throws {
+        for _ in 0..<30 where !check() { try await Task.sleep(for: .milliseconds(100)) }
+    }
+
+    /// Nothing pinned: the pinned tab first in Tabs, folder F last there.
+    /// Rows then: 0 "Tabs", 1 Pinned, 2 Open, 3 Open 2, 4 F, 5 its tab.
+    func emptyPinned(_ f: Fixture) async throws {
+        f.state.moveTab(f.pinned, to: .open, atRow: 0)
+        f.state.moveFolder(f.folder, to: .open, atRow: .max)
+        try await waitFor { f.outline.numberOfRows == 6 }
+        #expect(f.outline.numberOfRows == 6)
+        #expect(f.state.classicEntries(in: .open, space: f.space).last == .folder(f.folder))
+    }
+
     @Test func aTabMovesBetweenPinnedFoldersAndTabs() async throws {
         let f = try await make()
         defer { finish(f) }
 
         // The pinned tab to the end of Tabs.
-        #expect(try await drag(f, fromRow: 1, toRow: 5, childIndex: 2))
+        #expect(try await drag(f, fromRow: 1, toRow: 4, childIndex: 2))
         #expect(f.space.tab(f.pinned)?.section == .open)
         #expect(f.space.sidebarItems(in: .open).last == .tab(f.pinned))
-        // The list catches up: Pinned is gone. (Waited for, not a fixed pause: a busy Mac, e.g.
-        // during a release's build, once needed more than 300 ms.)
-        for _ in 0..<30 where f.outline.numberOfRows != 7 {
-            try await Task.sleep(for: .milliseconds(100))
-        }
+        // The list catches up: rows 0 "Pinned", 1 F, 2 its tab, 3 "Tabs", 4…6 the open tabs.
+        try await waitFor { f.outline.level(forRow: 1) == 1 && f.outline.isExpandable(f.outline.item(atRow: 1)) }
 
-        // Rows now: 0 "Folders", 1 folder F, 2 its tab, 3 "Tabs", 4…6 the open tabs.
         // An open tab into the folder, as its first row.
         #expect(f.outline.numberOfRows == 7)
         #expect(try await drag(f, fromRow: 4, toRow: 1, childIndex: 0))
@@ -135,7 +167,7 @@ extension AppTests {
     @Test func aTabCanBeDroppedOnAFolder() async throws {
         let f = try await make()
         defer { finish(f) }
-        #expect(try await drag(f, fromRow: 1, toRow: 3, childIndex: NSOutlineViewDropOnItemIndex, perform: false))
+        #expect(try await drag(f, fromRow: 1, toRow: 2, childIndex: NSOutlineViewDropOnItemIndex, perform: false))
     }
 
     @Test func anEmptyTabsSectionShowsWhereToDrop() async throws {
@@ -144,46 +176,42 @@ extension AppTests {
         f.state.moveTab(f.open, to: .pinned)
         f.state.moveTab(f.space.sidebarItems(in: .open)[0].tabIDs[0], to: .pinned)
         try await Task.sleep(for: .milliseconds(300))
-        // Rows: 0 "Pinned", 1…3 the pinned tabs, 4 "Folders", 5 F, 6 its tab, 7 "Tabs".
-        #expect(f.outline.numberOfRows == 8)
+        // Rows: 0 "Pinned", 1 the pinned tab, 2 F, 3 its tab, 4 and 5 the newly pinned tabs, 6 "Tabs".
+        #expect(f.outline.numberOfRows == 7)
         NotificationCenter.default.post(name: TabDragSession.didBegin, object: nil)
         try await Task.sleep(for: .milliseconds(300))
-        #expect(f.outline.numberOfRows == 9)
-        #expect(try await drag(f, fromRow: 6, toRow: 8, childIndex: NSOutlineViewDropOnItemIndex, perform: false))
+        #expect(f.outline.numberOfRows == 8)
+        #expect(try await drag(f, fromRow: 3, toRow: 7, childIndex: NSOutlineViewDropOnItemIndex, perform: false))
         NotificationCenter.default.post(name: TabDragSession.didEnd, object: nil)
     }
 
     @Test func withNothingPinnedADragShowsWhereToPin() async throws {
         let f = try await make()
         defer { finish(f) }
-        #expect(try await drag(f, fromRow: 1, toRow: 5, childIndex: 0)) // nothing pinned now
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(f.outline.numberOfRows == 7)
+        try await emptyPinned(f)
 
         // A tab drag begins: "Pinned" and its one row appear at the top of the list.
         NotificationCenter.default.post(name: TabDragSession.didBegin, object: nil)
         try await Task.sleep(for: .milliseconds(300))
-        #expect(f.outline.numberOfRows == 9)
-        // Rows: 0 "Pinned", 1 "Drop here to pin", 2 "Folders", 3 F, 4 its tab, 5 "Tabs", 6…8.
-        #expect(try await drag(f, fromRow: 6, toRow: 1, childIndex: NSOutlineViewDropOnItemIndex, perform: false))
+        #expect(f.outline.numberOfRows == 8)
+        // Rows: 0 "Pinned", 1 "Drop here to pin", 2 "Tabs", 3 Pinned, 4 Open, 5 Open 2, 6 F, 7.
+        #expect(try await drag(f, fromRow: 4, toRow: 1, childIndex: NSOutlineViewDropOnItemIndex, perform: false))
         NotificationCenter.default.post(name: TabDragSession.didEnd, object: nil)
         try await Task.sleep(for: .milliseconds(300))
-        #expect(f.outline.numberOfRows == 7)
+        #expect(f.outline.numberOfRows == 6)
     }
 
     @Test func whileTheListAddsPinnedTheDropStillLands() async throws {
         let f = try await make()
         defer { finish(f) }
-        #expect(try await drag(f, fromRow: 1, toRow: 5, childIndex: 2)) // nothing pinned now
-        try await Task.sleep(for: .milliseconds(400))
-        #expect(f.outline.numberOfRows == 7)
+        try await emptyPinned(f)
         // The drag of an open tab begins; the List adds "Pinned" and its row before the drop.
-        // Rows then: 0 "Pinned", 1 its drop row, 2 "Folders", 3 F, 4 its tab, 5 "Tabs", 6…8.
+        // Rows then: 0 "Pinned", 1 its drop row, 2 "Tabs", 3 Pinned, 4 Open, 5 Open 2, 6 F, 7 its tab.
         var rowsDuringDrag = 0
-        // Before it: 0 "Folders", 1 F, 2 its tab, 3 "Tabs", 4 Open, 5 Open 2, 6 Pinned.
-        #expect(try await drag(f, fromRow: 4, toRow: { rowsDuringDrag = f.outline.numberOfRows; return 3 }(),
+        // Before it: 0 "Tabs", 1 Pinned, 2 Open, 3 Open 2, 4 F, 5 its tab.
+        #expect(try await drag(f, fromRow: 2, toRow: { rowsDuringDrag = f.outline.numberOfRows; return 6 }(),
                                childIndex: 1, settle: true))
-        #expect(rowsDuringDrag == 9)
+        #expect(rowsDuringDrag == 8)
         #expect(f.space.tab(f.open)?.section == .folder(f.folder))
         #expect(f.space.sidebarItems(in: .folder(f.folder)).last == .tab(f.open))
     }
@@ -198,14 +226,14 @@ extension AppTests {
             $0.append(third)
         }
         try await Task.sleep(for: .milliseconds(300))
-        // Rows: … 5 "Tabs", 6 the split, 7 Third.
-        #expect(f.outline.numberOfRows == 8)
-        #expect(try await drag(f, fromRow: 6, toRow: 5, childIndex: 2))
+        // Rows: … 2 F, 3 its tab, 4 "Tabs", 5 the split, 6 Third.
+        #expect(f.outline.numberOfRows == 7)
+        #expect(try await drag(f, fromRow: 5, toRow: 4, childIndex: 2))
         #expect(f.space.sidebarItems(in: .open).map(\.tabIDs.count) == [1, 2])
         #expect(f.space.sidebarItems(in: .open).first == .tab(third.id))
         // Into folder F, as its first row: both of its tabs go, and it stays a split.
         try await Task.sleep(for: .milliseconds(300))
-        #expect(try await drag(f, fromRow: 7, toRow: 3, childIndex: 0))
+        #expect(try await drag(f, fromRow: 6, toRow: 2, childIndex: 0))
         #expect(f.space.splitGroup(containing: f.open) != nil)
         #expect(f.space.tab(f.open)?.section == .folder(f.folder))
         #expect(f.space.tab(open2)?.section == .folder(f.folder))
@@ -216,28 +244,25 @@ extension AppTests {
     @Test func withNothingPinnedASplitsRowCanBePinned() async throws {
         let f = try await make()
         defer { finish(f) }
-        #expect(try await drag(f, fromRow: 1, toRow: 5, childIndex: 0)) // nothing pinned now
-        let open2 = f.space.sidebarItems(in: .open)[2].tabIDs[0]
-        f.state.mutateSpace(f.state.selectedSpaceID!) { _ = $0.split(open2, beside: f.open, edge: .right) }
-        // Rows: 0 "Folders", 1 F, 2 its tab, 3 "Tabs", 4 Pinned (now open), 5 the split.
-        for _ in 0..<30 where f.outline.numberOfRows != 6 {
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        #expect(f.outline.numberOfRows == 6)
+        try await emptyPinned(f)
+        f.state.mutateSpace(f.state.selectedSpaceID!) { _ = $0.split(f.pinned, beside: f.open, edge: .right) }
+        // Rows: 0 "Tabs", 1 the split, 2 Open 2, 3 F, 4 its tab.
+        try await waitFor { f.outline.numberOfRows == 5 }
+        #expect(f.outline.numberOfRows == 5)
         // The split's row is dragged: "Pinned" and its drop row appear at the top, and that row
-        // takes the drop. Rows then: 0 "Pinned", 1 "Drop here to pin", 2 "Folders", …
+        // takes the drop. Rows then: 0 "Pinned", 1 "Drop here to pin", 2 "Tabs", …
         // (Only asked, not dropped: a drop *on* a row goes through SwiftUI's `onDrop`, which can
         // read the drag's data only in a real drag; see `drag`.)
         var rowsDuringDrag = 0
-        let wouldLand = try await drag(f, fromRow: 5, toRow: { rowsDuringDrag = f.outline.numberOfRows; return 1 }(),
+        let wouldLand = try await drag(f, fromRow: 1, toRow: { rowsDuringDrag = f.outline.numberOfRows; return 1 }(),
                                        childIndex: NSOutlineViewDropOnItemIndex, perform: false, settle: true)
-        #expect(rowsDuringDrag == 8)
+        #expect(rowsDuringDrag == 7)
         #expect(wouldLand)
         // What that row does with the split's payload: the whole split is pinned.
         let groupID = try #require(f.space.splitGroup(containing: f.open)?.id)
         f.state.moveDropped(.split(groupID: groupID), to: .pinned, atRow: .max)
         #expect(f.space.tab(f.open)?.section == .pinned)
-        #expect(f.space.tab(open2)?.section == .pinned)
+        #expect(f.space.tab(f.pinned)?.section == .pinned)
         #expect(f.space.splitGroup(containing: f.open) != nil)
     }
 
@@ -252,7 +277,8 @@ extension AppTests {
         let groupID = try #require(f.space.splitGroup(containing: f.open)?.id)
         var handles: [SidebarDragHandleView] = []
         for _ in 0..<30 {
-            handles = SidebarDragHandleProbe.handles(in: f.window.contentView!)
+            // The folder's header has one too.
+            handles = SidebarDragHandleProbe.handles(in: f.window.contentView!).filter { $0.payload != .folder(f.folder) }
             if handles.count == 2 { break }
             try await Task.sleep(for: .milliseconds(100))
         }
@@ -322,17 +348,17 @@ extension AppTests {
         }
         _ = f.state.createFolder(named: "Inner", inside: f.folder)
         try await Task.sleep(for: .milliseconds(300))
-        // Rows: 3 F, 4 Inner, 5 its first tab, 6 Second, 7 "Tabs", 8 Open, 9 Open 2.
-        #expect(f.outline.numberOfRows == 10)
+        // Rows: 2 F, 3 Inner, 4 its first tab, 5 Second, 6 "Tabs", 7 Open, 8 Open 2.
+        #expect(f.outline.numberOfRows == 9)
         // Open dropped after F's first tab: F's third child in the outline, its second tab row.
-        #expect(try await drag(f, fromRow: 8, toRow: 3, childIndex: 2))
+        #expect(try await drag(f, fromRow: 7, toRow: 2, childIndex: 2))
         #expect(f.space.sidebarItems(in: .folder(f.folder)) == [.tab(f.inFolder), .tab(f.open), .tab(second.id)])
     }
 
     @Test func reorderingWithinASectionStillWorks() async throws {
         let f = try await make()
         defer { finish(f) }
-        #expect(try await drag(f, fromRow: 7, toRow: 5, childIndex: 0))
+        #expect(try await drag(f, fromRow: 6, toRow: 4, childIndex: 0))
         #expect(f.space.sidebarItems(in: .open).first != .tab(f.open))
         #expect(f.space.sidebarItems(in: .open).count == 2)
     }
@@ -368,17 +394,17 @@ extension AppTests {
         #expect(f.outline.bounds.contains(below))
         #expect(f.outline.row(at: below) == -1)
         #expect(try menuTitles(f, at: below) == ["New Tab", "New Terminal", "New Note"])
-        // A section's title (row 5, "Tabs") is no tab either.
-        let title = f.outline.rect(ofRow: 5)
+        // A section's title (row 4, "Tabs") is no tab either.
+        let title = f.outline.rect(ofRow: 4)
         #expect(try menuTitles(f, at: NSPoint(x: title.midX, y: title.midY)) == ["New Tab", "New Terminal", "New Note"])
 
         // A tab's row keeps its own menu, without these three.
-        let tabRow = f.outline.rect(ofRow: 6)
+        let tabRow = f.outline.rect(ofRow: 5)
         let titles = try menuTitles(f, at: NSPoint(x: tabRow.midX, y: tabRow.midY))
         #expect(titles.contains("Move to Folder"))
         #expect(!titles.contains("New Note"))
         // And so does a folder's.
-        let folderRow = f.outline.rect(ofRow: 3)
+        let folderRow = f.outline.rect(ofRow: 2)
         let folderTitles = try menuTitles(f, at: NSPoint(x: folderRow.midX, y: folderRow.midY))
         #expect(folderTitles.contains("Rename…"))
         #expect(!folderTitles.contains("New Note"))
@@ -387,11 +413,11 @@ extension AppTests {
     @Test func aFoldersRowIsNotSelectableAndItsToggleKeepsTheTab() async throws {
         let f = try await make()
         defer { finish(f) }
-        #expect(f.outline.selectedRow == 6)
+        #expect(f.outline.selectedRow == 5)
         let delegate = try #require(f.outline.delegate)
         // The outline view won't select the folder's row; its tab's row and the others still can be.
-        #expect(delegate.outlineView?(f.outline, shouldSelectItem: f.outline.item(atRow: 3) as Any) == false)
-        #expect(delegate.outlineView?(f.outline, shouldSelectItem: f.outline.item(atRow: 4) as Any) == true)
+        #expect(delegate.outlineView?(f.outline, shouldSelectItem: f.outline.item(atRow: 2) as Any) == false)
+        #expect(delegate.outlineView?(f.outline, shouldSelectItem: f.outline.item(atRow: 3) as Any) == true)
         #expect(delegate.outlineView?(f.outline, shouldSelectItem: f.outline.item(atRow: 1) as Any) == true)
 
         // What the click does: the folder folds and unfolds, the tab and its row stay selected.
@@ -399,18 +425,147 @@ extension AppTests {
         try await Task.sleep(for: .milliseconds(300))
         #expect(f.space.folders.first?.isExpanded == false)
         #expect(f.space.selectedTabID == f.open)
-        #expect(f.outline.numberOfRows == 7)
-        #expect(f.outline.selectedRowIndexes == IndexSet(integer: 5)) // the open tab, one row up now
+        #expect(f.outline.numberOfRows == 6)
+        #expect(f.outline.selectedRowIndexes == IndexSet(integer: 4)) // the open tab, one row up now
         f.state.toggleFolder(f.folder)
         try await Task.sleep(for: .milliseconds(300))
         #expect(f.space.folders.first?.isExpanded == true)
-        #expect(f.outline.selectedRowIndexes == IndexSet(integer: 6))
+        #expect(f.outline.selectedRowIndexes == IndexSet(integer: 5))
 
         // Even if the folder's row became the selection some other way, no tab that isn't one
         // gets selected (that showed an empty page).
-        f.outline.selectRowIndexes(IndexSet(integer: 3), byExtendingSelection: false)
+        f.outline.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
         try await Task.sleep(for: .milliseconds(200))
         #expect(f.space.selectedTabID == f.open)
+    }
+
+    // MARK: Folders in Pinned and Tabs (spec items 2 and 6)
+
+    /// The outline's top-level rows are the sections' titles.
+    func sectionRows(_ f: Fixture) -> [Int] {
+        (0..<f.outline.numberOfRows).filter { f.outline.level(forRow: $0) == 0 }
+    }
+
+    @Test func thereIsNoFoldersSection() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        // "Pinned" and "Tabs" only; the folder is a row of Pinned.
+        #expect(sectionRows(f) == [0, 4])
+        #expect(f.outline.level(forRow: 2) == 1)
+        #expect(f.outline.isExpandable(f.outline.item(atRow: 2)))
+    }
+
+    @Test func topLevelFoldersStartAtTheEndOfPinned() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        #expect(f.space.folder(f.folder)?.place == nil) // as a file written before places
+        #expect(f.state.classicEntries(in: .pinned, space: f.space) == [.item(.tab(f.pinned)), .folder(f.folder)])
+        // Drawn there: row 2, under Pinned (row 0), with its tab inside it.
+        #expect(f.outline.parent(forItem: f.outline.item(atRow: 2)) as AnyObject === f.outline.item(atRow: 0) as AnyObject)
+        #expect(f.outline.parent(forItem: f.outline.item(atRow: 3)) as AnyObject === f.outline.item(atRow: 2) as AnyObject)
+    }
+
+    @Test func aFolderMovesFromPinnedToTabs() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        // F's header dropped at the end of Tabs (row 4 "Tabs": Open, Open 2, then here).
+        #expect(try await drag(f, payload: .folder(f.folder), toRow: 4, childIndex: 2))
+        #expect(f.space.folder(f.folder)?.place?.section == .open)
+        #expect(f.state.classicEntries(in: .pinned, space: f.space) == [.item(.tab(f.pinned))])
+        let open2 = f.space.sidebarItems(in: .open)[1].tabIDs[0]
+        #expect(f.state.classicEntries(in: .open, space: f.space)
+                == [.item(.tab(f.open)), .item(.tab(open2)), .folder(f.folder)])
+        // Its tab goes along, still in it (and still not pinned by that).
+        #expect(f.space.tab(f.inFolder)?.section == .folder(f.folder))
+        // Rows: 0 "Pinned", 1 the pinned tab, 2 "Tabs", 3 Open, 4 Open 2, 5 F, 6 its tab.
+        try await waitFor { sectionRows(f) == [0, 2] }
+        #expect(sectionRows(f) == [0, 2])
+        #expect(f.outline.isExpandable(f.outline.item(atRow: 5)))
+    }
+
+    @Test func aFolderSitsBetweenTwoTabs() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        // Between Open and Open 2.
+        #expect(try await drag(f, payload: .folder(f.folder), toRow: 4, childIndex: 1))
+        let open2 = f.space.sidebarItems(in: .open)[1].tabIDs[0]
+        #expect(f.state.classicEntries(in: .open, space: f.space)
+                == [.item(.tab(f.open)), .folder(f.folder), .item(.tab(open2))])
+        // Rows: 2 "Tabs", 3 Open, 4 F, 5 its tab, 6 Open 2.
+        try await waitFor { sectionRows(f) == [0, 2] }
+        #expect(f.outline.isExpandable(f.outline.item(atRow: 4)))
+        #expect(f.outline.parent(forItem: f.outline.item(atRow: 6)) as AnyObject === f.outline.item(atRow: 2) as AnyObject)
+
+        // And back up within Tabs, in front of Open (row 0 of the section).
+        #expect(try await drag(f, payload: .folder(f.folder), toRow: 2, childIndex: 0))
+        #expect(f.state.classicEntries(in: .open, space: f.space)
+                == [.folder(f.folder), .item(.tab(f.open)), .item(.tab(open2))])
+    }
+
+    @Test func aFolderDropsOnAnotherFoldersHeader() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        let other = try #require(f.state.createFolder(named: "G"))
+        let inner = try #require(f.state.createFolder(named: "Inner", inside: other.id))
+        // Rows: 0 "Pinned", 1 the pinned tab, 2 F, 3 its tab, 4 G, 5 Inner, 6 "Tabs", 7, 8.
+        try await waitFor { f.outline.numberOfRows == 9 }
+        #expect(f.outline.numberOfRows == 9)
+
+        // On G's header: the drop would happen; it puts F inside G, last.
+        #expect(try await drag(f, payload: .folder(f.folder), toRow: 4, childIndex: NSOutlineViewDropOnItemIndex,
+                               perform: false))
+        f.state.moveDropped(.folder(f.folder), to: .folder(other.id), atRow: .max)
+        #expect(f.space.folder(f.folder)?.parentID == other.id)
+        #expect(f.space.childFolders(of: other.id).map(\.id) == [inner.id, f.folder])
+        #expect(f.space.folder(f.folder)?.place == nil)
+
+        // Between G's rows, in front of Inner (G's child 0): a folder's drop counts G's folders.
+        // Rows now: 0 "Pinned", 1 the pinned tab, 2 G, 3 Inner, 4 F, 5 F's tab, 6 "Tabs", …
+        try await waitFor { f.outline.level(forRow: 4) == 2 }
+        #expect(try await drag(f, payload: .folder(f.folder), toRow: 2, childIndex: 0))
+        #expect(f.space.childFolders(of: other.id).map(\.id) == [f.folder, inner.id])
+
+        // Never into itself: refused, nothing changes.
+        f.state.moveDropped(.folder(other.id), to: .folder(f.folder), atRow: .max)
+        #expect(f.space.folder(other.id)?.parentID == nil)
+    }
+
+    /// Task 4's leftover: a drop's row in Pinned or Tabs counts drawn entries, folders included.
+    @Test func aTabDropsBetweenAFolderAndATab() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        f.state.moveFolder(f.folder, to: .open, atRow: 1) // between Open and Open 2
+        let open2 = f.space.sidebarItems(in: .open)[1].tabIDs[0]
+        // Rows: 0 "Pinned", 1 the pinned tab, 2 "Tabs", 3 Open, 4 F, 5 its tab, 6 Open 2.
+        try await waitFor { sectionRows(f) == [0, 2] && f.outline.isExpandable(f.outline.item(atRow: 4)) }
+        #expect(f.outline.isExpandable(f.outline.item(atRow: 4)))
+        // The pinned tab dropped right below the open folder: Tabs' child 2 (Open, F, here).
+        #expect(try await drag(f, fromRow: 1, toRow: 2, childIndex: 2))
+        #expect(f.state.classicEntries(in: .open, space: f.space)
+                == [.item(.tab(f.open)), .folder(f.folder), .item(.tab(f.pinned)), .item(.tab(open2))])
+        #expect(f.space.tab(f.pinned)?.section == .open)
+    }
+
+    /// The header is dragged and clicked through a `SidebarDragHandle`, as a split's chips are:
+    /// `.onTapGesture` would take the mouse-down and the List would never see a drag.
+    @Test func aFoldersHeaderTakesTheClickAndTheDrag() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        var handle: SidebarDragHandleView?
+        for _ in 0..<30 {
+            handle = SidebarDragHandleProbe.handles(in: f.window.contentView!).first { $0.payload == .folder(f.folder) }
+            if handle != nil { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let header = try #require(handle)
+        #expect(SidebarDragHandleProbe.hitView(at: header) === header)
+        #expect(SidebarDragHandleProbe.drag(header) == .folder(f.folder))
+        #expect(f.space.folder(f.folder)?.isExpanded == true) // a drag is not a click
+        SidebarDragHandleProbe.click(header)
+        #expect(f.space.folder(f.folder)?.isExpanded == false)
+        SidebarDragHandleProbe.click(header)
+        #expect(f.space.folder(f.folder)?.isExpanded == true)
+        #expect(f.space.selectedTabID == f.open) // the selection stays
     }
 }
 }
