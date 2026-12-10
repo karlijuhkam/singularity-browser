@@ -145,9 +145,24 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
         tabs.filter { $0.section == section }
     }
 
-    /// Tabs in the order they appear in the sidebar: favorites, pinned, then the folders, then open tabs.
+    /// Tabs in the order the sidebar draws them: favorites, then Pinned's rows and folders, then
+    /// Tabs'. A folder stands for the folders inside it (first, recursively), then its own tabs; a
+    /// split's row for all its tabs. Built from the rows (`itemsInDrawnOrder`), never the other way
+    /// round: `sidebarItems` decides a split's home without it (`splitHomeSections`).
     public var tabsInSidebarOrder: [BrowserTab] {
-        sidebarSections.flatMap { tabs(in: $0) }
+        let byID = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let rank = fixedSectionRank()
+        let position = Dictionary(tabs.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let rows = itemsInDrawnOrder().flatMap { item -> [UUID] in
+            guard case .split = item else { return item.tabIDs }
+            // A split's tabs in the order they had before folders had places: by section, then array.
+            return item.tabIDs.sorted { a, b in
+                let ra = byID[a].flatMap { rank[$0.section] } ?? .max, rb = byID[b].flatMap { rank[$0.section] } ?? .max
+                if ra != rb { return ra < rb }
+                return (position[a] ?? .max) < (position[b] ?? .max)
+            }
+        }
+        return favorites + rows.compactMap { byID[$0] }
     }
 
     /// The favorites, in the order the grid shows them.
@@ -159,18 +174,45 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
         tabsInSidebarOrder.filter { !$0.isFavorite }
     }
 
-    /// The sidebar's sections from top to bottom. A folder shows the folders inside it first and
-    /// its own tabs after them, so its section comes after those of the folders inside it.
+    /// The sidebar's sections, each once, in the order their rows are first drawn: favorites,
+    /// Pinned (listed at its first row of tabs) with the folders placed in it, then Tabs likewise.
+    /// A folder shows the folders inside it first and its own tabs after them, so its section
+    /// comes after those of the folders inside it. A section without rows is still listed.
     public var sidebarSections: [SidebarSection] {
-        var result: [SidebarSection] = [.favorites, .pinned]
+        var result: [SidebarSection] = [.favorites]
+        var seen = Set<UUID>()
+        func visit(_ folderID: UUID) {
+            guard seen.insert(folderID).inserted else { return }
+            for child in childFolders(of: folderID) { visit(child.id) }
+            result.append(.folder(folderID))
+        }
+        for section in [FolderSection.pinned, .open] {
+            let entries = sidebarEntries(in: section)
+            let firstRow = entries.firstIndex { if case .item = $0 { return true } else { return false } } ?? 0
+            if entries.isEmpty { result.append(section.sidebarSection) }
+            for (index, entry) in entries.enumerated() {
+                if index == firstRow { result.append(section.sidebarSection) }
+                if case .folder(let id) = entry { visit(id) }
+            }
+        }
+        return result
+    }
+
+    /// The sections in the fixed order the sidebar had before folders had places: favorites,
+    /// Pinned, every folder (inner ones first), Tabs. Only a split's home section is decided by it
+    /// (`splitHomeSections`), so the rows never depend on the drawn order they make up.
+    func fixedSectionRank() -> [SidebarSection: Int] {
+        var order: [SidebarSection] = [.favorites, .pinned]
+        var seen = Set<UUID>()
         func visit(_ parentID: UUID?) {
-            for folder in childFolders(of: parentID) {
+            for folder in childFolders(of: parentID) where seen.insert(folder.id).inserted {
                 visit(folder.id)
-                result.append(.folder(folder.id))
+                order.append(.folder(folder.id))
             }
         }
         visit(nil)
-        return result + [.open]
+        order.append(.open)
+        return Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     // MARK: - Folders (a tree: see `Folder.parentID`)
@@ -231,8 +273,14 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
         if let parentID {
             guard folder(parentID) != nil, !isFolder(parentID, inside: id) else { return }
         }
+        // A top-level folder that goes inside another leaves its section: the folders drawn
+        // after it stay where they were, and its own place means nothing any more.
+        if parentID != nil, childFolders(of: nil).contains(where: { $0.id == id }) {
+            reanchorFolders(leaving: [id])
+        }
         var moved = folders.remove(at: index)
         moved.parentID = parentID
+        if parentID != nil { moved.place = nil }
         folders.append(moved)
     }
 
@@ -249,6 +297,7 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
     @discardableResult
     public mutating func makeFavorite(_ id: UUID, at index: Int = .max) -> Bool {
         guard canAddFavorite(id), let position = tabs.firstIndex(where: { $0.id == id }) else { return false }
+        reanchorFolders(leaving: [id])
         removeFromSplit(id)
         var tab = tabs.remove(at: position)
         tab.favoriteSite = Favorites.site(of: tab.url)
@@ -312,6 +361,7 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
     public mutating func closeTab(_ id: UUID) {
         // A tab in a split hands its selection to a neighbouring pane, so the split stays on screen.
         let splitNeighbour = splitGroup(containing: id)?.root.tabIDs.first { $0 != id }
+        reanchorFolders(leaving: [id])
         removeFromSplit(id)
         let order = tabsInListOrder.map(\.id)
         tabs.removeAll { $0.id == id }
@@ -358,16 +408,39 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
     public mutating func moveTab(_ id: UUID, to section: SidebarSection) {
         guard section != .favorites, tab(id)?.isFavorite == false else { return }
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        reanchorFolders(leaving: [id])
         var tab = tabs.remove(at: index)
         tab.place(in: section)
         tabs.append(tab)
     }
 
     /// Deletes a folder and keeps what was in it: its tabs and the folders inside it move one
-    /// level up (tabs of a top-level folder go to the open section).
+    /// level up (tabs of a top-level folder go to the open section). The folders inside a
+    /// top-level folder take its place, one after the other, so they are drawn where it was; the
+    /// folders that were drawn right after it follow the last of them.
     public mutating func deleteFolder(_ id: UUID) {
         guard let deleted = folder(id) else { return }
         let parentID = deleted.parentID.flatMap { folder($0) }?.id
+        if childFolders(of: nil).contains(where: { $0.id == id }) {
+            let section = deleted.place?.section ?? .pinned
+            let children = childFolders(of: id).map(\.id)
+            if children.isEmpty {
+                reanchorFolders(leaving: [id])
+            } else {
+                let entries = sidebarEntries(in: section)
+                var previous = entries.firstIndex(of: .folder(id))
+                    .flatMap { survivingAnchor(in: entries, from: $0, leaving: [id], section: section) }
+                for child in children {
+                    if let index = folders.firstIndex(where: { $0.id == child }) {
+                        folders[index].place = FolderPlace(section: section, after: previous)
+                    }
+                    previous = child
+                }
+                for index in folders.indices where folders[index].place == FolderPlace(section: section, after: id) {
+                    folders[index].place?.after = previous
+                }
+            }
+        }
         folders.removeAll { $0.id == id }
         for index in folders.indices where folders[index].parentID == id {
             folders[index].parentID = parentID
@@ -376,6 +449,136 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
             tabs[index].folderID = parentID
             if parentID == nil { tabs[index].isPinned = false }
         }
+    }
+}
+
+// MARK: - The drawn order: folders among the rows of Pinned and Tabs
+
+extension Space {
+    /// The rows of Pinned or Tabs with the section's top-level folders merged in, as the sidebar
+    /// draws them. A folder follows the row its `place.after` names: the row that draws that tab
+    /// now (a split's row once the tab has joined a split), or another folder of the section.
+    /// Folders after the same row keep `folders` order; a folder without a place, or whose anchor
+    /// is in no row of the section, goes to the end. Folders in `hidden` (topics' folders) are
+    /// placed first, so those chained after them keep their spot, and then left out.
+    public func sidebarEntries(in section: FolderSection, hiding hidden: Set<UUID> = []) -> [SidebarEntry] {
+        let rows = sidebarItems(in: section.sidebarSection)
+        let candidates = childFolders(of: nil).filter { ($0.place?.section ?? .pinned) == section }
+        let candidateIDs = Set(candidates.map(\.id))
+        var rowOf: [UUID: Int] = [:]
+        for (index, row) in rows.enumerated() {
+            for id in row.tabIDs where rowOf[id] == nil { rowOf[id] = index }
+        }
+
+        enum Slot: Hashable { case start, row(Int), folder(UUID), end }
+        var following: [Slot: [UUID]] = [:]
+        for folder in candidates {
+            let slot: Slot
+            switch folder.place?.after {
+            case .none:
+                slot = folder.place == nil ? .end : .start
+            case .some(let after):
+                if let row = rowOf[after] {
+                    slot = .row(row)
+                } else if after != folder.id, candidateIDs.contains(after) {
+                    slot = .folder(after)
+                } else {
+                    slot = .end
+                }
+            }
+            following[slot, default: []].append(folder.id)
+        }
+
+        var result: [SidebarEntry] = []
+        var emitted = Set<UUID>()
+        func emit(after slot: Slot) {
+            for id in following[slot] ?? [] where emitted.insert(id).inserted {
+                result.append(.folder(id))
+                emit(after: .folder(id))
+            }
+        }
+        emit(after: .start)
+        for (index, row) in rows.enumerated() {
+            result.append(.item(row))
+            emit(after: .row(index))
+        }
+        emit(after: .end)
+        // Folders anchored to each other in a ring are reached by nothing: still drawn, last.
+        for folder in candidates where emitted.insert(folder.id).inserted {
+            result.append(.folder(folder.id))
+            emit(after: .folder(folder.id))
+        }
+        guard !hidden.isEmpty else { return result }
+        return result.filter { entry in
+            if case .folder(let id) = entry { return !hidden.contains(id) }
+            return true
+        }
+    }
+
+    /// Every row of the tab list in drawn order, favorites left out: Pinned's, then Tabs', each
+    /// folder standing for the rows of the folders inside it (first, recursively) and then its own.
+    /// Folders in `hidden` and everything inside them are left out. ⌃Tab walks this.
+    public func itemsInDrawnOrder(hiding hidden: Set<UUID> = []) -> [SidebarItem] {
+        var result: [SidebarItem] = []
+        var seen = Set<UUID>()
+        func visit(_ folderID: UUID) {
+            guard !hidden.contains(folderID), seen.insert(folderID).inserted else { return }
+            for child in childFolders(of: folderID) { visit(child.id) }
+            result += sidebarItems(in: .folder(folderID))
+        }
+        for section in [FolderSection.pinned, .open] {
+            for entry in sidebarEntries(in: section) {
+                switch entry {
+                case .item(let item): result.append(item)
+                case .folder(let id): visit(id)
+                }
+            }
+        }
+        return result
+    }
+
+    /// Call before tabs or top-level folders (`ids`) leave the row they are drawn in (closed,
+    /// moved, out of a split, nested, deleted): every top-level folder drawn after such a row is
+    /// anchored to what stays, so it keeps its place. That is the same row when other tabs of it
+    /// stay (a split), else the nearest row or folder above it that stays, else the section's top.
+    mutating func reanchorFolders(leaving ids: Set<UUID>) {
+        guard !ids.isEmpty, folders.contains(where: { $0.place != nil }) else { return }
+        var changes: [(folder: UUID, after: UUID?)] = []
+        for section in [FolderSection.pinned, .open] {
+            let entries = sidebarEntries(in: section)
+            var entryOf: [UUID: Int] = [:]
+            for (index, entry) in entries.enumerated() {
+                for id in entry.ids where entryOf[id] == nil { entryOf[id] = index }
+            }
+            for folder in childFolders(of: nil) where folder.place?.section == section {
+                guard let after = folder.place?.after, let index = entryOf[after],
+                      entries[index].ids.contains(where: ids.contains) else { continue }
+                changes.append((folder.id, survivingAnchor(in: entries, from: index, leaving: ids, section: section)))
+            }
+        }
+        for change in changes {
+            guard let index = folders.firstIndex(where: { $0.id == change.folder }) else { continue }
+            folders[index].place?.after = change.after
+        }
+    }
+
+    /// The anchor nearest above (and including) `entries[index]` that doesn't leave: a folder's id,
+    /// or the last of a row's staying tabs in the section's array order. Nil: the section's top.
+    func survivingAnchor(in entries: [SidebarEntry], from index: Int, leaving ids: Set<UUID>, section: FolderSection) -> UUID? {
+        guard index >= 0, index < entries.count else { return nil }
+        for position in stride(from: index, through: 0, by: -1) {
+            switch entries[position] {
+            case .folder(let id):
+                if !ids.contains(id) { return id }
+            case .item(let item):
+                let kept = Set(item.tabIDs.filter { !ids.contains($0) })
+                if let inSection = tabs.last(where: { kept.contains($0.id) && $0.section == section.sidebarSection }) {
+                    return inSection.id
+                }
+                if let any = item.tabIDs.last(where: kept.contains) { return any }
+            }
+        }
+        return nil
     }
 }
 

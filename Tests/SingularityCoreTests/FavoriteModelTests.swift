@@ -197,4 +197,12 @@ import Testing
         #expect(TabDragPayload(string: TabDragPayload.favorite(id).string) == .favorite(id))
         #expect(TabDragPayload(string: "favorite:nope") == nil)
     }
+
+    @Test func folderPayloadRoundTrips() {
+        let id = UUID()
+        #expect(TabDragPayload(string: "folder:\(id)") == .folder(id))
+        #expect(TabDragPayload.folder(id).string == "folder:\(id.uuidString)")
+        #expect(TabDragPayload(string: TabDragPayload.folder(id).string) == .folder(id))
+        #expect(TabDragPayload(string: "folder:nope") == nil)
+    }
 }

@@ -1555,6 +1555,7 @@ final class AppState {
         case .tab(let id): moveTab(id, to: section, atRow: row)
         case .split(let groupID): moveSplit(groupID, to: section, atRow: row)
         case .favorite: break // only the favorites grid reorders favorites (a later task)
+        case .folder: break // folder drags arrive with the sidebar's folder rows
         }
     }
 

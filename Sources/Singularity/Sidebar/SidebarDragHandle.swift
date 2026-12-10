@@ -65,10 +65,10 @@ final class SidebarDragHandleView: NSView, NSDraggingSource {
         guard dx * dx + dy * dy > 9 else { return } // tiny movements are still a click
         mouseDownEvent = nil
 
-        // A split's row and a favorite's tile can only be dropped in the sidebar (the grid, or
-        // nowhere): the panes keep their drop layers down.
+        // A split's row, a favorite's tile and a folder can only be dropped in the sidebar (the
+        // grid, or nowhere): the panes keep their drop layers down.
         switch payload {
-        case .split, .favorite: TabDragSession.begin(raisesPanes: false)
+        case .split, .favorite, .folder: TabDragSession.begin(raisesPanes: false)
         case .tab: TabDragSession.begin()
         }
         if let startDragForTest { startDragForTest(payload); return }

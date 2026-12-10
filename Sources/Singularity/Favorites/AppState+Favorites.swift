@@ -40,7 +40,7 @@ extension AppState {
             guard (spaceID.flatMap { space($0) } ?? selectedSpace)?.tab(id)?.isFavorite == true else { return false }
             moveFavorite(id, to: index, in: spaceID)
             return true
-        case .split:
+        case .split, .folder:
             return false
         }
     }

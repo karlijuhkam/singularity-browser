@@ -317,6 +317,8 @@ extension Space {
     /// Takes a tab out of its split. A split left with one tab dissolves.
     public mutating func removeFromSplit(_ tabID: UUID) {
         guard let index = splits.firstIndex(where: { $0.root.contains(tabID) }) else { return }
+        // A folder drawn after the split's row stays after what is left of it.
+        reanchorFolders(leaving: [tabID])
         guard let remaining = splits[index].root.removing(tabID)?.simplified(), case .split = remaining else {
             splits.remove(at: index)
             return
@@ -345,6 +347,7 @@ extension Space {
         guard oldTab != newTab, let new = tab(newTab), !new.isFavorite, splitGroup(containing: oldTab) != nil else { return }
         removeFromSplit(newTab)
         guard let index = splits.firstIndex(where: { $0.root.contains(oldTab) }) else { return }
+        reanchorFolders(leaving: [oldTab]) // it leaves the split's row
         splits[index].root = splits[index].root.replacing(oldTab, with: newTab)
     }
 
@@ -378,17 +381,63 @@ public enum SidebarItem: Hashable, Identifiable, Sendable {
     }
 }
 
-extension Space {
-    /// The rows of a sidebar section. A split appears once, as one row, in the section of its
-    /// first tab in sidebar order (its "home"); its other tabs are not listed separately.
-    public func sidebarItems(in section: SidebarSection) -> [SidebarItem] {
-        let order = tabsInSidebarOrder
-        var homeSection: [UUID: SidebarSection] = [:]
-        for tab in order {
-            if let group = splitGroup(containing: tab.id), homeSection[group.id] == nil {
-                homeSection[group.id] = tab.section
-            }
+/// One row of Pinned or Tabs as drawn: a tab's or split's row, or a top-level folder (its header,
+/// standing for everything inside it). See `Space.sidebarEntries`.
+public enum SidebarEntry: Hashable, Identifiable, Sendable {
+    case item(SidebarItem)
+    case folder(UUID)
+
+    public var id: String {
+        switch self {
+        case .item(let item): return item.id
+        case .folder(let id): return "folder-\(id)"
         }
+    }
+
+    /// What a folder placed right below this entry stores as `FolderPlace.after`: the tab, a
+    /// split's last pane (any of its tabs finds the row), or the folder.
+    public var anchorID: UUID {
+        switch self {
+        case .item(.tab(let id)): return id
+        case .item(.split(let groupID, let tabIDs)): return tabIDs.last ?? groupID
+        case .folder(let id): return id
+        }
+    }
+
+    /// Every id that finds this entry as an anchor.
+    var ids: [UUID] {
+        switch self {
+        case .item(let item): return item.tabIDs
+        case .folder(let id): return [id]
+        }
+    }
+}
+
+extension Space {
+    /// Where each split's row is drawn (its "home"): the section of its first tab in the fixed
+    /// section order (favorites, Pinned, folders, Tabs; `fixedSectionRank`), then array order. Not
+    /// the drawn order, which is made of these rows: deciding it from that would go round in a circle.
+    func splitHomeSections() -> [UUID: SidebarSection] {
+        guard !splits.isEmpty else { return [:] }
+        let rank = fixedSectionRank()
+        var position: [UUID: Int] = [:]
+        for (index, tab) in tabs.enumerated() where position[tab.id] == nil { position[tab.id] = index }
+        var homes: [UUID: SidebarSection] = [:]
+        for group in splits {
+            let first = group.root.tabIDs.compactMap { id in tab(id) }.min { a, b in
+                let ra = rank[a.section] ?? .max, rb = rank[b.section] ?? .max
+                if ra != rb { return ra < rb }
+                return (position[a.id] ?? .max) < (position[b.id] ?? .max)
+            }
+            if let first, rank[first.section] != nil { homes[group.id] = first.section }
+        }
+        return homes
+    }
+
+    /// The rows of a sidebar section. A split appears once, as one row, in the section of its
+    /// first tab in the fixed section order (its "home"); its other tabs are not listed separately.
+    public func sidebarItems(in section: SidebarSection) -> [SidebarItem] {
+        let homeSection = splitHomeSections()
         var items: [SidebarItem] = []
         var emitted = Set<UUID>()
         for tab in tabs(in: section) {
@@ -439,6 +488,7 @@ extension Space {
             return
         }
         if case .folder(let folderID) = section, !folders.contains(where: { $0.id == folderID }) { return }
+        let foldersBefore = folders, rowsBefore = rowsOf(section)
 
         // Taking the tab out of the same section shifts the rows below it up by one.
         var target = row
@@ -450,6 +500,13 @@ extension Space {
         let items = sidebarItems(in: section)
         guard let last = items.firstIndex(of: .tab(id)) else { return }
         moveSidebarItems(in: section, fromOffsets: [last], toOffset: max(0, min(target, last)))
+        // Dropped where it already was: the folders keep the anchors they had.
+        if rowsOf(section) == rowsBefore { folders = foldersBefore }
+    }
+
+    /// The rows of Pinned, Tabs and `section`: what a move must leave alone to count as no move.
+    private func rowsOf(_ section: SidebarSection) -> [[SidebarItem]] {
+        [sidebarItems(in: .pinned), sidebarItems(in: .open), sidebarItems(in: section)]
     }
 
     /// Moves a split's row to row `row` of `section` (rows of `sidebarItems(in: section)` before
@@ -473,6 +530,9 @@ extension Space {
         let anchor = tabs.first { anchorTabs.contains($0.id) && $0.section == section }?.id
 
         let memberIDs = Set(group.root.tabIDs)
+        let foldersBefore = folders, rowsBefore = rowsOf(section)
+        defer { if rowsOf(section) == rowsBefore { folders = foldersBefore } } // dropped where it was
+        reanchorFolders(leaving: memberIDs)
         var members = tabsInSidebarOrder.filter { memberIDs.contains($0.id) }
         tabs.removeAll { memberIDs.contains($0.id) }
         for index in members.indices {

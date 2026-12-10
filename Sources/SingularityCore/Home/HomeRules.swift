@@ -74,7 +74,10 @@ extension Space {
     /// when either id is missing, or `homeID` isn't a home.
     public mutating func replaceHome(_ homeID: UUID, with newTabID: UUID) {
         guard homeID != newTabID, let home = tab(homeID), home.isHome,
-              let newIndex = tabs.firstIndex(where: { $0.id == newTabID }) else { return }
+              tabs.contains(where: { $0.id == newTabID }) else { return }
+        // The new tab leaves its own row; the folders after the home will follow it instead.
+        reanchorFolders(leaving: [newTabID])
+        guard let newIndex = tabs.firstIndex(where: { $0.id == newTabID }) else { return }
         var newTab = tabs.remove(at: newIndex)
         newTab.isPinned = home.isPinned
         newTab.folderID = home.folderID
@@ -84,6 +87,9 @@ extension Space {
         // the same split this swaps them, so the home is taken out of the split after.
         replaceInSplit(homeID, with: newTabID)
         removeFromSplit(homeID)
+        for index in folders.indices where folders[index].place?.after == homeID {
+            folders[index].place?.after = newTabID
+        }
         tabs.removeAll { $0.id == homeID }
         selectedTabID = newTabID
     }
