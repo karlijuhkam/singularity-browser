@@ -786,13 +786,23 @@ export function createTopicAgent(deps: Dependencies) {
   /** The owner's texts as one message: the empty ones left out, the rest joined by blank lines. */
   const joinTexts = (texts: string[]) => texts.filter((text) => text !== "").join("\n\n");
 
-  /** The owner's message goes now: shown, saved, then sent (in a new run when it must). */
+  /**
+   * The owner's message goes now: shown, saved, then sent (in a new run when it must). A run that
+   * can't start sends nothing: the text goes back to the front of the queue, and the page is told why.
+   */
   function sendOwnerText(topic: Topic, text: string): void {
     topic.messages.push({ role: "user", text });
     topic.conversation.update(topic.messages);
     flush(topic);
     changed(topic);
-    void sendQueued(topic, text);
+    void sendNow(topic, text).then((refused) => {
+      if (refused === null) return;
+      topic.ownerQueue = [{ id: "q-" + nextQueueID++, text }, ...topic.ownerQueue];
+      topic.status = "error";
+      topic.error = refused;
+      changed(topic);
+      postState(topic);
+    });
   }
 
   /**
@@ -1001,6 +1011,7 @@ export function createTopicAgent(deps: Dependencies) {
   async function sendFresh(topic: Topic, draft: string): Promise<unknown> {
     const text = joinTexts([...topic.ownerQueue.map((q) => q.text), draft]);
     if (text.length > MAX_TEXT_LENGTH) return { error: "That message is too long." };
+    const kept = topic.ownerQueue;
     topic.ownerQueue = [];
     topic.messages.push({ role: "user", text });
     topic.conversation.update(topic.messages);
@@ -1013,7 +1024,12 @@ export function createTopicAgent(deps: Dependencies) {
       return state(topic);
     }
     const refused = await sendNow(topic, text);
-    if (refused !== null) return { error: refused };
+    if (refused !== null) {
+      // Nothing went: the queued messages stay queued, in order (the page keeps the draft).
+      topic.ownerQueue = [...kept, ...topic.ownerQueue];
+      changed(topic);
+      return { error: refused };
+    }
     return state(topic);
   }
 

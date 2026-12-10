@@ -327,8 +327,8 @@ type MakeOptions = {
   connectors?: string[];
   cwd?: string;
   reportFails?: boolean;
-  /** browser.server() answers null. */
-  noDoor?: boolean;
+  /** browser.server() answers null (a function: asked at every start). */
+  noDoor?: boolean | (() => boolean);
   clock?: FakeClock;
   dataFolder?: string;
   /** The Space's slug in the topic's context (default "gwb"). */
@@ -380,7 +380,7 @@ function make(options: MakeOptions = {}) {
       delete: async (key: string) => storage.delete(key),
     },
     log: (...values: unknown[]) => void logs.push(values.join(" ")),
-    browser: { server: async () => (options.noDoor ? null : { command: "/App/singularity-mcp", args: [], env: { SINGULARITY_PLUGIN: "topic-agent" } }) },
+    browser: { server: async () => ((typeof options.noDoor === "function" ? options.noDoor() : options.noDoor) ? null : { command: "/App/singularity-mcp", args: [], env: { SINGULARITY_PLUGIN: "topic-agent" } }) },
     topic: {
       post: (topicID: string, payload: unknown) => void posts.push({ topicID, payload }),
       items: async (topicID: string) => ({ ok: true, items: [{ tabID: "t1", kind: "terminal", title: "claude", state: "working" }] }),
@@ -2006,4 +2006,53 @@ test("a second Send now before the turn ended adds to the first; Stop then puts 
   await sleep(40);
   expect(t.programs.length).toBe(1);
   expect(queueTexts(await a({ type: "hello" }))).toEqual(["one\n\ntwo\n\nthree"]);
+});
+
+// ---- Task 10, fix round 1: a refused start keeps the queue ---------------------------------------
+
+test("refusedStartAfterStopFallbackKeepsTheQueue: nothing is sent, the queue stays in order, the next send takes it", async () => {
+  let doorOff = false;
+  const t = make({ storage: withSession(), script: stubbornOwner(), noDoor: () => doorOff });
+  const a = t.page(TOPIC_A);
+  await answering(t);
+  await a({ type: "send", text: "a" });
+  await a({ type: "send", text: "b" });
+  await a({ type: "stop" });
+  t.clock.advance(5000);
+  await waitFor(() => t.programs[0].ended, "the program to end");
+  doorOff = true;
+  const refused = await a({ type: "send", text: "c" });
+  expect(refused.error).toBeDefined();
+  const after = await a({ type: "hello" });
+  expect(queueTexts(after)).toEqual(["a", "b"]);
+  expect(after.messages.map((m: any) => m.text)).toEqual(["first"]);
+  expect(t.programs.length).toBe(1);
+  doorOff = false;
+  await a({ type: "send", text: "c" });
+  await waitFor(() => t.programs.length === 2 && userTexts(t.programs[1]).length === 1, "the next send");
+  expect(userTexts(t.programs[1])).toEqual(["a\n\nb\n\nc"]);
+  expect((await a({ type: "hello" })).queue).toEqual([]);
+});
+
+test("refusedRestartInSendNowFallbackKeepsItsText: the captured text goes back to the queue, sent once later", async () => {
+  let doorOff = false;
+  const t = make({ storage: withSession(), script: stubbornOwner(), noDoor: () => doorOff });
+  const a = t.page(TOPIC_A);
+  await answering(t);
+  await a({ type: "send", text: "a" });
+  await a({ type: "sendNow", text: "b" });
+  await waitFor(() => interrupted(t.programs[0]), "the interrupt");
+  doorOff = true;
+  t.clock.advance(5000);
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "error", "the refusal");
+  const after = await a({ type: "hello" });
+  expect(queueTexts(after)).toEqual(["a\n\nb"]);
+  expect(after.messages.map((m: any) => m.text)).toEqual(["first"]);
+  expect(t.programs.length).toBe(1);
+  doorOff = false;
+  await a({ type: "send", text: "c" });
+  await waitFor(() => t.programs.length === 2 && userTexts(t.programs[1]).length === 1, "the next send");
+  await sleep(40);
+  expect(userTexts(t.programs[1])).toEqual(["a\n\nb\n\nc"]);
+  expect(t.programs.length).toBe(2);
 });
