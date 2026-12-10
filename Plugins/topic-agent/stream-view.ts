@@ -20,6 +20,10 @@ export type TopicState = {
   /** The page's own draft for this topic, kept in the plugin's storage (`draft{text}`). */
   draft: string;
   permissions: Permission[];
+  /** The owner's messages sent while the agent answers, waiting for the turn to end (Task 10). */
+  queue?: { id: string; text: string }[];
+  /** A Send now's text waiting for the interrupted turn to end; null (or absent) for none. */
+  sendAfterStop?: string | null;
   /** A connector discovery uses the topic's slot (M-8). */
   discovering?: boolean;
   /** Counts every change; a `delta` carries the number it makes. */
@@ -42,6 +46,10 @@ export const EMPTY_CHAT = "Ask about this topic. Its agent can see the topic's p
 export const STALE_LINE = "Earlier conversation. The agent no longer remembers it.";
 export const DISCOVERING = "Looking for connectors…";
 export const WORKING = "Working…";
+/** The label on a queued message's bubble. */
+export const QUEUED_LABEL = "Queued";
+/** The label on a Send now's bubble until its text went. */
+export const SENDING_LABEL = "Sending…";
 /** How long the page waits after the last keystroke before the draft is kept. */
 export const DRAFT_DELAY_MS = 300;
 /** How long a refused card click says why. */
@@ -61,9 +69,17 @@ export function placeholder(title: string | undefined): string {
   return "Write to " + (name === "" ? "this topic" : name) + "…";
 }
 
-/** Whether a message can be sent now (the background starts a run when there is none). */
+/**
+ * Whether a message can be sent now: the background starts a run when there is none, and queues it
+ * while the agent answers.
+ */
 export function canSend(status: Status): boolean {
-  return status !== "answering" && status !== "programsOff";
+  return status !== "programsOff";
+}
+
+/** The compose row's buttons: Stop and Send now while the agent answers, else Send. */
+export function composeButtons(status: Status): ("send" | "stop" | "sendNow")[] {
+  return status === "answering" ? ["stop", "sendNow"] : ["send"];
 }
 
 /** The line shown above the input for a state that isn't plain ready or stopped. */
@@ -88,7 +104,7 @@ export function statusNotice(state: TopicState): { text: string; warn: boolean }
 }
 
 /**
- * Return sends, Shift-Return makes a new line; while an input method composes, Return is its own
+ * Return sends (queues while the agent answers), Shift-Return makes a new line; while an input method composes, Return is its own
  * (as in the Assistant: WebKit reports the composing Return with keyCode 229).
  */
 export function keyAction(event: { key: string; shiftKey: boolean; isComposing: boolean; keyCode?: number }): "send" | "newline" | "other" {

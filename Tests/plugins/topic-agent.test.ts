@@ -2056,3 +2056,32 @@ test("refusedRestartInSendNowFallbackKeepsItsText: the captured text goes back t
   expect(userTexts(t.programs[1])).toEqual(["a\n\nb\n\nc"]);
   expect(t.programs.length).toBe(2);
 });
+
+// ---- Task 11: the pending Send now is in the state, for the page's "Sending…" bubble -------------
+
+test("sendAfterStopIsInTheState: a Send now waiting for the turn's end shows until it goes, or goes back to the queue", async () => {
+  const t = make({ storage: withSession(), script: stubbornOwner() });
+  const a = t.page(TOPIC_A);
+  expect((await a({ type: "hello" })).sendAfterStop).toBeNull();
+  await answering(t);
+  await a({ type: "send", text: "a" });
+  const reply = await a({ type: "sendNow", text: "b" });
+  expect(reply.sendAfterStop).toBe("a\n\nb");
+  expect(reply.queue).toEqual([]);
+  expect((await a({ type: "hello" })).sendAfterStop).toBe("a\n\nb");
+  // Stop puts it back in the queue: no longer pending.
+  const stopped = await a({ type: "stop" });
+  expect(stopped.sendAfterStop).toBeNull();
+  expect(queueTexts(stopped)).toEqual(["a\n\nb"]);
+});
+
+test("sendAfterStop clears once the text went at the turn's end", async () => {
+  const t = make({ script: hangingFirst() });
+  const a = t.page(TOPIC_A);
+  await answering(t);
+  expect((await a({ type: "sendNow", text: "now" })).sendAfterStop).toBe("now");
+  await waitFor(() => userTexts(t.programs[0]).length === 2, "the message");
+  const shown = t.posts.find((p) => p.payload?.type === "state" && p.payload.messages.at(-1)?.text === "now")?.payload;
+  expect(shown.sendAfterStop).toBeNull();
+  expect((await a({ type: "hello" })).sendAfterStop).toBeNull();
+});

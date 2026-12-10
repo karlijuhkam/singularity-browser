@@ -447,3 +447,168 @@ test("newsBannerShowsAndDismisses: drawn as text, ✕ clears it, a later news re
   await settle();
   expect(all(".news").length).toBe(0);
 });
+
+// ---- Task 11: the queue, Return while it answers, Send now ----------------------------------------
+
+/** A background that queues a `send` while answering and answers `unqueue` and `sendNow` like background.ts. */
+function queueing(payload: any, page: FakePage): unknown {
+  const s = page.state;
+  const bump = (next: Record<string, unknown>) => (page.state = { ...s, ...next, version: s.version + 1 });
+  if (payload.type === "send" && s.status === "answering") {
+    return bump({ queue: [...(s.queue ?? []), { id: "q-" + ((s.queue ?? []).length + 1), text: payload.text }] });
+  }
+  if (payload.type === "unqueue") {
+    if (!(s.queue ?? []).some((q: any) => q.id === payload.id)) return { error: "That message already went." };
+    return bump({ queue: s.queue.filter((q: any) => q.id !== payload.id) });
+  }
+  if (payload.type === "sendNow") {
+    const text = [...(s.queue ?? []).map((q: any) => q.text), payload.text.trim()].filter((t) => t !== "").join("\n\n");
+    if (text === "") return { error: "There's nothing to send." };
+    return bump({ queue: [], sendAfterStop: text });
+  }
+  return undefined;
+}
+
+const button = (label: string) => all("button").find((b) => b.textContent === label);
+
+test("returnWhileAnsweringQueues: Return posts send and the input is empty", async () => {
+  const page = new FakePage({ status: "answering", messages: [{ role: "user", text: "first" }] }, undefined, queueing);
+  await mount(page);
+  typeInto("and also this");
+  await settle();
+  const event = one("textarea")!.dispatch("keydown", { key: "Enter", shiftKey: false, isComposing: false, keyCode: 13 });
+  expect(event.defaultPrevented).toBe(true);
+  await settle();
+  expect(page.sent.filter((p) => p.type === "send")).toEqual([{ type: "send", text: "and also this" }]);
+  expect(one("textarea")!.value).toBe("");
+  expect(text(".problem")).toBe("");
+});
+
+test("queuedBubblesShowDimmedWithAnX: after the messages, class queued, the label Queued, ✕ posts unqueue", async () => {
+  const page = new FakePage({
+    status: "answering",
+    messages: [{ role: "user", text: "first" }, { role: "assistant", text: "Working on it." }],
+    queue: [{ id: "q-1", text: "a" }, { id: "q-2", text: "b" }],
+  }, undefined, queueing);
+  await mount(page);
+  const queued = all(".message.user.queued");
+  expect(queued.length).toBe(2);
+  expect(queued.map((q) => q.querySelector(".queued-text")!.textContent)).toEqual(["a", "b"]);
+  expect(queued.map((q) => q.querySelector(".queued-label")!.textContent)).toEqual([view.QUEUED_LABEL, view.QUEUED_LABEL]);
+  expect(view.QUEUED_LABEL).toBe("Queued");
+  // They follow the messages.
+  const messages = all(".message");
+  expect(messages.slice(-2)).toEqual(queued);
+  const x = queued[1].querySelector("button")!;
+  expect(x.getAttribute("aria-label")).toBe("Take back");
+  expect(x.textContent).toBe("✕");
+  expect(x.type).toBe("button");
+  x.click();
+  await settle();
+  expect(page.sent.filter((p) => p.type === "unqueue")).toEqual([{ type: "unqueue", id: "q-2" }]);
+  expect(all(".message.queued").map((q) => q.querySelector(".queued-text")!.textContent)).toEqual(["a"]);
+
+  // One that already went says so and the page keeps working.
+  page.state = { ...page.state, queue: [] };
+  all(".message.queued")[0].querySelector("button")!.click();
+  await settle();
+  expect(text(".problem")).toBe("That message already went.");
+
+  // Stop keeps the queue: a stopped state with a queue still draws it.
+  page.post({ type: "state", ...page.state, status: "ready", version: 20, queue: [{ id: "q-3", text: "kept" }] });
+  await settle();
+  expect(all(".message.queued").map((q) => q.querySelector(".queued-text")!.textContent)).toEqual(["kept"]);
+});
+
+test("sendNowSendsTheDraft: Send now posts sendNow with the draft, clears the input, and shows Sending… until it went", async () => {
+  const page = new FakePage({ status: "answering", messages: [{ role: "user", text: "first" }], queue: [{ id: "q-1", text: "a" }] }, undefined, queueing);
+  await mount(page);
+  expect(all(".compose button").map((b) => b.textContent)).toEqual(["Stop", "Send now"]);
+  typeInto("draft");
+  await settle();
+  button("Send now")!.click();
+  await settle();
+  expect(page.sent.filter((p) => p.type === "sendNow")).toEqual([{ type: "sendNow", text: "draft" }]);
+  expect(one("textarea")!.value).toBe("");
+  expect(page.sent.filter((p) => p.type === "draft").at(-1)).toEqual({ type: "draft", text: "" });
+  // The queue went into it; the text waits for the turn's end as a "Sending…" bubble.
+  expect(all(".message.queued").length).toBe(0);
+  const sending = all(".message.user.sending");
+  expect(sending.length).toBe(1);
+  expect(sending[0].querySelector(".queued-text")!.textContent).toBe("a\n\ndraft");
+  expect(sending[0].querySelector(".queued-label")!.textContent).toBe(view.SENDING_LABEL);
+  expect(view.SENDING_LABEL).toBe("Sending…");
+  expect(sending[0].querySelector("button")).toBeNull();
+  // It went: an ordinary message, no Sending… bubble.
+  page.post({ type: "state", ...page.state, version: 30, sendAfterStop: null, messages: [...page.state.messages, { role: "user", text: "a\n\ndraft" }] });
+  await settle();
+  expect(all(".message.sending").length).toBe(0);
+  expect(all(".message.user").at(-1)!.textContent).toBe("a\n\ndraft");
+
+  // A refusal puts the draft back.
+  page.post({ type: "state", ...page.state, version: 31, status: "answering" });
+  await settle();
+  const refusing = new FakePage({ status: "answering" }, undefined, (p) => (p.type === "sendNow" ? { error: "That message is too long." } : undefined));
+  await unmount();
+  await mount(refusing);
+  typeInto("long");
+  await settle();
+  button("Send now")!.click();
+  await settle();
+  expect(one("textarea")!.value).toBe("long");
+  expect(text(".problem")).toBe("That message is too long.");
+});
+
+test("sendNowIsDisabledWithNothingToSend: no draft and no queue", async () => {
+  const page = new FakePage({ status: "answering" }, undefined, queueing);
+  await mount(page);
+  expect(button("Send now")!.disabled).toBe(true);
+  typeInto("   ");
+  await settle();
+  expect(button("Send now")!.disabled).toBe(true);
+  typeInto("x");
+  await settle();
+  expect(button("Send now")!.disabled).toBe(false);
+  typeInto("");
+  page.post({ type: "state", ...page.state, version: 5, queue: [{ id: "q-1", text: "a" }] });
+  await settle();
+  expect(button("Send now")!.disabled).toBe(false);
+  button("Send now")!.click();
+  await settle();
+  expect(page.sent.filter((p) => p.type === "sendNow")).toEqual([{ type: "sendNow", text: "" }]);
+});
+
+test("queuedTextIsATextNode: queued and sending text is never parsed", async () => {
+  const hostile = '<img src=x onerror="alert(1)">';
+  const page = new FakePage({ status: "answering", queue: [{ id: "q-1", text: hostile }], sendAfterStop: "**" + hostile + "**" });
+  await mount(page);
+  expect(all("img").length).toBe(0);
+  expect(all("strong").length).toBe(0);
+  expect(text(".message.queued .queued-text")).toBe(hostile);
+  expect(text(".message.sending .queued-text")).toBe("**" + hostile + "**");
+  expect(textNodes(root!).some((n) => n.data === hostile)).toBe(true);
+  expect(textNodes(root!).some((n) => n.data === "**" + hostile + "**")).toBe(true);
+});
+
+test("composeButtonsByStatus, and canSend while answering", () => {
+  expect(view.composeButtons("answering")).toEqual(["stop", "sendNow"]);
+  for (const status of ["stopped", "ready", "signedOut", "limit", "programEnded", "programsOff", "error"] as const) {
+    expect(view.composeButtons(status)).toEqual(["send"]);
+  }
+  expect(view.canSend("answering")).toBe(true);
+  expect(view.canSend("ready")).toBe(true);
+  expect(view.canSend("programsOff")).toBe(false);
+});
+
+test("a message during a quiet turn is an ordinary sent one (no queued bubble)", async () => {
+  // A quiet turn isn't "answering" for the page: Send, and the reply's message is a plain bubble.
+  const page = new FakePage({ status: "ready", messages: [{ role: "user", text: "hi" }, { role: "assistant", text: "Hello." }] });
+  await mount(page);
+  expect(all(".compose button").map((b) => b.textContent)).toEqual(["Send"]);
+  typeInto("next");
+  await settle();
+  button("Send")!.click();
+  await settle();
+  expect(all(".message.queued").length).toBe(0);
+  expect(all(".message.user").at(-1)!.textContent).toBe("next");
+});

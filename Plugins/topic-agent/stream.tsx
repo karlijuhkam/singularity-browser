@@ -10,6 +10,12 @@
 // keystroke (`draft{text}`, kept in the plugin's storage per topic) and comes back in the first
 // `hello` answer; plan 1's TopicPlace.draft is not used.
 //
+// While the agent answers, Return queues the message (`send`; the background keeps it in the state's
+// `queue`): each queued one is a dimmed "Queued" bubble after the messages, with a ✕ that takes it
+// back (`unqueue{id}`). The compose row then has Stop and Send now (`sendNow{text}`: stops the turn
+// and sends the queue and the draft as one message); Send now's text is a dimmed "Sending…" bubble
+// (the state's `sendAfterStop`) until it went or Stop put it back in the queue. Stop keeps the queue.
+//
 // The news line (`news{text, at}` from the on-entry refresh) is a banner at the top of the stream:
 // "Since you last looked: …", dismissed by its ✕ (in the page only), replaced by the next one and
 // cleared by `news{text: null}`. It is never a chat message.
@@ -28,6 +34,7 @@ import {
   applyDelta,
   canSend,
   type CardData,
+  composeButtons,
   cardData,
   DRAFT_DELAY_MS,
   EMPTY_CHAT,
@@ -41,6 +48,8 @@ import {
   type Permission,
   placeholder,
   PROBLEM_SHOWN_MS,
+  QUEUED_LABEL,
+  SENDING_LABEL,
   splitMarkers,
   STALE_LINE,
   statusNotice,
@@ -70,6 +79,9 @@ function errorOf(value: unknown): string | null {
 
 /** What the cards need: the strip's items, their data, and what a click does. */
 type CardsView = { items: Item[]; cards: Record<string, CardData>; stage: (tabID: string) => void };
+
+/** The queue of a state that has none (one array, so the stream's layout effect doesn't rerun for it). */
+const NO_QUEUE: { id: string; text: string }[] = [];
 
 /** Puts the keyboard in the chat box (the one `textarea` labelled "Message"). */
 function focusInput(): void {
@@ -268,31 +280,43 @@ function App({ bridge }: { bridge: Bridge }) {
   }
 
   /**
-   * Sends the draft. The input and the kept draft are cleared at once: the reply can take a while
-   * (the first message for a Space waits for connector discovery), and what the owner types
-   * meanwhile is a new draft, kept as usual. A refused send puts the text back if the input is
-   * still empty (the background keeps nothing of it).
+   * Sends the draft (`send`; queued by the background while the agent answers) or, with `now`, sends
+   * it with the queue at once (`sendNow`, which may go with an empty draft when something is
+   * queued). The input and the kept draft are cleared at once: the reply can take a while (the first
+   * message for a Space waits for connector discovery), and what the owner types meanwhile is a new
+   * draft, kept as usual. A refused send puts the text back if the input is still empty (the
+   * background keeps nothing of it).
    */
-  async function send() {
+  async function send(now = false) {
     const text = draft.trim();
-    if (text === "" || state === null || !canSend(state.status)) return;
+    if (state === null || !canSend(state.status)) return;
+    if (text === "" && !(now && (state.queue?.length ?? 0) > 0)) return;
     setDraft("");
     if (draftTimer.current !== null) clearTimeout(draftTimer.current);
     draftTimer.current = null;
     void request({ type: "draft", text: "" });
-    const reply = await request({ type: "send", text });
+    const reply = await request({ type: now ? "sendNow" : "send", text });
     if (!isState(reply)) {
       say(errorOf(reply) ?? "The topic agent didn't answer.");
-      setDraft((typed) => {
-        if (typed !== "") return typed;
-        void request({ type: "draft", text });
-        return text;
-      });
+      if (text !== "") {
+        setDraft((typed) => {
+          if (typed !== "") return typed;
+          void request({ type: "draft", text });
+          return text;
+        });
+      }
       return;
     }
     say(null);
     // Only the sent text itself goes; anything typed since stays.
     setDraft((typed) => (typed.trim() === text ? "" : typed));
+  }
+
+  /** The ✕ on a queued bubble: takes that message back. */
+  async function unqueue(id: string) {
+    const reply = await request({ type: "unqueue", id });
+    if (isState(reply)) say(null);
+    else say(errorOf(reply) ?? "The topic agent didn't answer.");
   }
 
   async function newChat() {
@@ -319,8 +343,9 @@ function App({ bridge }: { bridge: Bridge }) {
   return (
     <div class="app">
       {news !== null && <News text={news} dismiss={() => setNews(null)} />}
-      <Conversation messages={state.messages} view={view} permissions={permissions} answer={(id, allow) => void answer(id, allow)} />
-      <Footer state={state} draft={draft} edit={edit} send={() => void send()} problem={problem}
+      <Conversation messages={state.messages} view={view} permissions={permissions} answer={(id, allow) => void answer(id, allow)}
+        queue={state.queue ?? NO_QUEUE} sending={state.sendAfterStop ?? null} unqueue={(id) => void unqueue(id)} />
+      <Footer state={state} draft={draft} edit={edit} send={() => void send()} sendNow={() => void send(true)} problem={problem}
         stop={() => void request({ type: "stop" })} newChat={() => void newChat()} />
     </div>
   );
@@ -336,8 +361,16 @@ function News({ text, dismiss }: { text: string; dismiss: () => void }) {
   );
 }
 
-function Conversation(props: { messages: Message[]; view: CardsView; permissions: PermissionEntry[]; answer: (id: string, allow: boolean) => void }) {
-  const { messages, view, permissions } = props;
+function Conversation(props: {
+  messages: Message[];
+  view: CardsView;
+  permissions: PermissionEntry[];
+  answer: (id: string, allow: boolean) => void;
+  queue: { id: string; text: string }[];
+  sending: string | null;
+  unqueue: (id: string) => void;
+}) {
+  const { messages, view, permissions, queue, sending } = props;
   const list = useRef<HTMLElement>(null);
   // Follow the answer as it grows, unless the owner scrolled up to read; where they were is kept
   // while the page lives (each topic has its own page).
@@ -349,7 +382,7 @@ function Conversation(props: { messages: Message[]; view: CardsView; permissions
     if (stick.current) element.scrollTop = element.scrollHeight;
     else if (element.scrollTop !== saved.current) element.scrollTop = saved.current;
   };
-  useLayoutEffect(keepPlace, [messages, view.cards, permissions]);
+  useLayoutEffect(keepPlace, [messages, view.cards, permissions, queue, sending]);
   // A page taken off screen and shown again (another topic, a window resized) keeps its place.
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -380,7 +413,25 @@ function Conversation(props: { messages: Message[]; view: CardsView; permissions
         </Fragment>
       ))}
       {messages.length === 0 && cardsAfter(0)}
+      {sending !== null && sending !== "" && <Waiting key="sending" kind="sending" text={sending} />}
+      {queue.map((q) => <Waiting key={q.id} kind="queued" text={q.text} takeBack={() => props.unqueue(q.id)} />)}
     </main>
+  );
+}
+
+/**
+ * A message of the owner's that hasn't gone yet: dimmed, the text as a text child (escaped), its
+ * label, and for a queued one a ✕ that takes it back.
+ */
+function Waiting({ kind, text, takeBack }: { kind: "queued" | "sending"; text: string; takeBack?: () => void }) {
+  return (
+    <div class={"message user " + kind}>
+      <span class="queued-text">{text}</span>
+      <span class="queued-footer">
+        <span class="queued-label">{kind === "queued" ? QUEUED_LABEL : SENDING_LABEL}</span>
+        {takeBack && <button type="button" class="plain queued-take-back" aria-label="Take back" onClick={takeBack}>✕</button>}
+      </span>
+    </div>
   );
 }
 
@@ -427,6 +478,7 @@ function Footer(props: {
   draft: string;
   edit: (text: string) => void;
   send: () => void;
+  sendNow: () => void;
   stop: () => void;
   newChat: () => void;
   problem: string | null;
@@ -472,9 +524,16 @@ function Footer(props: {
             }
           }}
         />
-        {state.status === "answering"
-          ? <button type="button" onClick={props.stop}>Stop</button>
-          : <button type="button" disabled={!sendable || draft.trim() === ""} onClick={props.send}>Send</button>}
+        {composeButtons(state.status).map((kind) => {
+          switch (kind) {
+            case "stop":
+              return <button key="stop" type="button" onClick={props.stop}>Stop</button>;
+            case "sendNow":
+              return <button key="sendNow" type="button" disabled={draft.trim() === "" && (state.queue?.length ?? 0) === 0} onClick={props.sendNow}>Send now</button>;
+            case "send":
+              return <button key="send" type="button" disabled={!sendable || draft.trim() === ""} onClick={props.send}>Send</button>;
+          }
+        })}
       </div>
       <div class="actions">
         <button type="button" class="plain" onClick={props.newChat}>New Chat</button>

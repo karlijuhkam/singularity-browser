@@ -37,8 +37,10 @@
 //                                      `summary` one line of at most 300 characters, `input` the whole
 //                                      input as pretty JSON (at most 20 000; a larger one is denied
 //                                      without a card, R-29). Both cleaned, untrusted: draw as text.
-// The state: { topicID, title, messages, status, error, draft, scroll, permissions, queue, discovering,
-// version, sdkVersion }. `queue` is [{ id, text }]: the owner's messages waiting for the turn to end.
+// The state: { topicID, title, messages, status, error, draft, scroll, permissions, queue, sendAfterStop,
+// discovering, version, sdkVersion }. `queue` is [{ id, text }]: the owner's messages waiting for the
+// turn to end. `sendAfterStop` is a Send now's text waiting for the interrupted turn to end (it is
+// not in `messages` until it goes; Stop puts it back in the queue), else null.
 // `title` is the topic's (topic.context, read at hello and at a strip change);
 // `discovering` is true while a connector discovery uses the topic's slot. A tool line may carry
 // `tabID`, the topic item it showed, started or opened (provider-topic.ts, tabNamedBy).
@@ -328,6 +330,8 @@ export function createTopicAgent(deps: Dependencies) {
       scroll: topic.scroll,
       permissions: [...topic.cards.values()].map(({ id, tool, server, summary, input }) => ({ id, tool, server, summary, input })),
       queue: topic.ownerQueue.map(({ id, text }) => ({ id, text })),
+      /** A Send now's text waiting for the turn to end (the page's "Sending…" bubble); null for none. */
+      sendAfterStop: topic.sendAfterStop,
       /** A connector discovery is using this topic's slot ("Looking for connectors…", M-8). */
       discovering: discovering.has(topic.id),
       version: topic.version,

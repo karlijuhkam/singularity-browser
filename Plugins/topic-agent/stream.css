@@ -115,6 +115,38 @@ button.plain:hover:not(:disabled) {
   color: var(--on-accent);
 }
 
+/* The owner's messages that haven't gone yet: queued while it answers, or a Send now on its way. */
+.message.user.queued,
+.message.user.sending {
+  opacity: 0.55;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.queued-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  white-space: normal;
+}
+
+.queued-label {
+  font-size: 11px;
+}
+
+.message.user button.queued-take-back {
+  color: inherit;
+  padding: 0 4px;
+  font-size: 11px;
+}
+
+.message.user button.queued-take-back:hover {
+  background: transparent;
+  text-decoration: underline;
+}
+
 .message.assistant {
   align-self: flex-start;
   max-width: 92%;
