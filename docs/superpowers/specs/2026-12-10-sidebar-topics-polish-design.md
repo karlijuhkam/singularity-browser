@@ -250,8 +250,10 @@ This section overrides the design above where they differ. The plan is
   entries, with the topics' folders hidden in classic. Dropping a row on its own gap moves nothing.
 - **Folders in the sidebar.** The header's `SidebarDragHandle` takes the click and the drag. Folders move
   by drop (Pinned, Tabs, between rows, into another folder: before a child folder, or last) and by the
-  menu (Move Folder to: "Top Level" Pinned / Tabs, then folders). A topic's folder, or one that holds a
-  topic's, is refused both ways (`TopicRules.folderMoveAllowed`).
+  menu (Move Folder to: "Top Level" Pinned / Tabs, then folders). A topic's folder, or a folder
+  inside one, never moves, and no folder moves into a topic's folder or a folder inside one. A folder
+  that holds a topic's may move and be moved into: the topic goes along and still nests in no topic
+  (`TopicRules.folderMoveAllowed`).
 - **Pin and Move to Folder.** Pin lands at the end of Pinned, after its folders. Remove from Folder
   and "Top Level" land at the end of Tabs. The brief was silent; a pinned tab may sit below folders and
   the owner can drag it.
