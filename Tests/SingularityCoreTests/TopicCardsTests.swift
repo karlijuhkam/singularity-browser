@@ -225,6 +225,25 @@ import Testing
         #expect(try JSONDecoder().decode(PluginWire.self, from: JSONEncoder().encode(entered)) == entered)
     }
 
+    @Test func topicTerminalEventTravelsOnTheWire() throws {
+        let topic = UUID().uuidString.lowercased()
+        let message = PluginWire.topicEvent(topic: topic, kind: .terminal, lastLook: nil,
+                                            terminal: TopicTerminalNote(tabID: "abc", state: .needsYou))
+        let data = try JSONEncoder().encode(message)
+        let o = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(o["event"] as? String == "terminal")
+        #expect(o["terminal"] as? String == "abc")
+        #expect(o["state"] as? String == "needs_you")
+        #expect(o["lastLook"] is NSNull)
+        #expect(try JSONDecoder().decode(PluginWire.self, from: data) == message)
+
+        // A terminal event without a valid terminal and state is not a message.
+        let bare = Data(#"{"kind":"topicEvent","topic":"x","event":"terminal","lastLook":null}"#.utf8)
+        #expect(throws: (any Error).self) { try JSONDecoder().decode(PluginWire.self, from: bare) }
+        let bogus = Data(#"{"kind":"topicEvent","topic":"x","event":"terminal","terminal":"abc","state":"bogus","lastLook":null}"#.utf8)
+        #expect(throws: (any Error).self) { try JSONDecoder().decode(PluginWire.self, from: bogus) }
+    }
+
     @Test func topicProgramDirectory() throws {
         let fm = FileManager.default
         let home = fm.temporaryDirectory.appending(path: "sg-tc-\(UUID().uuidString.prefix(8))").path

@@ -1,9 +1,10 @@
 import Foundation
 
 /// What the app tells a topic plugin about the owner (`PluginWire.topicEvent`): the owner left a
-/// topic (its leave note was written) or came back to it (shown long enough, not too often).
+/// topic (its leave note was written) or came back to it (shown long enough, not too often), or
+/// one of the topic's terminals finished or needs the owner (`terminal`, `TopicTerminalEvents`).
 public enum TopicEventKind: String, Codable, Sendable {
-    case left, entered
+    case left, entered, terminal
 }
 
 /// When a topic's `entered` event is due (plan 3, the on-entry refresh). The app tells the gate
