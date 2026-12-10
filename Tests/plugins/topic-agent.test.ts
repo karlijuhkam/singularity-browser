@@ -1668,6 +1668,37 @@ test("terminalEventWithoutSessionIsDropped: nothing runs, and nothing is kept fo
   expect(userTexts(t.programs[0])).toEqual(["hi"]);
 });
 
+test("terminalEventWithoutSessionSetsAFixedNewsLine: no turn, but the done isn't lost; needs_you wins over a later done", async () => {
+  const t = make();
+  t.event()(terminalEvent(TERM_1, "done"));
+  await waitFor(() => newsPosts(t.posts).length === 1, "the fixed news line");
+  expect(newsPosts(t.posts)[0].payload.text).toBe("A terminal finished.");
+  expect((t.storage.get("news:" + TOPIC_A) as any).text).toBe("A terminal finished.");
+  t.event()(terminalEvent(TERM_2, "needs_you"));
+  await waitFor(() => newsPosts(t.posts).length === 2, "the needs-you line");
+  expect(newsPosts(t.posts)[1].payload.text).toBe("A terminal is waiting for you.");
+  t.event()(terminalEvent(TERM_1, "done"));
+  await sleep(60);
+  expect((t.storage.get("news:" + TOPIC_A) as any).text).toBe("A terminal is waiting for you.");
+  expect(t.programs.length).toBe(0);
+  expect(t.discoveries.length).toBe(0);
+});
+
+test("aTerminalTurnThatEndsWithAnErrorLeavesAFixedNewsLine: the events it took aren't lost silently", async () => {
+  for (const [states, text] of [[["done"], "A terminal finished."], [["done", "needs_you"], "A terminal is waiting for you."]] as const) {
+    // The terminal turn's program dies: the quiet turn ends with an error, not a result.
+    const t = make({ storage: withSession(), script: chat({ turn: (program) => (isQuiet(program) ? setTimeout(() => program.exit(1), 5) : undefined) }) });
+    t.event()({ topicID: TOPIC_A, kind: "entered", lastLook: null });
+    await waitFor(() => t.programs.length === 1 && userTexts(t.programs[0]).length === 1, "the refresh");
+    // Both wait behind the refresh, which dies too; then the terminal turn takes them and dies.
+    states.forEach((state, i) => t.event()(terminalEvent(i === 0 ? TERM_1 : TERM_2, state)));
+    await waitFor(() => newsPosts(t.posts).length === 1, "the fixed news line");
+    expect(newsPosts(t.posts)[0].payload.text).toBe(text);
+    expect(t.programs.length).toBe(2);
+    expect(userTexts(t.programs[1])[0]).toContain("terminals in this topic changed");
+  }
+});
+
 test("newChatClearsPendingTerminalEvents", async () => {
   // The owner's turns end only when the test says.
   const t = make({ storage: withSession(), script: chat({ turn: () => {} }) });

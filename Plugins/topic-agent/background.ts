@@ -72,8 +72,10 @@
 //             while the topic is busy, and go together as one turn when it is free: after any
 //             topic's quiet or owner turn ends (an idle run may make room) and when any stopped run
 //             frees a slot. A terminal turn the owner interrupts, or whose run makes room for the
-//             owner's, puts its events back (not one that ends with an error). A topic without a
-//             stored session keeps none; New Chat and a forgotten session clear them.
+//             owner's, puts its events back (not one that ends with an error: its events become the
+//             fixed news line "A terminal finished." / "A terminal is waiting for you."). A topic
+//             without a stored session keeps none and gets that fixed line instead of a turn; New
+//             Chat and a forgotten session clear them.
 // A quiet turn runs in that topic's conversation only when the topic has a stored session, no turn
 // is being answered, no card waits, and there is a program slot without stopping a busy run (the app
 // already decided dwell, spacing, the 30 s quiet and hourly cap, the Space's switch and read-only).
@@ -120,6 +122,10 @@ const TOPIC_TAB = /^topic:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 const TAB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 type TerminalState = "done" | "needs_you";
+
+/** The news line for terminal events no turn could report (no session, or the turn ended with an error). */
+export const TERMINAL_DONE_NEWS = "A terminal finished.";
+export const TERMINAL_NEEDS_YOU_NEWS = "A terminal is waiting for you.";
 type QuietKind = "left" | "entered" | "terminal";
 
 export type Clock = {
@@ -799,6 +805,10 @@ export function createTopicAgent(deps: Dependencies) {
         return;
       case "error": {
         const queued = topic.queued;
+        // A terminal turn's events end here (not retried: a signed-out account would fail forever),
+        // so they are not lost silently: a fixed news line says that something happened.
+        const taken = topic.terminalTaken;
+        if (taken !== null && taken.size > 0) noteTerminalsUnread(topic, [...taken.values()]);
         // The run ended itself (stopRun also ends the quiet turn). The owner asked nothing, so no
         // error is shown; a session that can't be continued shows at the owner's next message.
         // A message of the owner's waiting on it goes in a new run, and the queue after it.
@@ -996,6 +1006,16 @@ export function createTopicAgent(deps: Dependencies) {
   }
 
   /**
+   * Terminal events no turn will report: the news line says so in fixed words. "Waiting for you"
+   * wins, also over a "finished" line already shown.
+   */
+  function noteTerminalsUnread(topic: Topic, states: TerminalState[]): void {
+    const needsYou = states.includes("needs_you");
+    if (!needsYou && topic.news?.text === TERMINAL_NEEDS_YOU_NEWS) return;
+    setNews(topic, { text: needsYou ? TERMINAL_NEEDS_YOU_NEWS : TERMINAL_DONE_NEWS, at: isoNow() });
+  }
+
+  /**
    * The terminal turn under way won't report (the owner interrupted it, or its run makes room for
    * the owner's): the events it took wait again, in front, unless a newer state came for the tab.
    */
@@ -1068,7 +1088,11 @@ export function createTopicAgent(deps: Dependencies) {
     }
     if (heard !== null) {
       // Kept only for a conversation to continue; then it goes now or when the topic is free.
-      if (topic.session === undefined) return;
+      // Without one no turn runs, so a fixed news line keeps the done from being lost.
+      if (topic.session === undefined) {
+        noteTerminalsUnread(topic, [heard.state]);
+        return;
+      }
       topic.terminalEvents.set(heard.tabID, heard.state);
       drainTerminalEvents(topic);
       return;
