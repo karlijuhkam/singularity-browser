@@ -265,7 +265,7 @@ extension Space {
            group.root.tabIDs.count >= Self.maxPanesPerSplit {
             return false
         }
-        removeFromSplit(tabID)
+        leaveSplitForAnother(tabID)
         if let index = splits.firstIndex(where: { $0.root.contains(target) }) {
             splits[index].root = splits[index].root.inserting(tabID, beside: target, edge: edge).simplified()
         } else {
@@ -316,9 +316,16 @@ extension Space {
 
     /// Takes a tab out of its split. A split left with one tab dissolves.
     public mutating func removeFromSplit(_ tabID: UUID) {
+        removeFromSplit(tabID, keepingFolders: true)
+    }
+
+    /// `keepingFolders`: the tab stays in the sidebar as its own row, so a folder drawn after the
+    /// split's row follows the tab that keeps the row's slot (its first tab in the section's array
+    /// order; the row is drawn there before and after). Callers that take the tab away altogether
+    /// re-anchor first (`reanchorFolders`) and pass false.
+    mutating func removeFromSplit(_ tabID: UUID, keepingFolders: Bool) {
         guard let index = splits.firstIndex(where: { $0.root.contains(tabID) }) else { return }
-        // A folder drawn after the split's row stays after what is left of it.
-        reanchorFolders(leaving: [tabID])
+        if keepingFolders { keepFoldersAfterSplitRow(splits[index]) }
         guard let remaining = splits[index].root.removing(tabID)?.simplified(), case .split = remaining else {
             splits.remove(at: index)
             return
@@ -345,10 +352,38 @@ extension Space {
     public mutating func replaceInSplit(_ oldTab: UUID, with newTab: UUID) {
         if swapInSplit(oldTab, newTab) { return }
         guard oldTab != newTab, let new = tab(newTab), !new.isFavorite, splitGroup(containing: oldTab) != nil else { return }
-        removeFromSplit(newTab)
+        leaveSplitForAnother(newTab)
         guard let index = splits.firstIndex(where: { $0.root.contains(oldTab) }) else { return }
         reanchorFolders(leaving: [oldTab]) // it leaves the split's row
         splits[index].root = splits[index].root.replacing(oldTab, with: newTab)
+    }
+
+    /// A tab about to join another split leaves its own: folders drawn after its old row stay
+    /// after what is left of that row, not after the tab (which goes to the other split's row).
+    private mutating func leaveSplitForAnother(_ tabID: UUID) {
+        guard splitGroup(containing: tabID) != nil else { return }
+        reanchorFolders(leaving: [tabID])
+        removeFromSplit(tabID, keepingFolders: false)
+    }
+
+    /// Points the top-level folders drawn after `group`'s row at the tab in the row's slot.
+    private mutating func keepFoldersAfterSplitRow(_ group: SplitGroup) {
+        let members = group.root.tabIDs
+        guard folders.contains(where: { $0.place?.after.map(members.contains) == true }) else { return }
+        let home = splitHomeSections()[group.id]
+        let section: FolderSection
+        switch home {
+        case .pinned: section = .pinned
+        case .open: section = .open
+        default: return // a row in a folder or nowhere: no top-level folder follows it
+        }
+        guard let slot = tabs.first(where: { members.contains($0.id) && $0.section == home })?.id else { return }
+        let topLevel = Set(childFolders(of: nil).map(\.id))
+        for index in folders.indices where topLevel.contains(folders[index].id) && folders[index].place?.section == section {
+            if let after = folders[index].place?.after, members.contains(after) {
+                folders[index].place?.after = slot
+            }
+        }
     }
 
     /// Resizes the container at `path` inside a split (after a divider drag).

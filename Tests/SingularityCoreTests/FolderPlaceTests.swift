@@ -161,6 +161,45 @@ import Testing
         #expect(s.sidebarEntries(in: .open) == [.item(.tab(a.id)), .folder(f.id), .item(.tab(c.id)), .item(.tab(b.id))])
     }
 
+    @Test func aFolderAfterASplitStaysWhenItsFirstTabLeavesTheSplit() {
+        let a = web("A"), c = web("C"), b = web("B")
+        var s = space([a, c, b])
+        do { let r = s.split(b.id, beside: a.id, edge: .right); #expect(r) }
+        let f = Folder(name: "F", place: FolderPlace(section: .open, after: b.id))
+        s.folders.append(f)
+        // A keeps the row's slot (the row was drawn at A): F stays right below it.
+        s.removeFromSplit(a.id)
+        #expect(s.sidebarEntries(in: .open) == [.item(.tab(a.id)), .folder(f.id), .item(.tab(c.id)), .item(.tab(b.id))])
+    }
+
+    @Test func aFolderFollowsWhatIsLeftOfABiggerSplit() {
+        let a = web("A"), c = web("C"), b = web("B"), d = web("D")
+        var s = space([a, c, b, d])
+        do { let r = s.split(b.id, beside: a.id, edge: .right); #expect(r) }
+        do { let r = s.split(d.id, beside: b.id, edge: .right); #expect(r) }
+        let f = Folder(name: "F", place: FolderPlace(section: .open, after: d.id))
+        s.folders.append(f)
+        s.removeFromSplit(b.id)
+        let group = s.splitGroup(containing: a.id)!
+        let row = SidebarItem.split(groupID: group.id, tabIDs: group.root.tabIDs)
+        #expect(s.sidebarEntries(in: .open) == [.item(row), .folder(f.id), .item(.tab(c.id)), .item(.tab(b.id))])
+    }
+
+    @Test func aTabMovingToAnotherSplitLeavesTheFolderAfterItsOldRow() {
+        let a = web("A"), b = web("B"), c = web("C"), d = web("D")
+        var s = space([a, b, c, d])
+        do { let r = s.split(b.id, beside: a.id, edge: .right); #expect(r) }
+        do { let r = s.split(d.id, beside: c.id, edge: .right); #expect(r) }
+        let f = Folder(name: "F", place: FolderPlace(section: .open, after: a.id))
+        s.folders.append(f)
+        do { let r = s.split(a.id, beside: c.id, edge: .left); #expect(r) }
+        let group = s.splitGroup(containing: c.id)!
+        let row = SidebarItem.split(groupID: group.id, tabIDs: group.root.tabIDs)
+        // The C|D split now has A, so its row is drawn where A is; F stays after B, what is left of its old row.
+        #expect(s.sidebarEntries(in: .open) == [.item(row), .item(.tab(b.id)), .folder(f.id)])
+        #expect(s.folder(f.id)?.place?.after == b.id)
+    }
+
     @Test func closingTheAnchorOfASplitKeepsTheFolderAfterTheRest() {
         let a = web("A"), b = web("B"), d = web("D"), c = web("C")
         var s = space([a, b, d, c])

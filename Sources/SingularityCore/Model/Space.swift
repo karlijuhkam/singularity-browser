@@ -298,7 +298,7 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
     public mutating func makeFavorite(_ id: UUID, at index: Int = .max) -> Bool {
         guard canAddFavorite(id), let position = tabs.firstIndex(where: { $0.id == id }) else { return false }
         reanchorFolders(leaving: [id])
-        removeFromSplit(id)
+        removeFromSplit(id, keepingFolders: false)
         var tab = tabs.remove(at: position)
         tab.favoriteSite = Favorites.site(of: tab.url)
         tab.isOneOff = false
@@ -362,7 +362,7 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
         // A tab in a split hands its selection to a neighbouring pane, so the split stays on screen.
         let splitNeighbour = splitGroup(containing: id)?.root.tabIDs.first { $0 != id }
         reanchorFolders(leaving: [id])
-        removeFromSplit(id)
+        removeFromSplit(id, keepingFolders: false)
         let order = tabsInListOrder.map(\.id)
         tabs.removeAll { $0.id == id }
         guard selectedTabID == id else { return }
