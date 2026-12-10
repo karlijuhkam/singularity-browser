@@ -612,4 +612,76 @@ import Testing
         let old = try JSONDecoder().decode(LegacySpace.self, from: data)
         #expect(old.folders.map(\.id) == [f.id])
     }
+
+    // MARK: - Make Topic from a tab: a new folder in the tab's place
+
+    @Test func wrapInNewFolderKeepsThePlace() {
+        let a = web("A"), b = web("B"), c = web("C")
+        let f = Folder(name: "F", place: FolderPlace(section: .open, after: b.id))
+        var s = space([a, b, c], folders: [f])
+        let new = Folder(name: "B")
+        do { let r = s.wrapInNewFolder(b.id, folder: new, hiding: []); #expect(r) }
+        #expect(s.sidebarEntries(in: .open) == [.item(.tab(a.id)), .folder(new.id), .folder(f.id), .item(.tab(c.id))])
+        #expect(s.tab(b.id)?.folderID == new.id)
+        #expect(s.folder(new.id)?.parentID == nil)
+        // An unknown tab: nothing changes.
+        let before = s
+        do { let r = s.wrapInNewFolder(UUID(), folder: Folder(name: "X"), hiding: []); #expect(!r) }
+        #expect(s == before)
+    }
+
+    @Test func wrapInNewFolderNextToAHiddenTopicFolder() {
+        let a = web("A"), b = web("B")
+        let h = Folder(name: "H", place: FolderPlace(section: .open, after: a.id))
+        var s = space([a, b], folders: [h])
+        let new = Folder(name: "B")
+        do { let r = s.wrapInNewFolder(b.id, folder: new, hiding: [h.id]); #expect(r) }
+        #expect(s.sidebarEntries(in: .open, hiding: [h.id]) == [.item(.tab(a.id)), .folder(new.id)])
+        #expect(s.sidebarEntries(in: .open) == [.item(.tab(a.id)), .folder(h.id), .folder(new.id)])
+    }
+
+    @Test func wrapInNewFolderInPinned() {
+        let p1 = web("P1", pinned: true), p2 = web("P2", pinned: true)
+        var s = space([p1, p2])
+        let new = Folder(name: "P1")
+        do { let r = s.wrapInNewFolder(p1.id, folder: new, hiding: []); #expect(r) }
+        #expect(s.sidebarEntries(in: .pinned) == [.folder(new.id), .item(.tab(p2.id))])
+        #expect(s.tab(p1.id)?.folderID == new.id)
+    }
+
+    @Test func wrapInNewFolderInsideAFolder() {
+        let parent = Folder(name: "P", place: FolderPlace(section: .open, after: nil))
+        let child = Folder(name: "C", parentID: parent.id)
+        let a = web("A", in: parent.id), b = web("B", in: parent.id)
+        var s = space([a, b], folders: [parent, child])
+        let new = Folder(name: "B")
+        do { let r = s.wrapInNewFolder(b.id, folder: new, hiding: []); #expect(r) }
+        #expect(s.childFolders(of: parent.id).map(\.id) == [child.id, new.id])
+        #expect(s.folder(new.id)?.place == nil)
+        #expect(s.tab(b.id)?.folderID == new.id)
+        #expect(s.tab(a.id)?.folderID == parent.id)
+        #expect(s.sidebarEntries(in: .open) == [.folder(parent.id)])
+    }
+
+    @Test func wrapInNewFolderTakesTheWholeSplit() {
+        let a = web("A"), b = web("B"), c = web("C"), d = web("D")
+        var s = space([a, b, c, d])
+        do { let r = s.split(c.id, beside: b.id, edge: .right); #expect(r) }
+        let new = Folder(name: "C")
+        do { let r = s.wrapInNewFolder(c.id, folder: new, hiding: []); #expect(r) }
+        #expect(s.sidebarEntries(in: .open) == [.item(.tab(a.id)), .folder(new.id), .item(.tab(d.id))])
+        #expect(s.tab(b.id)?.folderID == new.id)
+        #expect(s.tab(c.id)?.folderID == new.id)
+        #expect(s.splitGroup(containing: b.id)?.root.tabIDs.count == 2)
+    }
+
+    @Test func wrapInNewFolderRefusesAFavorite() {
+        var fav = BrowserTab.web(URL(string: "https://fav.example.com/")!, title: "Fav")
+        fav.favoriteSite = "fav.example.com"
+        var s = space([fav])
+        let before = s
+        do { let r = s.wrapInNewFolder(fav.id, folder: Folder(name: "F"), hiding: []); #expect(!r) }
+        #expect(s == before)
+    }
+
 }

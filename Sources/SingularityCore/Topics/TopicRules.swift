@@ -140,6 +140,23 @@ public enum TopicRules {
         space.childFolders(of: parentID).filter { !topicFolders.contains($0.id) }
     }
 
+    /// "Make Topic" on a tab or terminal (spec 2026-12-10, item 1): the new folder's name, the tab's
+    /// title cleaned as a captured line (`CaptureRules.clean`: one line, no control characters) and
+    /// cut to 60 characters, or "Topic" when nothing is left.
+    public static func folderName(forTabTitle title: String) -> String {
+        guard let clean = CaptureRules.clean(title) else { return "Topic" }
+        return String(clean.prefix(60))
+    }
+
+    /// The project of the folder "Make Topic" makes around a tab: a terminal's own project (one the
+    /// Space still has) when it differs from what the folder would inherit from `parentFolder`, so
+    /// the topic's agent starts where the terminal works. Nil otherwise (a page, a terminal without
+    /// a project, or one already in the inherited project): the folder inherits.
+    public static func projectForTabTopic(tab: BrowserTab, space: Space, parentFolder: UUID?) -> UUID? {
+        guard tab.isTerminal, let own = space.project(tab.projectID) else { return nil }
+        return own.id == space.effectiveProject(ofFolder: parentFolder)?.id ? nil : own.id
+    }
+
     /// May the owner move folder `id` to `section` (a drag of its header, the menu's Move to)?
     /// Topics never nest and a topic's folder stays where it is: no when `id` is a topic's folder
     /// or inside one, when the target folder is a topic's folder or inside one, when the target is

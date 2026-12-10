@@ -263,4 +263,51 @@ import Testing
         #expect(TopicRules.folderMoveAllowed(w.o, to: .open, space: w.space, topicFolders: topics))
         #expect(TopicRules.folderMoveAllowed(w.o, to: .pinned, space: w.space, topicFolders: topics))
     }
+
+    // MARK: - Make Topic from a tab
+
+    @Test func folderNameForTabTopic() {
+        #expect(TopicRules.folderName(forTabTitle: "") == "Topic")
+        #expect(TopicRules.folderName(forTabTitle: "  \n ") == "Topic")
+        let long = String(repeating: "y", count: 70)
+        #expect(TopicRules.folderName(forTabTitle: long) == String(repeating: "y", count: 60))
+        #expect(TopicRules.folderName(forTabTitle: "one\ntwo\r\nthree") == CaptureRules.clean("one\ntwo\r\nthree"))
+        #expect(TopicRules.folderName(forTabTitle: "one\ntwo") == "one two")
+    }
+
+    private func projectWorld() -> (space: Space, folder: Folder, folderProject: Project, own: Project) {
+        let folderProject = Project(name: "web", path: "~/web"), own = Project(name: "api", path: "~/api")
+        let folder = Folder(name: "F", projectID: folderProject.id)
+        var space = Space(name: "Work", slug: "work", colorHex: "#000000", folders: [folder])
+        space.projects = [folderProject, own]
+        return (space, folder, folderProject, own)
+    }
+
+    @Test func projectForTabTopicUsesTheTerminalsOwn() {
+        let w = projectWorld()
+        var t = BrowserTab.terminal(workingDirectory: "~/api")
+        t.projectID = w.own.id
+        t.folderID = w.folder.id
+        #expect(TopicRules.projectForTabTopic(tab: t, space: w.space, parentFolder: w.folder.id) == w.own.id)
+        // At the top level (no inherited project) too.
+        #expect(TopicRules.projectForTabTopic(tab: t, space: w.space, parentFolder: nil) == w.own.id)
+        // A project that no longer exists counts as none.
+        t.projectID = UUID()
+        #expect(TopicRules.projectForTabTopic(tab: t, space: w.space, parentFolder: w.folder.id) == nil)
+    }
+
+    @Test func projectForTabTopicIsNilWhenItMatchesTheParent() {
+        let w = projectWorld()
+        var t = BrowserTab.terminal(workingDirectory: "~/web")
+        t.projectID = w.folderProject.id
+        #expect(TopicRules.projectForTabTopic(tab: t, space: w.space, parentFolder: w.folder.id) == nil)
+    }
+
+    @Test func projectForTabTopicIsNilForAPage() {
+        let w = projectWorld()
+        var t = BrowserTab.web(url, title: "page")
+        t.projectID = w.own.id
+        #expect(TopicRules.projectForTabTopic(tab: t, space: w.space, parentFolder: nil) == nil)
+    }
+
 }

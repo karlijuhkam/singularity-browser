@@ -185,6 +185,8 @@ enum TabDrop {
 /// The right-click menu of a tab (sidebar rows and split chips).
 struct TabContextMenu: View {
     @Environment(AppState.self) private var state
+    /// The window the menu is in: "Make Topic" shows the new topic there.
+    @Environment(\.browserWindowID) private var windowID
     let tab: BrowserTab
     let space: Space
 
@@ -240,6 +242,11 @@ struct TabContextMenu: View {
 
         if tab.folderID != nil {
             Button("Remove from Folder") { state.moveTab(tab.id, to: .open) }
+        }
+
+        // A folder around the tab (a split: around the whole split) becomes a new topic.
+        if state.canMakeTopic(fromTab: tab.id, in: space.id) {
+            Button("Make Topic") { state.makeTopic(fromTab: tab.id, in: windowID) }
         }
 
         Divider()

@@ -994,6 +994,191 @@ extension AppTests {
         #expect(after.pointer == .resolved(spaceID: f.workID, folderID: folder.id))
     }
 
+    // MARK: - Make Topic from a tab or terminal (spec 2026-12-10, item 1)
+
+    /// A Tabs row before and after Loose: Tabs is "Before", "Loose", "After".
+    func surroundLoose(_ f: Fixture) -> (before: UUID, after: UUID) {
+        let before = BrowserTab.web(URL(string: "about:blank")!, title: "Before")
+        let after = BrowserTab.web(URL(string: "about:blank")!, title: "After")
+        f.state.mutateSpace(f.workID) { space in
+            space.tabs.insert(before, at: 0)
+            space.append(after)
+        }
+        return (before.id, after.id)
+    }
+
+    func newFolder(_ f: Fixture, holding tabID: UUID) throws -> Folder {
+        let id = try #require(f.work.tab(tabID)?.folderID)
+        return try #require(f.work.folder(id))
+    }
+
+    @Test func makeTopicFromATabPutsItInANewFolderWhereItWas() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let around = surroundLoose(f)
+        #expect(f.state.canMakeTopic(fromTab: f.loose, in: f.workID))
+        let made = try #require(f.state.makeTopic(fromTab: f.loose, in: nil))
+        let folder = try newFolder(f, holding: f.loose)
+        #expect(folder.parentID == nil)
+        #expect(f.work.sidebarEntries(in: .open) == [.item(.tab(around.before)), .folder(folder.id), .item(.tab(around.after))])
+        let id = try #require(await made.value)
+        let topic = try #require(f.state.threads.threads.first { $0.id == id })
+        #expect(TopicRules.isTopic(topic))
+        #expect(topic.pointer == .resolved(spaceID: f.workID, folderID: folder.id))
+        // The topic's folder is now a topic's: the classic list leaves it out, the rows stay.
+        #expect(f.state.classicEntries(in: .open, space: f.work) == [.item(.tab(around.before)), .item(.tab(around.after))])
+        #expect(!f.state.canMakeTopic(fromTab: f.loose, in: f.workID))
+    }
+
+    @Test func makeTopicFromATabNamesTheTopicAfterTheTab() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let made = try #require(f.state.makeTopic(fromTab: f.loose, in: nil))
+        let id = try #require(await made.value)
+        let topic = try #require(f.state.threads.threads.first { $0.id == id })
+        let folder = try newFolder(f, holding: f.loose)
+        #expect(folder.name == "Loose")
+        #expect(topic.title == folder.name)
+        #expect(!topic.title.hasPrefix("New chat"))
+    }
+
+    @Test func makeTopicFromATerminalUsesItsOwnProject() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let web = Project(name: "web", path: "~/web"), api = Project(name: "api", path: "~/api")
+        f.state.mutateSpace(f.workID) { space in
+            space.projects = [web, api]
+            if let index = space.folders.firstIndex(where: { $0.id == f.alphaID }) { space.folders[index].projectID = web.id }
+            space.updateTab(f.aTerminal) { $0.projectID = api.id }
+        }
+        let made = try #require(f.state.makeTopic(fromTab: f.aTerminal, in: nil))
+        let folder = try newFolder(f, holding: f.aTerminal)
+        #expect(folder.parentID == f.alphaID)
+        #expect(folder.projectID == api.id)
+        #expect(f.work.childFolders(of: f.alphaID).map(\.id) == [folder.id])
+        // The rest of Alpha stays where it was.
+        #expect(f.work.tab(f.a1)?.folderID == f.alphaID)
+        _ = await made.value
+
+        // A terminal in its folder's own project: the new folder inherits it, no project of its own.
+        let second = BrowserTab.terminal(workingDirectory: "~/web")
+        f.state.mutateSpace(f.workID) { space in
+            var tab = second
+            tab.projectID = web.id
+            space.append(tab)
+            space.moveTab(tab.id, to: .folder(f.betaID))
+            if let index = space.folders.firstIndex(where: { $0.id == f.betaID }) { space.folders[index].projectID = web.id }
+        }
+        _ = await f.state.makeTopic(fromTab: second.id, in: nil)?.value
+        #expect(try newFolder(f, holding: second.id).projectID == nil)
+    }
+
+    @Test func makeTopicFromATabShowsItOnTheStage() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let made = try #require(f.state.makeTopic(fromTab: f.loose, in: nil))
+        let id = try #require(await made.value)
+        #expect(f.state.showsClassicTopic(in: nil))
+        #expect(f.state.selectedTopic(in: nil)?.id == id)
+        #expect(f.state.stageTabID(in: nil) == f.loose)
+        #expect(f.state.stageIsOpen(in: nil))
+        #expect(f.work.selectedTabID == f.loose)
+    }
+
+    @Test func makeTopicFromASplitTakesTheWholeSplit() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let around = surroundLoose(f)
+        let beside = BrowserTab.web(URL(string: "about:blank")!, title: "Beside")
+        f.state.mutateSpace(f.workID) { space in
+            space.append(beside)
+            _ = space.split(beside.id, beside: f.loose, edge: .right)
+        }
+        let made = try #require(f.state.makeTopic(fromTab: beside.id, in: nil))
+        let folder = try newFolder(f, holding: f.loose)
+        #expect(f.work.tab(beside.id)?.folderID == folder.id)
+        #expect(f.work.splitGroup(containing: f.loose)?.root.tabIDs.contains(beside.id) == true)
+        #expect(f.work.sidebarEntries(in: .open) == [.item(.tab(around.before)), .folder(folder.id), .item(.tab(around.after))])
+        #expect(folder.name == "Beside")
+        _ = try #require(await made.value)
+        #expect(f.state.stageTabID(in: nil) == beside.id)
+    }
+
+    @Test func makeTopicFromATabRollsBackWhenTheFileCantBeWritten() async throws {
+        let f = try make()
+        defer { finish(f) }
+        // The threads folder is a file now: `createTopic` can't write (`.failed`).
+        try FileManager.default.removeItem(at: f.threads)
+        try Data("not a folder".utf8).write(to: f.threads)
+        let snapshot = f.work
+        #expect(f.state.canMakeTopic(fromTab: f.loose, in: f.workID))
+        #expect(f.state.makeTopic(fromTab: f.loose, in: nil) == nil)
+        #expect(f.work == snapshot)
+        #expect(f.work.folders.count == 2)
+        #expect(f.work.tab(f.loose)?.folderID == nil)
+    }
+
+    @Test func makeTopicIsNotOfferedInsideATopicOrForAFavorite() async throws {
+        let f = try make()
+        defer { finish(f) }
+        _ = try await writeTopics(f)
+        // A topic's tab, also in a subfolder of the topic's folder.
+        #expect(!f.state.canMakeTopic(fromTab: f.a1, in: f.workID))
+        #expect(!f.state.canMakeTopic(fromTab: f.b1, in: f.workID))
+        let sub = Folder(name: "Sub", parentID: f.alphaID)
+        let deep = BrowserTab.web(URL(string: "about:blank")!, title: "Deep")
+        f.state.mutateSpace(f.workID) { space in
+            space.folders.append(sub)
+            space.append(deep)
+            space.moveTab(deep.id, to: .folder(sub.id))
+        }
+        #expect(!f.state.canMakeTopic(fromTab: deep.id, in: f.workID))
+        #expect(f.state.makeTopic(fromTab: deep.id, in: nil) == nil)
+        #expect(f.work.tab(deep.id)?.folderID == sub.id)
+
+        let favorite = BrowserTab.web(URL(string: "https://fav.example.com/")!, title: "Fav")
+        f.state.mutateSpace(f.workID) { space in
+            space.append(favorite)
+            _ = space.makeFavorite(favorite.id)
+        }
+        #expect(f.work.tab(favorite.id)?.isFavorite == true)
+        #expect(!f.state.canMakeTopic(fromTab: favorite.id, in: f.workID))
+        let folders = f.work.folders
+        #expect(f.state.makeTopic(fromTab: favorite.id, in: nil) == nil)
+        #expect(f.work.folders == folders)
+    }
+
+    @Test func makeTopicFromATabBesideATopicsFolderWorks() async throws {
+        let f = try make()
+        defer { finish(f) }
+        // Outer holds the topic folder Alpha and a plain tab.
+        let outer = Folder(name: "Outer")
+        let plain = BrowserTab.web(URL(string: "about:blank")!, title: "Plain")
+        f.state.mutateSpace(f.workID) { space in
+            space.folders.append(outer)
+            space.moveFolder(f.alphaID, into: outer.id)
+            space.append(plain)
+            space.moveTab(plain.id, to: .folder(outer.id))
+        }
+        _ = try await writeTopics(f)
+        #expect(f.state.canMakeTopic(fromTab: plain.id, in: f.workID))
+        let made = try #require(f.state.makeTopic(fromTab: plain.id, in: nil))
+        let id = try #require(await made.value)
+        let folder = try newFolder(f, holding: plain.id)
+        #expect(folder.parentID == outer.id)
+        #expect(f.work.childFolders(of: outer.id).map(\.id) == [f.alphaID, folder.id])
+        #expect(f.state.threads.threads.first { $0.id == id }.map(TopicRules.isTopic) == true)
+    }
+
+    @Test func makeTopicIsNotOfferedWithTopicsOff() async throws {
+        let f = try make(topicsEnabled: false)
+        defer { finish(f) }
+        #expect(!f.state.canMakeTopic(fromTab: f.loose, in: f.workID))
+        #expect(f.state.makeTopic(fromTab: f.loose, in: nil) == nil)
+        #expect(f.work.folders.count == 2)
+        #expect(f.work.tab(f.loose)?.folderID == nil)
+    }
+
     // MARK: - Closing
 
     @Test func closeTopicAsksForRunningTerminal() async throws {

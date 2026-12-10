@@ -328,6 +328,41 @@ public struct Space: Codable, Hashable, Identifiable, Sendable {
         }
     }
 
+    /// "Make Topic" on a tab (spec 2026-12-10, item 1): adds `folder` where the tab's row is drawn
+    /// (for a tab in a split, the split's row), then moves the tab, or the whole split, into it.
+    /// - In Pinned or Tabs the folder becomes a top-level folder at the row's drawn place, so it
+    ///   is drawn where the row was (`hiding`: topics' folders, as for every move by a drawn row).
+    /// - In folder P it becomes a child of P, the last of P's child folders (a folder draws its
+    ///   folders before its tabs, so it can't take the row's own place there).
+    /// The folder's `parentID` and `place` are set here. False, with nothing changed, for a
+    /// favorite, an unknown tab, a tab whose folder is gone, or a folder id already in use.
+    @discardableResult
+    public mutating func wrapInNewFolder(_ tabID: UUID, folder: Folder, hiding: Set<UUID>) -> Bool {
+        guard let tab = tab(tabID), !tab.isFavorite, self.folder(folder.id) == nil else { return false }
+        let group = splitGroup(containing: tabID)
+        // The section the row is drawn in: a split's home, else the tab's own.
+        let rowSection = group.flatMap { splitHomeSections()[$0.id] } ?? tab.section
+        var added = folder
+        switch rowSection {
+        case .favorites:
+            return false
+        case .pinned, .open:
+            guard let top = FolderSection(rowSection),
+                  let row = sidebarEntries(in: top, hiding: hiding).firstIndex(where: { $0.ids.contains(tabID) })
+            else { return false }
+            added.parentID = nil
+            added.place = FolderPlace(section: top, after: nil) // placed for real by `moveEntry`
+            moveEntry(.folder(added.id), to: top, atRow: row, hiding: hiding) { $0.folders.append(added) }
+        case .folder(let parentID):
+            guard self.folder(parentID) != nil else { return false }
+            added.parentID = parentID
+            added.place = nil
+            folders.append(added) // `childFolders` keeps `folders` order: the last of P's
+        }
+        moveTab(tabID, to: .folder(added.id), atRow: .max, hiding: hiding)
+        return true
+    }
+
     // MARK: - Favorites
 
     /// Whether the tab may become a favorite: a web tab on a site, not one already, with room (12).

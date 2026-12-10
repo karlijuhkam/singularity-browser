@@ -483,6 +483,49 @@ extension AppState {
         }
     }
 
+    /// Whether a tab's or terminal's menu offers "Make Topic" (spec 2026-12-10, item 1): the Space
+    /// has Topics on, the tab is no favorite, and it is in no topic: neither the folder it is shown
+    /// in nor any folder above it is a topic's (`topicFolder(holding:in:)` walks up from
+    /// `folderShowing`). A topic's folder beside it in the same parent doesn't count: the new
+    /// folder would not nest with it.
+    func canMakeTopic(fromTab tabID: UUID, in spaceID: UUID) -> Bool {
+        guard let space = space(spaceID), space.topicsEnabled, let tab = space.tab(tabID), !tab.isFavorite else { return false }
+        return topicFolder(holding: tabID, in: space) == nil
+    }
+
+    /// "Make Topic" on a tab or terminal: a new folder named after the tab (`TopicRules.folderName`)
+    /// takes the tab's place and the tab (a split: the whole split) moves into it; a terminal whose
+    /// own project differs from the one the folder would inherit gives the folder that project. Then
+    /// the folder becomes a topic (`makeTopic(fromFolder:in:)`). If the topic's file can't be
+    /// written, the Space is put back as it was in the same main-actor turn (no folder left behind,
+    /// the tab where it was) and the result is nil. Otherwise the task waits for the topic's id,
+    /// shows it in the window (taken now: the owner may click into another one meanwhile) and puts
+    /// the tab on its stage.
+    @discardableResult
+    func makeTopic(fromTab tabID: UUID, in windowID: UUID?) -> Task<ThreadSummary.ID?, Never>? {
+        guard let space = spaces.first(where: { $0.tab(tabID) != nil }), let tab = space.tab(tabID),
+              canMakeTopic(fromTab: tabID, in: space.id) else { return nil }
+        let snapshot = space
+        let folder = Folder(name: TopicRules.folderName(forTabTitle: tab.displayTitle),
+                            projectID: TopicRules.projectForTabTopic(tab: tab, space: space, parentFolder: space.folderShowing(tab)))
+        let hiding = classicHiddenFolderIDs(in: space)
+        var wrapped = false
+        mutateSpace(space.id) { wrapped = $0.wrapInNewFolder(tabID, folder: folder, hiding: hiding) }
+        guard wrapped, let made = makeTopic(fromFolder: folder.id, in: space.id) else {
+            if wrapped { mutateSpace(space.id) { $0 = snapshot } }
+            return nil
+        }
+        let window = windowID ?? frontWindowID
+        return Task { [weak self] in
+            guard let id = await made.value else { return nil }
+            // Only an open topic in a Space with Topics on is shown (as `makeTopic(line:)` checks).
+            if let self, self.topicProgramContext(id) != nil, self.enterTopic(id, in: window) == .entered {
+                self.putOnStage(tabID, in: window)
+            }
+            return id
+        }
+    }
+
     /// Classic's "Make Topic" on a thread: `topic: true`; a thread without a folder gets one named
     /// after its title (in its Space, else the front window's). Nil, with nothing written, for a
     /// thread whose folder nests with a topic (`folderNestsWithTopic`).
