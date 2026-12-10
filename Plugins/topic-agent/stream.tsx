@@ -18,7 +18,7 @@
 //
 // The news line (`news{text, at}` from the on-entry refresh or a terminal turn; the background keeps
 // the latest and posts it again at each hello) is a banner at the top of the stream: "Since you last
-// looked: …", dismissed by its ✕ (in the page only), replaced by the next one and cleared by
+// looked: …", dismissed by its ✕ (`dismissNews`: the background forgets it too), replaced by the next one and cleared by
 // `news{text: null}`. It is never a chat message.
 //
 // Everything Claude, a page, a terminal or a connector says is shown as text: answers go through
@@ -350,7 +350,11 @@ function App({ bridge }: { bridge: Bridge }) {
   const view: CardsView = { items, cards, stage: (tabID) => void stage(tabID) };
   return (
     <div class="app">
-      {news !== null && <News text={news} dismiss={() => setNews(null)} />}
+      {news !== null && <News text={news} dismiss={() => {
+        setNews(null);
+        // The background forgets it too, so the next page (or a restart) doesn't show it again.
+        void request({ type: "dismissNews" });
+      }} />}
       <Conversation messages={state.messages} view={view} permissions={permissions} answer={(id, allow) => void answer(id, allow)}
         queue={state.queue ?? NO_QUEUE} sending={state.sendAfterStop ?? null} unqueue={(id) => void unqueue(id)} />
       <Footer state={state} draft={draft} edit={edit} send={() => void send()} sendNow={() => void send(true)} problem={problem}
@@ -359,7 +363,7 @@ function App({ bridge }: { bridge: Bridge }) {
   );
 }
 
-/** The news line: drawn as a text child (escaped), with a ✕ that hides it. */
+/** The news line: drawn as a text child (escaped), with a ✕ that dismisses it (here and in the background). */
 function News({ text, dismiss }: { text: string; dismiss: () => void }) {
   return (
     <div class="news" role="status">

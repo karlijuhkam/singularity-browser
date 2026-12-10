@@ -22,6 +22,7 @@
 //   { type: "sendNow", text }   stops the turn being answered, then sends the queue and `text` as one message
 //   { type: "unqueue", id }     takes one queued message back ({ error } when it already went)
 //   { type: "draft", text }     { type: "scroll", anchor }   (kept for the page, per topic)
+//   { type: "dismissNews" }     the owner's ✕ on the news line: it is forgotten (no later hello shows it)
 //   { type: "stage", tabID }    puts a tab of the topic on the stage (singularity.topic.stage's answer)
 //   { type: "permit", id, allow }   the owner's answer to a card (allow: true is Allow once)
 //   { type: "discover" }        finds the Space account's claude.ai connectors and reports them to the
@@ -82,7 +83,7 @@
 // the news line (entered, terminal; nothing for "-" or an empty reply) or is dropped (left):
 //   { type: "news", text, at }   a line of news since the owner last looked (cleaned, untrusted); the
 //                                latest is kept (storage `news:<id>`) and posted again at each hello
-//   { type: "news", text: null } clears it (at a `left` event and New Chat)
+//   { type: "news", text: null } clears it (at a `left` event, New Chat and the page's dismissNews)
 // The owner comes first: a message sent during a quiet turn shows at once, the quiet turn is
 // interrupted and the message goes as soon as it ended (after 5 s without an end, the run is
 // stopped and the message goes in a new one). Idle stop counts a quiet turn like any turn.
@@ -1339,6 +1340,11 @@ export function createTopicAgent(deps: Dependencies) {
         }
         changed(topic);
         return state(topic);
+
+      case "dismissNews":
+        // The owner's ✕ on this page's news line: forgotten, so no later hello shows it again.
+        setNews(topic, null);
+        return { ok: true };
 
       case "draft": {
         if (typeof message.text !== "string" || message.text.length > MAX_TEXT_LENGTH) return { error: "unknown request" };

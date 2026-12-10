@@ -435,6 +435,8 @@ test("newsBannerShowsAndDismisses: drawn as text, ✕ clears it, a later news re
   one("button.news-dismiss")!.click();
   await settle();
   expect(all(".news").length).toBe(0);
+  // The background is told, so the line isn't shown again at the next hello.
+  expect(page.sent.filter((p) => p.type === "dismissNews")).toEqual([{ type: "dismissNews" }]);
 
   page.post({ type: "news", text: "CI is green", at: "2027-01-15T09:00:00Z" });
   await settle();

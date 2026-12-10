@@ -91,8 +91,8 @@ lift updated to name the third event.
 - **The news line is kept** (controller ruling): the latest `{ text, at }` in the plugin's storage
   (`news:<topic id>`), posted with every hello, so a page opened later (or after a restart) shows a
   line a terminal turn left while the topic had no page. A `left` event and New Chat clear it; a
-  refresh answering `-` leaves it. The page's ✕ hides it in that page only: the next hello shows it
-  again until a `left` or New Chat.
+  refresh answering `-` leaves it. The page's ✕ sends `dismissNews`, which clears it for that page's
+  own topic (taken from the page's tab id, never from the payload), so no later hello shows it.
 - **Known behaviours.**
   - The hourly cap counts an event when it falls due, before the send-time re-check: one dropped
     there (topic closed, switch off, tab moved) still uses a slot of that hour.
@@ -100,6 +100,11 @@ lift updated to name the third event.
     on the Dock badge again (no late banner is sent).
   - Closing a terminal tab withdraws its waiting event (its board row goes).
   - Events taken into a terminal turn are lost only when that turn ends with an error.
+  - An owner turn's end drains every topic at once, so that topic's warm run, now the least recently
+    used idle one, may be stopped at once to serve another topic's waiting terminal event; the
+    owner's next message there then resumes the session in a new (cold) run.
+  - A terminal turn whose start is refused because another start took the slot meanwhile keeps its
+    events (they were not taken); they wait until the next event, turn end or stopped run.
   - **The gate is checked when the app sends, not when a waiting event runs.** The plugin may hold an
     event until the topic is free; the turn then runs even if the Space's switch went off or the
     Space went read-only meanwhile (the door then refuses `topic_update`; reads still run).

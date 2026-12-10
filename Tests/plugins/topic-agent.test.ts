@@ -1784,6 +1784,30 @@ test("newChatClearsTheKeptNewsLine", async () => {
   expect(newsPosts(t.posts).length).toBe(before);
 });
 
+test("dismissNewsForgetsOnlyThePagesOwnTopicsLine: the ✕ clears it for every later hello; another topic's stays", async () => {
+  const storage = new Map<string, unknown>([["session:" + TOPIC_A, "sess-a"], ["session:" + TOPIC_B, "sess-b"]]);
+  const t = make({ storage, script: chat({ turn: (program) => program.say(...resultOnlyTurn("sess-new", "Done in " + String(program.topic).slice(0, 4))) }) });
+  t.event()(terminalEvent(TERM_1, "done", TOPIC_A));
+  t.event()(terminalEvent(TERM_2, "done", TOPIC_B));
+  await waitFor(() => t.storage.has("news:" + TOPIC_A) && t.storage.has("news:" + TOPIC_B), "both kept lines");
+  // The topic comes from the page's tab id: a topicID in the payload counts for nothing.
+  expect(await t.page(TOPIC_A)({ type: "dismissNews", topicID: TOPIC_B })).toEqual({ ok: true });
+  expect(t.storage.has("news:" + TOPIC_A)).toBe(false);
+  expect(t.storage.has("news:" + TOPIC_B)).toBe(true);
+  expect(t.posts.some((p) => p.topicID === TOPIC_A && p.payload?.type === "news" && p.payload.text === null)).toBe(true);
+  const before = newsPosts(t.posts).length;
+  await t.page(TOPIC_A)({ type: "hello" });
+  await t.page(TOPIC_B)({ type: "hello" });
+  await waitFor(() => newsPosts(t.posts).length === before + 1, "B's line at its hello");
+  await sleep(60);
+  expect(newsPosts(t.posts).slice(before).map((p) => p.topicID)).toEqual([TOPIC_B]);
+  // After a restart, too.
+  const u = make({ storage: t.storage, dataFolder: t.dataFolder });
+  await u.page(TOPIC_A)({ type: "hello" });
+  await sleep(60);
+  expect(newsPosts(u.posts)).toEqual([]);
+});
+
 test("anInterruptedTerminalTurnPutsItsEventsBack: they go again after the owner's turn", async () => {
   let terminalTurns = 0;
   const t = make({
