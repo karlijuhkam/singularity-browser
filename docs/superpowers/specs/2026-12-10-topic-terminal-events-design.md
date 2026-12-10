@@ -70,8 +70,8 @@ lift updated to name the third event.
 - **App.** Core `TopicTerminalEvents` (`state(before:after:)`: into done, or into waiting / a new
   reason for waiting; `announces`) and `TopicTerminalEventGate` (one entry per tab, 30 s after the
   latest offer, 12 a rolling hour per topic); `AppState+TopicTerminalEvents` feeds it from
-  `InboxCenter.onBoardChange`, withdraws a waiting change when the terminal works again or its row
-  goes, and sends (`PluginManager.sendTopicEvent(.terminal, …)`, the tab id as a lower-case UUID)
+  `InboxCenter.onBoardChange`, withdraws a waiting change when the terminal works again, its row
+  goes, or the owner looks at or goes to the tab, and sends (`PluginManager.sendTopicEvent(.terminal, …)`, the tab id as a lower-case UUID)
   only if the same topic still hears the tab at send time. The switch's text is "Let topic agents
   work between your messages: leave notes, check for news when you come back, and read a terminal
   that finishes or needs you".
@@ -105,6 +105,23 @@ lift updated to name the third event.
     owner's next message there then resumes the session in a new (cold) run.
   - A terminal turn whose start is refused because another start took the slot meanwhile keeps its
     events (they were not taken); they wait until the next event, turn end or stopped run.
+  - **Looked at is not told.** A change is not offered while the owner looks at the terminal (the
+    inbox's own `InboxRules.isLookedAt`: app active, window key, tab on screen); one still waiting
+    is withdrawn then, and when the owner goes to the tab (`InboxCenter.wentToTerminal`, through
+    `onWentToTerminal`). Such a "done" makes no inbox entry either (the inbox's rule on arrival), so
+    no banner is missed.
+  - **A done no turn reports leaves a fixed news line** instead of being lost: a `terminal` event
+    for a topic with no stored session runs no turn and sets "A terminal finished." (done) or
+    "A terminal is waiting for you." (needs_you; it wins, also over a "finished" line already
+    shown); a terminal turn that ends with an error does the same for the events it took.
+  - **A heard done can still go unannounced and untold (rare):** one dropped by the 12-an-hour cap,
+    or by the send-time re-check (topic closed, switch off, tab moved), made no banner and reaches
+    no agent; its inbox entry and the sidebar's check stay.
+  - An `entered` refresh's reply (other than `-`) replaces a terminal turn's news line.
+  - A `left` arriving while a terminal turn runs gets no quiet turn (as any quiet turn while
+    another runs); the app's own "Where I left off" is still written and the news line cleared.
+  - A tab that reports only bells or notifications (no status records) shows on the board as
+    waiting, so the agent is told it "is waiting for the owner".
   - **The gate is checked when the app sends, not when a waiting event runs.** The plugin may hold an
     event until the topic is free; the turn then runs even if the Space's switch went off or the
     Space went read-only meanwhile (the door then refuses `topic_update`; reads still run).
