@@ -36,7 +36,8 @@
 //                   {"kind":"ask","text":"…","space":{"slug":"work","name":"Work"}}  (needs permissions.ask; space is null
 //                                                                                 where the Space isn't switched on for the plugin)
 //                   {"kind":"topicChanged","topic":"<uuid>","items":[…]}       (needs permissions.topics: a topic's strip changed)
-//                   {"kind":"topicEvent","topic":"<uuid>","event":"left"|"entered","lastLook":"<ISO-8601>"|null}
+//                   {"kind":"topicEvent","topic":"<uuid>","event":"left"|"entered"|"terminal","lastLook":"<ISO-8601>"|null,
+//                    "terminal":"<tab id>","state":"done"|"needs_you"  (only with "terminal")}
 //                                                                                (needs permissions.topics: the owner left a topic
 //                                                                                 or came back to it; a hint, no reply)
 //   plugin -> app   {"kind":"reply","requestID":1,"payload":…}
@@ -326,7 +327,7 @@ const storage = Object.freeze({
 //   onChange(cb)          → cb({ topicID, items }) when a strip of a topic whose page the plugin shows
 //                           changes (a tab added or closed, a title, a terminal's state); at most 4 a
 //                           second per topic, the newest state last.
-//   onEvent(cb)           → cb({ topicID, kind: "left" | "entered", lastLook }) when the owner left a topic
+//   onEvent(cb)           → cb({ topicID, kind: "left" | "entered" | "terminal", lastLook, terminal? }) when the owner left a topic
 //                           (its leave note was written) or came back to it (shown 5 s, at most once in
 //                           10 minutes); lastLook is when the owner last left it (ISO-8601) or null. Only
 //                           for an open topic in a Space with Topics on and its "between messages" switch
@@ -648,7 +649,13 @@ type Ask = { text: string; space: { slug: string; name: string } | null };
 let askHandler: ((ask: Ask) => void) | null = null;
 let topicChangeHandler: ((change: { topicID: string; items: unknown[] }) => void) | null = null;
 /** The owner left a topic or came back to it (`singularity.topic.onEvent`). */
-type TopicEvent = { topicID: string; kind: "left" | "entered"; lastLook: string | null };
+type TopicEvent = {
+  topicID: string;
+  kind: "left" | "entered" | "terminal";
+  lastLook: string | null;
+  /** Only for kind "terminal": a topic terminal that finished or needs the owner. */
+  terminal?: { tabID: string; state: "done" | "needs_you" };
+};
 let topicEventHandler: ((event: TopicEvent) => void) | null = null;
 
 /** Asks the app for one of the small things a permission allows; resolves with `{ ok, error? }`. */
@@ -907,10 +914,17 @@ function handleLine(line: string): void {
     // Like frontChanged: wait for the plugin's top-level code, so a handler registered there gets it.
     void pluginLoaded.then(() => {
       if (!topicEventHandler || typeof message.topic !== "string") return;
-      if (message.event !== "left" && message.event !== "entered") return;
+      if (message.event !== "left" && message.event !== "entered" && message.event !== "terminal") return;
       const lastLook = typeof message.lastLook === "string" ? message.lastLook : null;
+      const event: TopicEvent = { topicID: message.topic, kind: message.event, lastLook };
+      if (message.event === "terminal") {
+        // A terminal event without a tab id and a known state is dropped, silently.
+        if (typeof message.terminal !== "string") return;
+        if (message.state !== "done" && message.state !== "needs_you") return;
+        event.terminal = { tabID: message.terminal, state: message.state };
+      }
       try {
-        topicEventHandler({ topicID: message.topic, kind: message.event, lastLook });
+        topicEventHandler(event);
       } catch (error) {
         log("error", ["topic.onEvent handler threw: " + describeError(error)]);
       }

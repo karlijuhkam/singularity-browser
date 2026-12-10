@@ -346,7 +346,7 @@ struct TopicProgramTests {
     /// A clock the app's closures read, and what `sendTopicEvent` was given.
     @MainActor final class EventLog {
         var now = TopicProgramTests.clock
-        var events: [(kind: TopicEventKind, topic: UUID, lastLook: Date?)] = []
+        var events: [(kind: TopicEventKind, topic: UUID, lastLook: Date?, terminal: SingularityCore.TopicTerminalNote?)] = []
         func at(_ seconds: TimeInterval) -> Date { TopicProgramTests.clock.addingTimeInterval(seconds) }
         func move(to seconds: TimeInterval) { now = at(seconds) }
     }
@@ -356,7 +356,7 @@ struct TopicProgramTests {
         rig.state.threads.now = { log.now }
         rig.state.secondsSinceInput = { 1 }
         rig.state.inbox.appIsActive = { true }
-        rig.manager.topicEventSink = { kind, topic, look in log.events.append((kind, topic, look)) }
+        rig.manager.topicEventSink = { kind, topic, look, terminal in log.events.append((kind, topic, look, terminal)) }
         return log
     }
 
@@ -522,19 +522,25 @@ struct TopicProgramTests {
         defer { finish(rig) }
         rig.manager.sendTopicEvent(.entered, topic: rig.alpha, lastLook: Self.clock)
         rig.manager.sendTopicEvent(.left, topic: rig.beta, lastLook: nil)
+        let tab = "11111111-1111-1111-1111-111111111111"
+        rig.manager.sendTopicEvent(.terminal, topic: rig.alpha, lastLook: nil,
+                                   terminal: SingularityCore.TopicTerminalNote(tabID: tab, state: .done))
         var heard: [JSONValue] = []
         let deadline = ContinuousClock.now + .seconds(10)
-        while heard.count < 2, ContinuousClock.now < deadline {
+        while heard.count < 3, ContinuousClock.now < deadline {
             if case .array(let list)? = await rig.manager.sendFromPanel(pluginID: id, payload: .object(["events": .bool(true)])) {
                 heard = list
             }
-            if heard.count < 2 { try await Task.sleep(for: .milliseconds(50)) }
+            if heard.count < 3 { try await Task.sleep(for: .milliseconds(50)) }
         }
-        try #require(heard.count == 2)
+        try #require(heard.count == 3)
         #expect(heard[0] == .object(["topicID": .string(rig.alpha.uuidString.lowercased()), "kind": .string("entered"),
                                      "lastLook": .string("2027-01-15T08:00:00Z")]))
         #expect(heard[1] == .object(["topicID": .string(rig.beta.uuidString.lowercased()), "kind": .string("left"),
                                      "lastLook": .null]))
+        #expect(heard[2] == .object(["topicID": .string(rig.alpha.uuidString.lowercased()), "kind": .string("terminal"),
+                                     "lastLook": .null,
+                                     "terminal": .object(["tabID": .string(tab), "state": .string("done")])]))
     }
 
     @Test func topicPIDOverrideStandsInForPrograms() {
