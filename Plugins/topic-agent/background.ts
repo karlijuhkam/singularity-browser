@@ -429,12 +429,24 @@ export function createTopicAgent(deps: Dependencies) {
   }
 
   /**
+   * A Send now still waiting for the turn's end (it holds the queue and a draft) goes back in front
+   * of the queue, so nothing typed is lost when it can't go: Stop, a stop that keeps the queue, a
+   * start the app refused.
+   */
+  function requeueSendNow(topic: Topic): void {
+    if (topic.sendAfterStop === null) return;
+    if (topic.sendAfterStop !== "") topic.ownerQueue = [{ id: "q-" + nextQueueID++, text: topic.sendAfterStop }, ...topic.ownerQueue];
+    topic.sendAfterStop = null;
+  }
+
+  /**
    * Ends a topic's run: its cards are denied, and the program is waited for before the next start.
    * The owner's queue is cleared, except with `keepQueue`: a stop the owner caused (Stop, Send now,
    * a message that interrupted a quiet turn) or one after which a message of the owner's goes again.
    */
   function stopRun(topic: Topic, keepQueue = false): void {
     const run = runs.get(topic.id);
+    if (keepQueue) requeueSendNow(topic);
     if (topic.stopTimer !== null) clock.clearTimeout(topic.stopTimer);
     topic.stopTimer = null;
     if (topic.idleTimer !== null) clock.clearTimeout(topic.idleTimer);
@@ -951,6 +963,8 @@ export function createTopicAgent(deps: Dependencies) {
       if (refused !== null) {
         topic.status = "stopped";
         topic.pending = null;
+        // A Send now made while the run was starting waits in the queue, not as "Sending…".
+        requeueSendNow(topic);
         // The message wasn't sent: it leaves the list again (the page keeps it as a draft).
         const last = topic.messages.at(-1);
         if (last && last.role === "user" && last.text === text) topic.messages.pop();
@@ -1088,6 +1102,8 @@ export function createTopicAgent(deps: Dependencies) {
         if (text.length > MAX_TEXT_LENGTH) return { error: "That message is too long." };
         if (topic.status !== "answering") {
           if (discovering.has(topic.id)) return { error: "Looking for the account's connectors; send again in a moment." };
+          // A Send now left from an earlier turn goes in front of the queue, so it is sent too.
+          requeueSendNow(topic);
           return await sendFresh(topic, draft);
         }
         // The owner's message waiting on an interrupted quiet turn (which ends at once, or is stopped
@@ -1112,6 +1128,7 @@ export function createTopicAgent(deps: Dependencies) {
           interruptOwnerTurn(topic, run, () => {
             log("no end of the answer after Send now; stopping the run");
             const after = topic.sendAfterStop;
+            topic.sendAfterStop = null; // it goes now, not back to the queue
             stopRun(topic, true);
             if (after !== null) sendOwnerText(topic, after);
             else {
@@ -1148,10 +1165,7 @@ export function createTopicAgent(deps: Dependencies) {
           // Its end sends nothing: the queue stays for the next send. A Send now still waiting goes
           // back into the queue, in front (it was the queue and a draft), so nothing typed is lost.
           topic.ownerStopped = true;
-          if (topic.sendAfterStop !== null) {
-            topic.ownerQueue = [{ id: "q-" + nextQueueID++, text: topic.sendAfterStop }, ...topic.ownerQueue];
-            topic.sendAfterStop = null;
-          }
+          requeueSendNow(topic);
           // The turn normally ends at once; if it doesn't, the run is stopped (the session stays,
           // and so does the queue).
           interruptOwnerTurn(topic, run, () => {

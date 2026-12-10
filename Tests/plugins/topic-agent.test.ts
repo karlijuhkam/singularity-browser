@@ -329,6 +329,8 @@ type MakeOptions = {
   reportFails?: boolean;
   /** browser.server() answers null (a function: asked at every start). */
   noDoor?: boolean | (() => boolean);
+  /** browser.server() waits for this first (holds a run's start in `prepare`). */
+  serverWait?: () => Promise<void>;
   clock?: FakeClock;
   dataFolder?: string;
   /** The Space's slug in the topic's context (default "gwb"). */
@@ -380,7 +382,7 @@ function make(options: MakeOptions = {}) {
       delete: async (key: string) => storage.delete(key),
     },
     log: (...values: unknown[]) => void logs.push(values.join(" ")),
-    browser: { server: async () => ((typeof options.noDoor === "function" ? options.noDoor() : options.noDoor) ? null : { command: "/App/singularity-mcp", args: [], env: { SINGULARITY_PLUGIN: "topic-agent" } }) },
+    browser: { server: async () => (options.serverWait ? await options.serverWait() : undefined, (typeof options.noDoor === "function" ? options.noDoor() : options.noDoor) ? null : { command: "/App/singularity-mcp", args: [], env: { SINGULARITY_PLUGIN: "topic-agent" } }) },
     topic: {
       post: (topicID: string, payload: unknown) => void posts.push({ topicID, payload }),
       items: async (topicID: string) => ({ ok: true, items: [{ tabID: "t1", kind: "terminal", title: "claude", state: "working" }] }),
@@ -2084,4 +2086,61 @@ test("sendAfterStop clears once the text went at the turn's end", async () => {
   const shown = t.posts.find((p) => p.payload?.type === "state" && p.payload.messages.at(-1)?.text === "now")?.payload;
   expect(shown.sendAfterStop).toBeNull();
   expect((await a({ type: "hello" })).sendAfterStop).toBeNull();
+});
+
+// ---- Final review, Important 1: a Send now is never lost or sent later by itself around a start ----
+
+test("resumeFailureAfterSendNowKeepsItsTextQueued: the Send now text goes back to the queue, not lost", async () => {
+  // The resumed program never answers (so it never initializes) and then ends: a resume failure.
+  const normal = hangingFirst();
+  const script: Script = (program, line) => {
+    if (program.args.includes("--resume=sess-old")) return;
+    normal(program, line);
+  };
+  const t = make({ storage: withSession(), script });
+  const a = t.page(TOPIC_A);
+  await a({ type: "send", text: "first" });
+  await waitFor(() => t.programs.length === 1, "the resumed run");
+  await a({ type: "send", text: "a" });
+  expect((await a({ type: "sendNow", text: "draft" })).sendAfterStop).toBe("a\n\ndraft");
+  t.programs[0].exit(1);
+  await waitFor(() => t.programs.length === 2 && userTexts(t.programs[1]).length === 1, "the message again in a new conversation");
+  expect(userTexts(t.programs[1])).toEqual(["first"]);
+  const after = await a({ type: "hello" });
+  expect(after.sendAfterStop).toBeNull();
+  expect(queueTexts(after)).toEqual(["a\n\ndraft"]);
+  // It goes when that turn ends, once.
+  t.programs[1].say(...helloTurn("sess-" + TOPIC_A));
+  await waitFor(() => userTexts(t.programs[1]).length === 2, "the queue to go");
+  await sleep(40);
+  expect(userTexts(t.programs[1])).toEqual(["first", "a\n\ndraft"]);
+});
+
+test("refusedStartAfterSendNowLeavesNoSendingBubble: the text is queued, and nothing goes later by itself", async () => {
+  let doorOff = true;
+  let open: () => void = () => {};
+  let gate = new Promise<void>((resolve) => (open = resolve));
+  const t = make({ script: hangingFirst(), noDoor: () => doorOff, serverWait: () => gate });
+  const a = t.page(TOPIC_A);
+  const first = a({ type: "send", text: "first" });
+  await sleep(20);
+  expect(await statusOf(a)).toBe("answering");
+  await a({ type: "send", text: "a" });
+  expect((await a({ type: "sendNow", text: "draft" })).sendAfterStop).toBe("a\n\ndraft");
+  open();
+  expect((await first).error).toBeDefined();
+  const after = await a({ type: "hello" });
+  expect(after.status).not.toBe("answering");
+  expect(after.sendAfterStop).toBeNull();
+  expect(queueTexts(after)).toEqual(["a\n\ndraft"]);
+  expect(lastState(t.posts, TOPIC_A).sendAfterStop).toBeNull();
+  // A Send now with an empty draft sends the queue, never an empty message; nothing else follows.
+  doorOff = false;
+  gate = Promise.resolve();
+  await a({ type: "sendNow", text: "" });
+  await waitFor(() => t.programs.length === 1 && userTexts(t.programs[0]).length === 1, "the queue to go");
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "its answer");
+  await sleep(40);
+  expect(userTexts(t.programs[0])).toEqual(["a\n\ndraft"]);
+  expect((await a({ type: "hello" })).queue).toEqual([]);
 });
