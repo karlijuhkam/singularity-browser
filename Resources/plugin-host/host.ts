@@ -39,7 +39,8 @@
 //                   {"kind":"topicEvent","topic":"<uuid>","event":"left"|"entered"|"terminal","lastLook":"<ISO-8601>"|null,
 //                    "terminal":"<tab id>","state":"done"|"needs_you"  (only with "terminal")}
 //                                                                                (needs permissions.topics: the owner left a topic
-//                                                                                 or came back to it; a hint, no reply)
+//                                                                                 or came back to it, or a topic terminal finished
+//                                                                                 or needs the owner; a hint, no reply)
 //   plugin -> app   {"kind":"reply","requestID":1,"payload":…}
 //                   {"kind":"runCommand","callID":1,"command":"op","arguments":["item","list"]}
 //                   {"kind":"log","level":"info","message":"…"}
@@ -327,11 +328,15 @@ const storage = Object.freeze({
 //   onChange(cb)          → cb({ topicID, items }) when a strip of a topic whose page the plugin shows
 //                           changes (a tab added or closed, a title, a terminal's state); at most 4 a
 //                           second per topic, the newest state last.
-//   onEvent(cb)           → cb({ topicID, kind: "left" | "entered" | "terminal", lastLook, terminal? }) when the owner left a topic
-//                           (its leave note was written) or came back to it (shown 5 s, at most once in
-//                           10 minutes); lastLook is when the owner last left it (ISO-8601) or null. Only
-//                           for an open topic in a Space with Topics on and its "between messages" switch
-//                           on, not read-only. A hint: nothing is answered.
+//   onEvent(cb)           → cb({ topicID, kind: "left" | "entered" | "terminal", lastLook, terminal? }): "left"
+//                           when the owner left a topic (its leave note was written), "entered" when they
+//                           came back to it (shown 5 s, at most once in 10 minutes), "terminal" when one of
+//                           the topic's terminal tabs finished or needs the owner, with terminal:
+//                           { tabID (lower-case UUID), state: "done" | "needs_you" } (only for that kind;
+//                           after 30 s without another change, at most 12 an hour per topic); lastLook is
+//                           when the owner last left it (ISO-8601) or null. Only for an open topic in a
+//                           Space with Topics on and its "between messages" switch on, not read-only. A
+//                           hint: nothing is answered.
 // All of it comes from pages, terminals and the account: untrusted text, to be drawn as text only.
 //
 // Backpressure: the app sends at most about 1 MB of output that the plugin hasn't read yet. stdout
@@ -648,7 +653,7 @@ let frontChangeHandler: ((front: FrontTab | null) => void) | null = null;
 type Ask = { text: string; space: { slug: string; name: string } | null };
 let askHandler: ((ask: Ask) => void) | null = null;
 let topicChangeHandler: ((change: { topicID: string; items: unknown[] }) => void) | null = null;
-/** The owner left a topic or came back to it (`singularity.topic.onEvent`). */
+/** The owner left a topic or came back to it, or a topic terminal changed (`singularity.topic.onEvent`). */
 type TopicEvent = {
   topicID: string;
   kind: "left" | "entered" | "terminal";

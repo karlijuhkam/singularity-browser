@@ -61,15 +61,23 @@
 // <data folder>/topics/<id>/conversation.json (conversation.ts, the Assistant's format and limits),
 // with `lastLook` (when the owner last left the topic).
 //
-// Quiet turns (plan 3; the lift is for these two only, and only for the topic left or entered):
-// singularity.topic.onEvent({ topicID, kind: "left" | "entered", lastLook }) sends LEAVE_PROMPT or
-// REFRESH_PROMPT (provider-topic.ts) in that topic's conversation, only when the topic has a stored
-// session, no turn is being answered, no card waits, and there is a program slot without stopping a
-// busy run (the app already decided dwell, spacing, the Space's switch and read-only). A quiet turn's
-// prompt, text and tool lines are never put in the messages; its cards do show (a connector write
-// still asks the owner). Its door tools are narrowed to the reads and topic_update (the run's scope
-// carries `quiet`; provider-topic.ts, quietMayUse). Its reply goes to the page as the news line (entered; nothing for "-" or
-// an empty reply) or is dropped (left):
+// Quiet turns (plan 3 and terminal events; the lift is for these three only, and only for the topic
+// the event names): singularity.topic.onEvent({ topicID, kind, lastLook, terminal? }) sends
+//   left      LEAVE_PROMPT: the agent writes its leave note with topic_update; its reply is dropped
+//   entered   REFRESH_PROMPT(lastLook): read-only checks for news since the owner last looked
+//   terminal  TERMINAL_PROMPT: `terminal` is { tabID (a UUID), state: "done" | "needs_you" }, a topic
+//             terminal that finished or needs the owner; the agent reads it, sets next and a badge,
+//             never sends. Terminal events wait in `terminalEvents` (latest state per tab, in memory)
+//             while the topic is busy, and go together as one turn when it is free: after a quiet
+//             turn, after an owner turn's end, and when any stopped run frees a slot. A topic
+//             without a stored session keeps none; New Chat and a forgotten session clear them.
+// A quiet turn runs in that topic's conversation only when the topic has a stored session, no turn
+// is being answered, no card waits, and there is a program slot without stopping a busy run (the app
+// already decided dwell, spacing, the 30 s quiet and hourly cap, the Space's switch and read-only).
+// A quiet turn's prompt, text and tool lines are never put in the messages; its cards do show (a
+// connector write still asks the owner). Its door tools are narrowed to the reads and topic_update
+// (the run's scope carries `quiet`; provider-topic.ts, quietMayUse). Its reply goes to the page as
+// the news line (entered, terminal; nothing for "-" or an empty reply) or is dropped (left):
 //   { type: "news", text, at }   a line of news since the owner last looked (cleaned, untrusted)
 //   { type: "news", text: null } clears it (at a `left` event and New Chat)
 // The owner comes first: a message sent during a quiet turn shows at once, the quiet turn is
@@ -89,6 +97,7 @@ import {
   LEAVE_PROMPT,
   projectPrompt,
   REFRESH_PROMPT,
+  TERMINAL_PROMPT,
   TopicRun,
   type TopicSpawn,
 } from "./provider-topic.ts";
@@ -103,6 +112,11 @@ export const CARD_TIMEOUT_MS = 300_000;
 /** After Stop, how long the end of the turn may take before the run is stopped. */
 const STOP_WAIT_MS = 5000;
 const TOPIC_TAB = /^topic:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+/** A terminal event's tab id: a tab's UUID, nothing else (it goes into TERMINAL_PROMPT as it is). */
+const TAB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type TerminalState = "done" | "needs_you";
+type QuietKind = "left" | "entered" | "terminal";
 
 export type Clock = {
   setTimeout(fn: () => void, ms: number): unknown;
@@ -139,8 +153,13 @@ type Dependencies = {
       projectFiles?(topicID: string): Promise<Answer>;
       reportConnectors(topicID: string, list: { name: string; url: string }[]): Promise<Answer>;
       onChange?(handler: (change: { topicID: string; items: unknown[] }) => void): void;
-      /** The owner left a topic or came back to it (a hint; nothing is answered). */
-      onEvent?(handler: (event: { topicID: string; kind: "left" | "entered"; lastLook: string | null }) => void): void;
+      /** The owner left a topic or came back to it, or a topic terminal finished or needs the owner (a hint; nothing is answered). */
+      onEvent?(handler: (event: {
+        topicID: string;
+        kind: "left" | "entered" | "terminal";
+        lastLook: string | null;
+        terminal?: { tabID: string; state: TerminalState };
+      }) => void): void;
     };
   };
   spawn: TopicSpawn;
@@ -181,8 +200,8 @@ type Topic = {
   pending: string | null;
   cards: Map<string, Card>;
   runningTools: Map<string, ToolLine>;
-  /** A quiet turn (left or entered) is starting or being answered; null otherwise. */
-  quiet: "left" | "entered" | null;
+  /** A quiet turn (left, entered or terminal) is starting or being answered; null otherwise. */
+  quiet: QuietKind | null;
   /** Its prompt went to the run (before that, its run is still starting). */
   quietSent: boolean;
   /** The owner sent while the quiet turn's run was starting: it gives way and sends nothing. */
@@ -202,6 +221,11 @@ type Topic = {
   sendAfterStop: string | null;
   /** The owner pressed Stop on this turn: its end sends nothing (the queue stays). */
   ownerStopped: boolean;
+  /**
+   * Terminal events waiting for a quiet turn (in memory only): the latest state per terminal tab, in
+   * the order the tabs first came. Taken only when their prompt is sent (drainTerminalEvents).
+   */
+  terminalEvents: Map<string, TerminalState>;
 };
 
 /** The newest messages that fit in `budget` bytes of JSON (at least the last one, cut if it must be). */
@@ -290,6 +314,7 @@ export function createTopicAgent(deps: Dependencies) {
         ownerQueue: [],
         sendAfterStop: null,
         ownerStopped: false,
+        terminalEvents: new Map(),
       };
       topics.set(id, topic);
     }
@@ -465,6 +490,9 @@ export function createTopicAgent(deps: Dependencies) {
     const exited = run.exited;
     exiting.add(exited);
     void exited.then(() => exiting.delete(exited));
+    // A slot is free: terminal events waiting for one may go. Not now: the caller may still be
+    // changing things (New Chat forgets the session after this, a start takes the slot at once).
+    queueMicrotask(drainAllTerminalEvents);
     denyCards(topic);
     settleTools(topic);
     if (topic.status === "answering" || topic.status === "ready") topic.status = "stopped";
@@ -549,7 +577,7 @@ export function createTopicAgent(deps: Dependencies) {
         projectPrompt: project,
         askOwner: (card, signal) => askOwner(topic, current, card, signal),
         // Read when each call is judged: a discovery may finish later (discover{}).
-        // `quiet`: a leave note or a refresh runs with nobody watching; its door tools are narrowed.
+        // `quiet`: a leave note, a refresh or a terminal turn runs with nobody watching; its door tools are narrowed.
         scope: () => ({ chosenServers: chosenServerNames(discoveredSpaces.get(slug), context.connectors), cwd, inside, quiet: topic.quiet !== null }),
       },
       (event) => {
@@ -693,6 +721,8 @@ export function createTopicAgent(deps: Dependencies) {
         flush(topic);
         touch(topic);
         afterOwnerTurn(topic);
+        // Terminal events that waited for this turn go, unless a message of the owner's just went.
+        drainTerminalEvents(topic);
         break;
       case "session":
         if (event.id !== topic.session) {
@@ -710,6 +740,7 @@ export function createTopicAgent(deps: Dependencies) {
           // forget the session, and send the message again in a new conversation.
           topic.messages = markStale(topic.messages);
           topic.session = undefined;
+          topic.terminalEvents.clear();
           unstore("session:" + topic.id);
           topic.conversation.update(topic.messages);
           flush(topic);
@@ -778,12 +809,14 @@ export function createTopicAgent(deps: Dependencies) {
     topic.quietText = "";
     topic.quietInterrupted = false;
     topic.queued = null;
-    if (kind === "entered" && !interrupted) {
+    if ((kind === "entered" || kind === "terminal") && !interrupted) {
       const line = cleanLine(text, 300);
       if (line !== "" && line !== "-") post(topic, { type: "news", text: line, at: isoNow() });
     }
     if (queued !== null) runs.get(topic.id)?.send(queued);
     touch(topic);
+    // Terminal events that came during this quiet turn go now (not while the owner's message goes).
+    drainTerminalEvents(topic);
   }
 
   /** The owner's message, already in the list, goes now (in a new run when it must). */
@@ -875,8 +908,12 @@ export function createTopicAgent(deps: Dependencies) {
     }, STOP_WAIT_MS);
   }
 
-  /** Starts a quiet turn: the run (resuming the topic's session) when there is none, then `prompt`. */
-  function quietTurn(topic: Topic, kind: "left" | "entered", prompt: string): void {
+  /**
+   * Starts a quiet turn: the run (resuming the topic's session) when there is none, then the prompt.
+   * `prompt` is asked for only when it is sent (a terminal turn takes its events then); null sends
+   * nothing and ends the quiet turn.
+   */
+  function quietTurn(topic: Topic, kind: QuietKind, prompt: () => string | null): void {
     topic.quiet = kind;
     topic.quietSent = false;
     topic.quietCancelled = false;
@@ -907,8 +944,14 @@ export function createTopicAgent(deps: Dependencies) {
         touch(topic);
         return;
       }
+      const text = prompt();
+      if (text === null) {
+        topic.quiet = null;
+        touch(topic);
+        return;
+      }
       topic.quietSent = true;
-      runs.get(topic.id)!.send(prompt);
+      runs.get(topic.id)!.send(text);
     })();
     topic.quietStart = start;
     void start.finally(() => {
@@ -916,17 +959,65 @@ export function createTopicAgent(deps: Dependencies) {
     });
   }
 
-  /** The app's event: the owner left the topic or came back to it. */
+  /**
+   * May a quiet turn start in this topic now? Only with a conversation to continue, nothing going on
+   * (no turn, quiet turn, card, discovery or start), and a slot that stops no busy run.
+   */
+  function mayStartQuiet(topic: Topic): boolean {
+    if (topic.session === undefined) return false;
+    if (topic.status === "answering" || topic.quiet !== null || topic.cards.size > 0) return false;
+    if (discovering.has(topic.id) || starting.has(topic.id)) return false;
+    if (!runs.has(topic.id) && runs.size + discovering.size >= MAX_RUNS && leastRecentlyUsedIdle() === null) return false;
+    return true;
+  }
+
+  /**
+   * The topic's waiting terminal events go as one quiet turn (TERMINAL_PROMPT), when one may start.
+   * They leave the map only as the prompt is sent, so a turn that never got to send keeps them.
+   */
+  function drainTerminalEvents(topic: Topic): void {
+    if (topic.terminalEvents.size === 0 || !mayStartQuiet(topic)) return;
+    quietTurn(topic, "terminal", () => {
+      if (topic.terminalEvents.size === 0) return null;
+      const events = [...topic.terminalEvents].map(([tabID, state]) => ({ tabID, state }));
+      topic.terminalEvents.clear();
+      return TERMINAL_PROMPT(events);
+    });
+  }
+
+  function drainAllTerminalEvents(): void {
+    for (const topic of topics.values()) drainTerminalEvents(topic);
+  }
+
+  /**
+   * The app's event: the owner left the topic or came back to it, or one of its terminals finished
+   * or needs the owner (`terminal`, with `{ tabID, state }`).
+   */
   async function topicEvent(event: unknown): Promise<void> {
     if (event === null || typeof event !== "object") return;
-    const { topicID, kind, lastLook } = event as Record<string, unknown>;
+    const { topicID, kind, lastLook, terminal } = event as Record<string, unknown>;
     if (typeof topicID !== "string" || !TOPIC_TAB.test("topic:" + topicID)) return;
-    if (kind !== "left" && kind !== "entered") return;
+    if (kind !== "left" && kind !== "entered" && kind !== "terminal") return;
+    let heard: { tabID: string; state: TerminalState } | null = null;
+    if (kind === "terminal") {
+      if (terminal === null || typeof terminal !== "object") return;
+      const { tabID, state } = terminal as Record<string, unknown>;
+      if (typeof tabID !== "string" || !TAB_ID.test(tabID)) return;
+      if (state !== "done" && state !== "needs_you") return;
+      heard = { tabID: tabID.toLowerCase(), state };
+    }
     const topic = topicFor(topicID.toLowerCase());
     try {
       await load(topic);
     } catch (e) {
       log("couldn't read a topic for its event: " + errorText(e));
+      return;
+    }
+    if (heard !== null) {
+      // Kept only for a conversation to continue; then it goes now or when the topic is free.
+      if (topic.session === undefined) return;
+      topic.terminalEvents.set(heard.tabID, heard.state);
+      drainTerminalEvents(topic);
       return;
     }
     // When the owner last looked: the app's, else the one kept from an earlier left.
@@ -936,12 +1027,9 @@ export function createTopicAgent(deps: Dependencies) {
       flush(topic);
       post(topic, { type: "news", text: null });
     }
-    // Only a topic with a conversation to continue, nothing going on, and a slot that stops no busy run.
-    if (topic.session === undefined) return;
-    if (topic.status === "answering" || topic.quiet !== null || topic.cards.size > 0) return;
-    if (discovering.has(topic.id) || starting.has(topic.id)) return;
-    if (!runs.has(topic.id) && runs.size + discovering.size >= MAX_RUNS && leastRecentlyUsedIdle() === null) return;
-    quietTurn(topic, kind, kind === "left" ? LEAVE_PROMPT : REFRESH_PROMPT(look));
+    if (!mayStartQuiet(topic)) return;
+    const prompt = kind === "left" ? LEAVE_PROMPT : REFRESH_PROMPT(look);
+    quietTurn(topic, kind, () => prompt);
   }
 
   /** Sends `text` in the topic's run, starting one (resuming its session) when it has none. */
@@ -1187,6 +1275,7 @@ export function createTopicAgent(deps: Dependencies) {
         topic.error = null;
         topic.messages = [];
         topic.session = undefined;
+        topic.terminalEvents.clear();
         post(topic, { type: "news", text: null });
         try {
           await topic.conversation.delete();
@@ -1270,7 +1359,7 @@ export function createTopicAgent(deps: Dependencies) {
     });
   });
 
-  // The owner left a topic or came back to it: a quiet turn, when one may run.
+  // The owner left a topic or came back to it, or a topic terminal changed: a quiet turn, when one may run.
   api.onEvent?.((event) => void topicEvent(event));
 
   return { handle, runs, topicEvent };

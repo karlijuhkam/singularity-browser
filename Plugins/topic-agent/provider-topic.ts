@@ -171,6 +171,16 @@ export function REFRESH_PROMPT(lastLook: string | null): string {
   return "[Singularity: the owner just came back to this topic (last look: " + (lastLook ?? "unknown") + "). Check this topic's sources with read-only tools for what changed since then: new PR comments, CI, ticket status, Slack replies. If something changed, set badges with topic_update on the tabs it concerns, and reply with one short line for the owner, in their language. If nothing changed, reply with exactly -]";
 }
 
+/**
+ * Sent when terminals of the topic finished or need the owner (the app's `terminal` events, one line
+ * each, latest state per tab): the agent reads them, notes the next step and badges, never sends;
+ * its reply is the page's news line, "-" for none. Tab ids are UUIDs (background.ts checks).
+ */
+export function TERMINAL_PROMPT(events: Array<{ tabID: string; state: "done" | "needs_you" }>): string {
+  const lines = events.map((e) => "- " + e.tabID + (e.state === "done" ? " finished" : " is waiting for the owner"));
+  return "[Singularity: terminals in this topic changed:\n" + lines.join("\n") + "\nRead each with topic_read_terminal. With topic_update set next (the one next step) and a badge of 1 on each of those tabs; change left_off only if where things stand changed. Do not send anything to any terminal. Then reply with one short line for the owner, in their language: what happened and the next step. If nothing is worth telling, reply with exactly -]";
+}
+
 // ---- Tool permissions (R-4 as refined by R-27, R-34, R-35, R-36) ----------------------------------
 
 export const READ_VERBS = new Set(["get", "search", "read", "list", "fetch", "lookup", "describe", "view"]);
@@ -291,7 +301,7 @@ export type ToolScope = {
   chosenServers: Set<string>;
   cwd?: string;
   inside: (path: string) => Promise<boolean>;
-  /** A quiet turn (a leave note or a refresh) is running: only `quietMayUse` door tools pass. */
+  /** A quiet turn (a leave note, a refresh or a terminal turn) is running: only `quietMayUse` door tools pass. */
   quiet?: boolean;
 };
 

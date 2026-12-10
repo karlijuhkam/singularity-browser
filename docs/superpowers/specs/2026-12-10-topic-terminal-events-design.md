@@ -65,3 +65,33 @@ spec (`2026-12-07-topic-workspace-design.md`, its "As built" sections first).
 Prompt wording, the badge count, where the debounce lives (Core rule + test), the exact inbox
 change (`InboxNotifier` / `Inbox` rule for "done in a topic terminal"), CLAUDE.md's topic-agent
 lift updated to name the third event.
+
+## As built (2026-12-10; overrides the above where they differ)
+- **App.** Core `TopicTerminalEvents` (`state(before:after:)`: into done, or into waiting / a new
+  reason for waiting; `announces`) and `TopicTerminalEventGate` (one entry per tab, 30 s after the
+  latest offer, 12 a rolling hour per topic); `AppState+TopicTerminalEvents` feeds it from
+  `InboxCenter.onBoardChange`, withdraws a waiting change when the terminal works again or its row
+  goes, and sends (`PluginManager.sendTopicEvent(.terminal, …)`, the tab id as a lower-case UUID)
+  only if the same topic still hears the tab at send time. The switch's text is "Let topic agents
+  work between your messages: leave notes, check for news when you come back, and read a terminal
+  that finishes or needs you".
+- **Plugin** (Topic Agent 0.5.0). `TERMINAL_PROMPT` as in the plan, one line per terminal. A
+  `terminal` event with no `terminal`, a state other than `done` / `needs_you`, or a tab id that
+  isn't a UUID is ignored (the id goes into the prompt as it is). It has none of `left`'s side
+  effects (no last look written, the news line not cleared). Events wait in `terminalEvents` (latest
+  state per tab, first-arrival order) and leave it only as their prompt is sent, so a terminal turn
+  that gives way to the owner's message before it was sent keeps them for after the owner's turn.
+  They are drained after a quiet turn ends, after an owner turn's `done`, and (one microtask later)
+  for every topic whenever a run is stopped. A topic without a stored session keeps none; New Chat
+  and a forgotten session (resume failed) clear them. The reply is the news line, as for `entered`.
+- **Known behaviours.**
+  - The hourly cap counts an event when it falls due, before the send-time re-check: one dropped
+    there (topic closed, switch off, tab moved) still uses a slot of that hour.
+  - A heard "done" made no banner; if the Space's switch is turned off afterwards, the entry counts
+    on the Dock badge again (no late banner is sent).
+  - Closing a terminal tab withdraws its waiting event (its board row goes).
+  - Events taken into a terminal turn are not put back when that turn is lost: interrupted by the
+    owner's message (the owner is in the topic then), stopped to make room for the owner's run in
+    another topic, or ended by an error (putting them back would retry a signed-out account forever).
+  - A topic whose events wait for a slot runs them only when some run stops (an idle stop, New
+    Chat, making room), not when an idle run merely becomes idle.
