@@ -1745,3 +1745,265 @@ test("aRefusedProjectFilesCallStillStartsTheRun", async () => {
     expect(appendedPrompt(t.programs[0])).toBe(TOPIC_SYSTEM_PROMPT);
   }
 });
+
+// ---- Task 10: the queue while it answers, and Send now --------------------------------------------
+
+/** The owner's first turn ("first") never ends by itself; every later one is answered. */
+const hangingFirst = (onInterrupt?: (program: FakeProgram, line: Line) => void): Script => {
+  const base = chat({ turn: (program) => (userTexts(program).at(-1) === "first" ? undefined : program.say(...helloTurn("sess-" + program.topic))) });
+  return (program, line) => {
+    if (onInterrupt && line.type === "control_request" && line.request?.subtype === "interrupt") return onInterrupt(program, line);
+    base(program, line);
+  };
+};
+/** Answers the interrupt but never ends the turn (the 5 s fallback). */
+const stubbornOwner = () => hangingFirst((program, line) => program.answer(line));
+const queueTexts = (state: any) => state.queue.map((q: any) => q.text);
+
+async function answering(t: ReturnType<typeof make>) {
+  await t.page(TOPIC_A)({ type: "send", text: "first" });
+  await waitFor(() => t.programs.length === 1 && userTexts(t.programs[0]).length === 1, "the first turn");
+}
+
+test("sendWhileAnsweringQueues", async () => {
+  const t = make({ script: hangingFirst() });
+  const a = t.page(TOPIC_A);
+  await answering(t);
+  const reply = await a({ type: "send", text: "a" });
+  expect(reply.error).toBeNull();
+  expect(reply.status).toBe("answering");
+  expect(queueTexts(reply)).toEqual(["a"]);
+  expect(typeof reply.queue[0].id).toBe("string");
+  expect(reply.messages.map((m: any) => m.text)).toEqual(["first"]);
+  await sleep(40);
+  expect(userTexts(t.programs[0])).toEqual(["first"]);
+  expect(queueTexts(await a({ type: "hello" }))).toEqual(["a"]);
+});
+
+test("theQueueGoesAsOneMessageWhenTheTurnEnds", async () => {
+  const t = make({ script: hangingFirst() });
+  const a = t.page(TOPIC_A);
+  await answering(t);
+  await a({ type: "send", text: "a" });
+  await a({ type: "send", text: "b" });
+  t.programs[0].say(...helloTurn("sess-" + TOPIC_A));
+  await waitFor(() => userTexts(t.programs[0]).length === 2, "the queue to go");
+  expect(userTexts(t.programs[0])).toEqual(["first", "a\n\nb"]);
+  // The state posted at the turn's end already shows it as the last message, and no queue.
+  const shown = t.posts.find((p) => p.payload?.type === "state" && p.payload.messages.at(-1)?.text === "a\n\nb")?.payload;
+  expect(shown.messages.at(-1)).toEqual({ role: "user", text: "a\n\nb" });
+  expect(shown.queue).toEqual([]);
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "its answer");
+  expect(lastState(t.posts, TOPIC_A).messages.map((m: any) => m.text)).toEqual(["first", "Hello there.", "a\n\nb", "Hello there."]);
+  expect(t.programs.length).toBe(1);
+});
+
+test("unqueueTakesOneBack", async () => {
+  const t = make({ script: hangingFirst() });
+  const a = t.page(TOPIC_A);
+  await answering(t);
+  await a({ type: "send", text: "a" });
+  const two = await a({ type: "send", text: "b" });
+  const first = two.queue[0].id;
+  expect(two.queue[1].id).not.toBe(first);
+  expect(queueTexts(await a({ type: "unqueue", id: first }))).toEqual(["b"]);
+  expect(await a({ type: "unqueue", id: first })).toEqual({ error: "That message already went." });
+  expect((await a({ type: "unqueue", id: 7 })).error).toBeDefined();
+  t.programs[0].say(...helloTurn("sess-" + TOPIC_A));
+  await waitFor(() => userTexts(t.programs[0]).length === 2, "the queue to go");
+  expect(userTexts(t.programs[0])).toEqual(["first", "b"]);
+});
+
+test("sendNowStopsTheTurnAndSendsQueuePlusDraft", async () => {
+  const t = make({ script: hangingFirst() });
+  const a = t.page(TOPIC_A);
+  await answering(t);
+  await a({ type: "send", text: "a" });
+  const reply = await a({ type: "sendNow", text: "draft" });
+  expect(reply.queue).toEqual([]);
+  await waitFor(() => userTexts(t.programs[0]).length === 2, "the joined message");
+  expect(interrupted(t.programs[0])).toBe(true);
+  expect(userTexts(t.programs[0])).toEqual(["first", "a\n\ndraft"]);
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "its answer");
+  expect(lastState(t.posts, TOPIC_A).messages.map((m: any) => m.text)).toEqual(["first", "a\n\ndraft", "Hello there."]);
+  expect(t.programs.length).toBe(1);
+});
+
+test("sendNow with no turn running sends at once; with nothing to send it is refused", async () => {
+  const t = make();
+  const a = t.page(TOPIC_A);
+  expect(await a({ type: "sendNow", text: "  " })).toEqual({ error: "There's nothing to send." });
+  const reply = await a({ type: "sendNow", text: "now" });
+  expect(reply.status).toBe("answering");
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "the answer");
+  expect(userTexts(t.programs[0])).toEqual(["now"]);
+  expect(lastState(t.posts, TOPIC_A).messages.map((m: any) => m.text)).toEqual(["now", "Hello there."]);
+});
+
+test("sendNowAfterNoEndStopsTheRunAndStillSends", async () => {
+  const t = make({ storage: withSession(), script: stubbornOwner() });
+  const a = t.page(TOPIC_A);
+  await answering(t);
+  await a({ type: "send", text: "a" });
+  await a({ type: "sendNow", text: "b" });
+  await waitFor(() => interrupted(t.programs[0]), "the interrupt");
+  await sleep(40);
+  expect(t.programs.length).toBe(1);
+  expect(userTexts(t.programs[0])).toEqual(["first"]);
+  t.clock.advance(5000);
+  await waitFor(() => t.programs.length === 2 && userTexts(t.programs[1]).length === 1, "the message in a new run");
+  expect(t.programs[0].killed).toBe(true);
+  expect(userTexts(t.programs[1])).toEqual(["a\n\nb"]);
+  expect(seenOptions.at(-1)!.resume).toBe("sess-old");
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "its answer");
+  expect(lastState(t.posts, TOPIC_A).messages.map((m: any) => m.text)).toEqual(["first", "a\n\nb", "Hello there."]);
+});
+
+test("stopKeepsTheQueueForTheNextSend", async () => {
+  const t = make({ script: hangingFirst() });
+  const a = t.page(TOPIC_A);
+  await answering(t);
+  await a({ type: "send", text: "a" });
+  await a({ type: "send", text: "b" });
+  await a({ type: "stop" });
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "the stopped turn's end");
+  await sleep(40);
+  expect(userTexts(t.programs[0])).toEqual(["first"]);
+  expect(queueTexts(await a({ type: "hello" }))).toEqual(["a", "b"]);
+  const reply = await a({ type: "send", text: "c" });
+  expect(reply.queue).toEqual([]);
+  expect(reply.messages.at(-1)).toEqual({ role: "user", text: "a\n\nb\n\nc" });
+  await waitFor(() => userTexts(t.programs[0]).length === 2, "the joined message");
+  expect(userTexts(t.programs[0])).toEqual(["first", "a\n\nb\n\nc"]);
+});
+
+test("stopFallbackKeepsTheQueue: Stop with no end after 5 s stops the run, sends nothing, the queue stays", async () => {
+  const t = make({ storage: withSession(), script: stubbornOwner() });
+  const a = t.page(TOPIC_A);
+  await answering(t);
+  await a({ type: "send", text: "a" });
+  await a({ type: "stop" });
+  await waitFor(() => interrupted(t.programs[0]), "the interrupt");
+  t.clock.advance(5000);
+  await waitFor(() => t.programs[0].ended, "the program to end");
+  await sleep(40);
+  expect(t.programs.length).toBe(1);
+  const after = await a({ type: "hello" });
+  expect(after.status).toBe("stopped");
+  expect(queueTexts(after)).toEqual(["a"]);
+  await a({ type: "send", text: "c" });
+  await waitFor(() => t.programs.length === 2 && userTexts(t.programs[1]).length === 1, "the next send");
+  expect(userTexts(t.programs[1])).toEqual(["a\n\nc"]);
+});
+
+test("sendNowIsCappedAtTheMessageLimit", async () => {
+  const t = make({ script: hangingFirst() });
+  const a = t.page(TOPIC_A);
+  await answering(t);
+  await a({ type: "send", text: "x".repeat(60_000) });
+  expect(await a({ type: "sendNow", text: "y".repeat(50_000) })).toEqual({ error: "That message is too long." });
+  await sleep(40);
+  expect(interrupted(t.programs[0])).toBe(false);
+  const state = await a({ type: "hello" });
+  expect(state.queue.length).toBe(1);
+  expect(state.status).toBe("answering");
+});
+
+test("theQueueIsCappedAtTheMessageLimit", async () => {
+  const t = make({ script: hangingFirst() });
+  const a = t.page(TOPIC_A);
+  await answering(t);
+  expect((await a({ type: "send", text: "x".repeat(60_000) })).queue.length).toBe(1);
+  expect(await a({ type: "send", text: "y".repeat(50_000) })).toEqual({ error: "The queue is full. Send it now, or wait." });
+  expect((await a({ type: "hello" })).queue.length).toBe(1);
+});
+
+test("newChatAndTheProgramEndingClearTheQueue", async () => {
+  const t = make({ script: hangingFirst() });
+  const a = t.page(TOPIC_A);
+  await answering(t);
+  await a({ type: "send", text: "a" });
+  expect((await a({ type: "newChat" })).queue).toEqual([]);
+
+  await a({ type: "send", text: "first" });
+  await waitFor(() => t.programs.length === 2 && userTexts(t.programs[1]).length === 1, "the new run's turn");
+  expect(queueTexts(await a({ type: "send", text: "b" }))).toEqual(["b"]);
+  t.programs[1].exit(0);
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "programEnded", "the end");
+  expect(lastState(t.posts, TOPIC_A).queue).toEqual([]);
+});
+
+test("aMessageDuringAQuietTurnIsNotQueued", async () => {
+  const t = make({ storage: withSession(), script: chat({ turn: (program) => (isQuiet(program) ? undefined : program.say(...helloTurn("sess-new"))) }) });
+  const a = t.page(TOPIC_A);
+  t.event()({ topicID: TOPIC_A, kind: "entered", lastLook: null });
+  await waitFor(() => t.programs.length === 1 && userTexts(t.programs[0]).length === 1, "the quiet prompt");
+  const reply = await a({ type: "send", text: "What's new?" });
+  expect(reply.queue).toEqual([]);
+  expect(reply.messages).toEqual([{ role: "user", text: "What's new?" }]);
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "the owner's answer");
+  expect(userTexts(t.programs[0])).toEqual([REFRESH_PROMPT(null), "What's new?"]);
+});
+
+test("aWaitingCardStillQueues", async () => {
+  const t = make({ script: chat({ turn: (program, n) => (n === 1 ? askingTurn("mcp__claude_ai_Slack__slack_send_message")(program) : program.say(...helloTurn("s"))) }) });
+  const a = t.page(TOPIC_A);
+  await a({ type: "send", text: "tell them" });
+  await waitFor(() => t.posts.some((p) => p.payload.type === "permission"), "the card");
+  const reply = await a({ type: "send", text: "a" });
+  expect(queueTexts(reply)).toEqual(["a"]);
+  expect(reply.permissions.length).toBe(1);
+  const card = t.posts.find((p) => p.payload.type === "permission")!;
+  await a({ type: "permit", id: card.payload.id, allow: true });
+  await waitFor(() => permissionAnswer(t.programs[0]) !== undefined, "the answer to the program");
+  expect(userTexts(t.programs[0])).toEqual(["tell them"]);
+  t.programs[0].say(...helloTurn("s"));
+  await waitFor(() => userTexts(t.programs[0]).length === 2, "the queue to go");
+  expect(userTexts(t.programs[0])).toEqual(["tell them", "a"]);
+});
+
+test("sendNow while the owner's message waits on a quiet turn goes with it, as one message", async () => {
+  const t = make({ storage: withSession(), script: stubbornQuiet() });
+  const a = t.page(TOPIC_A);
+  t.event()({ topicID: TOPIC_A, kind: "entered", lastLook: null });
+  await waitFor(() => t.programs.length === 1 && userTexts(t.programs[0]).length === 1, "the quiet prompt");
+  await a({ type: "send", text: "Anything?" });
+  expect(queueTexts(await a({ type: "send", text: "a" }))).toEqual(["a"]);
+  const reply = await a({ type: "sendNow", text: "b" });
+  expect(reply.queue).toEqual([]);
+  expect(reply.messages.map((m: any) => m.text)).toEqual(["Anything?\n\na\n\nb"]);
+  t.clock.advance(QUIET_STOP_WAIT_MS);
+  await waitFor(() => t.programs.length === 2 && userTexts(t.programs[1]).length === 1, "the message in a new run");
+  expect(userTexts(t.programs[1])).toEqual(["Anything?\n\na\n\nb"]);
+  await waitFor(() => lastState(t.posts, TOPIC_A)?.status === "ready", "the answer");
+  expect(lastState(t.posts, TOPIC_A).messages.map((m: any) => m.text)).toEqual(["Anything?\n\na\n\nb", "Hello there."]);
+});
+
+test("a queue behind an interrupted quiet turn goes after the owner's message", async () => {
+  const t = make({ storage: withSession(), script: stubbornQuiet() });
+  const a = t.page(TOPIC_A);
+  t.event()({ topicID: TOPIC_A, kind: "entered", lastLook: null });
+  await waitFor(() => t.programs.length === 1 && userTexts(t.programs[0]).length === 1, "the quiet prompt");
+  await a({ type: "send", text: "Anything?" });
+  await a({ type: "send", text: "a" });
+  // The quiet turn doesn't end: after 5 s its run is stopped; the queue is kept and follows.
+  t.clock.advance(QUIET_STOP_WAIT_MS);
+  await waitFor(() => t.programs.length === 2 && userTexts(t.programs[1]).length === 2, "both messages in the new run");
+  expect(userTexts(t.programs[1])).toEqual(["Anything?", "a"]);
+});
+
+test("a second Send now before the turn ended adds to the first; Stop then puts it back in the queue", async () => {
+  const t = make({ storage: withSession(), script: stubbornOwner() });
+  const a = t.page(TOPIC_A);
+  await answering(t);
+  await a({ type: "sendNow", text: "one" });
+  await a({ type: "send", text: "two" });
+  expect((await a({ type: "sendNow", text: "three" })).queue).toEqual([]);
+  const stopped = await a({ type: "stop" });
+  expect(queueTexts(stopped)).toEqual(["one\n\ntwo\n\nthree"]);
+  t.clock.advance(5000);
+  await waitFor(() => t.programs[0].ended, "the program to end");
+  await sleep(40);
+  expect(t.programs.length).toBe(1);
+  expect(queueTexts(await a({ type: "hello" }))).toEqual(["one\n\ntwo\n\nthree"]);
+});

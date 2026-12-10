@@ -19,6 +19,8 @@
 // Each topic's page sends (tabID "topic:<topic id>"; every answer is the topic's state, or { error }):
 //   { type: "hello" }           the state; the strip's cards follow as posts
 //   { type: "send", text }      { type: "stop" }      { type: "newChat" }
+//   { type: "sendNow", text }   stops the turn being answered, then sends the queue and `text` as one message
+//   { type: "unqueue", id }     takes one queued message back ({ error } when it already went)
 //   { type: "draft", text }     { type: "scroll", anchor }   (kept for the page, per topic)
 //   { type: "stage", tabID }    puts a tab of the topic on the stage (singularity.topic.stage's answer)
 //   { type: "permit", id, allow }   the owner's answer to a card (allow: true is Allow once)
@@ -35,8 +37,9 @@
 //                                      `summary` one line of at most 300 characters, `input` the whole
 //                                      input as pretty JSON (at most 20 000; a larger one is denied
 //                                      without a card, R-29). Both cleaned, untrusted: draw as text.
-// The state: { topicID, title, messages, status, error, draft, scroll, permissions, discovering, version,
-// sdkVersion }. `title` is the topic's (topic.context, read at hello and at a strip change);
+// The state: { topicID, title, messages, status, error, draft, scroll, permissions, queue, discovering,
+// version, sdkVersion }. `queue` is [{ id, text }]: the owner's messages waiting for the turn to end.
+// `title` is the topic's (topic.context, read at hello and at a strip change);
 // `discovering` is true while a connector discovery uses the topic's slot. A tool line may carry
 // `tabID`, the topic item it showed, started or opened (provider-topic.ts, tabNamedBy).
 // `status`: "stopped" (no run; the next message starts one), "answering", "ready", or an error
@@ -45,6 +48,12 @@
 // Cards (R-28): a connector call that isn't a read (provider-topic.ts, connectorCallNeedsCard) waits
 // for the owner. Only the owning topic's page can answer, once; unanswered after 300 s it is denied;
 // stopping a run (Stop, idle, making room, the app ending the program, New Chat) denies its cards.
+//
+// The queue (in memory only): a `send` while a turn is answered (a card waiting included) waits in
+// the queue; when the turn ends by itself the whole queue goes as one message, joined by blank lines.
+// Stop keeps it and sends nothing: the next `send` or `sendNow` takes it along. New Chat and the
+// run ending (idle, an error, the program ending, making room) clear it. A message during a quiet
+// turn is never queued (it interrupts the quiet turn, below); nothing queued goes into a quiet turn.
 //
 // Kept: in singularity.storage `session:<id>`, `draft:<id>`, `scroll:<id>`; the visible messages in
 // <data folder>/topics/<id>/conversation.json (conversation.ts, the Assistant's format and limits),
@@ -185,6 +194,12 @@ type Topic = {
   /** The owner's message, shown already, waiting for the interrupted quiet turn to end. */
   queued: string | null;
   quietTimer: unknown;
+  /** The owner's messages sent while a turn was answered (not the quiet turn's `queued`). */
+  ownerQueue: { id: string; text: string }[];
+  /** Send now: the text that goes when the stopped turn ended. */
+  sendAfterStop: string | null;
+  /** The owner pressed Stop on this turn: its end sends nothing (the queue stays). */
+  ownerStopped: boolean;
 };
 
 /** The newest messages that fit in `budget` bytes of JSON (at least the last one, cut if it must be). */
@@ -230,6 +245,7 @@ export function createTopicAgent(deps: Dependencies) {
   /** Topics whose run is being started (between the send and the run), so discover{} waits (M-2). */
   const starting = new Set<string>();
   let nextCardID = 1;
+  let nextQueueID = 1;
 
   const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
   const store = (key: string, value: unknown) => {
@@ -269,6 +285,9 @@ export function createTopicAgent(deps: Dependencies) {
         quietInterrupted: false,
         queued: null,
         quietTimer: null,
+        ownerQueue: [],
+        sendAfterStop: null,
+        ownerStopped: false,
       };
       topics.set(id, topic);
     }
@@ -308,6 +327,7 @@ export function createTopicAgent(deps: Dependencies) {
       draft: topic.draft,
       scroll: topic.scroll,
       permissions: [...topic.cards.values()].map(({ id, tool, server, summary, input }) => ({ id, tool, server, summary, input })),
+      queue: topic.ownerQueue.map(({ id, text }) => ({ id, text })),
       /** A connector discovery is using this topic's slot ("Looking for connectors…", M-8). */
       discovering: discovering.has(topic.id),
       version: topic.version,
@@ -404,8 +424,12 @@ export function createTopicAgent(deps: Dependencies) {
     topic.conversation.update(topic.messages);
   }
 
-  /** Ends a topic's run: its cards are denied, and the program is waited for before the next start. */
-  function stopRun(topic: Topic): void {
+  /**
+   * Ends a topic's run: its cards are denied, and the program is waited for before the next start.
+   * The owner's queue is cleared, except with `keepQueue`: a stop the owner caused (Stop, Send now,
+   * a message that interrupted a quiet turn) or one after which a message of the owner's goes again.
+   */
+  function stopRun(topic: Topic, keepQueue = false): void {
     const run = runs.get(topic.id);
     if (topic.stopTimer !== null) clock.clearTimeout(topic.stopTimer);
     topic.stopTimer = null;
@@ -416,6 +440,9 @@ export function createTopicAgent(deps: Dependencies) {
     topic.quiet = null;
     topic.quietSent = false;
     topic.queued = null;
+    topic.sendAfterStop = null;
+    topic.ownerStopped = false;
+    if (!keepQueue) topic.ownerQueue = [];
     if (!run) return;
     runs.delete(topic.id);
     run.end();
@@ -649,6 +676,7 @@ export function createTopicAgent(deps: Dependencies) {
         if (topic.status === "answering") topic.status = "ready";
         flush(topic);
         touch(topic);
+        afterOwnerTurn(topic);
         break;
       case "session":
         if (event.id !== topic.session) {
@@ -658,8 +686,9 @@ export function createTopicAgent(deps: Dependencies) {
         return;
       case "error": {
         const pending = topic.pending;
-        // The run ended itself; take it out (its cards are denied, its program waited for).
-        stopRun(topic);
+        // The run ended itself; take it out (its cards are denied, its program waited for). The
+        // queue stays only when the message goes again in a new conversation (it then follows).
+        stopRun(topic, event.resumeFailed === true && pending !== null);
         if (event.resumeFailed) {
           // The earlier conversation can't be continued: keep what the owner saw, greyed out,
           // forget the session, and send the message again in a new conversation.
@@ -707,7 +736,8 @@ export function createTopicAgent(deps: Dependencies) {
         const queued = topic.queued;
         // The run ended itself (stopRun also ends the quiet turn). The owner asked nothing, so no
         // error is shown; a session that can't be continued shows at the owner's next message.
-        stopRun(topic);
+        // A message of the owner's waiting on it goes in a new run, and the queue after it.
+        stopRun(topic, queued !== null);
         log("a quiet turn ended with an error: " + event.kind);
         if (queued !== null) void sendQueued(topic, queued);
         else {
@@ -751,6 +781,51 @@ export function createTopicAgent(deps: Dependencies) {
     }
   }
 
+  // ---- The owner's queue and Send now ----
+
+  /** The owner's texts as one message: the empty ones left out, the rest joined by blank lines. */
+  const joinTexts = (texts: string[]) => texts.filter((text) => text !== "").join("\n\n");
+
+  /** The owner's message goes now: shown, saved, then sent (in a new run when it must). */
+  function sendOwnerText(topic: Topic, text: string): void {
+    topic.messages.push({ role: "user", text });
+    topic.conversation.update(topic.messages);
+    flush(topic);
+    changed(topic);
+    void sendQueued(topic, text);
+  }
+
+  /**
+   * An owner turn ended (`done`): Send now's text goes, if there is one; else, unless Stop ended the
+   * turn, the queue goes as one message. After Stop nothing goes and the queue stays.
+   */
+  function afterOwnerTurn(topic: Topic): void {
+    const after = topic.sendAfterStop;
+    const stopped = topic.ownerStopped;
+    topic.sendAfterStop = null;
+    topic.ownerStopped = false;
+    if (after !== null) return sendOwnerText(topic, after);
+    if (stopped || topic.ownerQueue.length === 0) return;
+    const text = joinTexts(topic.ownerQueue.map((q) => q.text));
+    topic.ownerQueue = [];
+    if (text !== "") sendOwnerText(topic, text);
+  }
+
+  /**
+   * Interrupts the owner turn being answered; `onNoEnd` runs when it hasn't ended `STOP_WAIT_MS`
+   * later (still answering, the same turn).
+   */
+  function interruptOwnerTurn(topic: Topic, run: TopicRun, onNoEnd: () => void): void {
+    run.interrupt();
+    const stopped = topic.turn;
+    if (topic.stopTimer !== null) clock.clearTimeout(topic.stopTimer);
+    topic.stopTimer = clock.setTimeout(() => {
+      topic.stopTimer = null;
+      if (topic.status !== "answering" || topic.turn !== stopped) return;
+      onNoEnd();
+    }, STOP_WAIT_MS);
+  }
+
   /** The owner sent while a quiet turn runs: it is interrupted, and the message goes when it ended. */
   function interruptQuiet(topic: Topic, text: string): void {
     topic.status = "answering";
@@ -769,7 +844,7 @@ export function createTopicAgent(deps: Dependencies) {
       if (topic.turn !== mine || topic.queued === null) return;
       log("no end of a quiet turn after its interrupt; stopping the run");
       const queued = topic.queued;
-      stopRun(topic);
+      stopRun(topic, true);
       void sendQueued(topic, queued);
     }, STOP_WAIT_MS);
   }
@@ -847,6 +922,7 @@ export function createTopicAgent(deps: Dependencies) {
   async function sendNow(topic: Topic, text: string): Promise<string | null> {
     topic.status = "answering";
     topic.error = null;
+    topic.ownerStopped = false;
     topic.pending = text;
     topic.turn += 1;
     const mine = topic.turn;
@@ -918,6 +994,29 @@ export function createTopicAgent(deps: Dependencies) {
 
   // ---- The page's messages ----
 
+  /**
+   * The owner's message while no turn is answered: anything queued (kept after Stop) goes with it,
+   * as one message. During a quiet turn it interrupts that turn and goes when it ended.
+   */
+  async function sendFresh(topic: Topic, draft: string): Promise<unknown> {
+    const text = joinTexts([...topic.ownerQueue.map((q) => q.text), draft]);
+    if (text.length > MAX_TEXT_LENGTH) return { error: "That message is too long." };
+    topic.ownerQueue = [];
+    topic.messages.push({ role: "user", text });
+    topic.conversation.update(topic.messages);
+    // Saved now: a quit right after sending must not lose it (Claude's session has it).
+    flush(topic);
+    changed(topic);
+    if (topic.quiet !== null && runs.has(topic.id)) {
+      // The owner comes first: the quiet turn is interrupted, then this goes.
+      interruptQuiet(topic, text);
+      return state(topic);
+    }
+    const refused = await sendNow(topic, text);
+    if (refused !== null) return { error: refused };
+    return state(topic);
+  }
+
   async function handle(tabID: unknown, payload: unknown): Promise<unknown> {
     const match = typeof tabID === "string" ? TOPIC_TAB.exec(tabID) : null;
     if (!match || payload === null || typeof payload !== "object") return { error: "unknown request" };
@@ -940,21 +1039,77 @@ export function createTopicAgent(deps: Dependencies) {
           topic.quietCancelled = true;
           await topic.quietStart;
         }
-        if (topic.status === "answering") return { error: "Wait for the answer, or press Stop." };
-        // A page's discover{} is using this topic's program slot (M-2).
-        if (discovering.has(topic.id)) return { error: "Looking for the account's connectors; send again in a moment." };
-        topic.messages.push({ role: "user", text });
-        topic.conversation.update(topic.messages);
-        // Saved now: a quit right after sending must not lose it (Claude's session has it).
-        flush(topic);
-        changed(topic);
-        if (topic.quiet !== null && runs.has(topic.id)) {
-          // The owner comes first: the quiet turn is interrupted, then this goes.
-          interruptQuiet(topic, text);
+        if (topic.status === "answering") {
+          // It waits for the turn to end (a card waiting, or a quiet turn's waiting message, too).
+          if (joinTexts([...topic.ownerQueue.map((q) => q.text), text]).length > MAX_TEXT_LENGTH) {
+            return { error: "The queue is full. Send it now, or wait." };
+          }
+          topic.ownerQueue.push({ id: "q-" + nextQueueID++, text });
+          touch(topic);
+          changed(topic);
           return state(topic);
         }
-        const refused = await sendNow(topic, text);
-        if (refused !== null) return { error: refused };
+        // A page's discover{} is using this topic's program slot (M-2).
+        if (discovering.has(topic.id)) return { error: "Looking for the account's connectors; send again in a moment." };
+        return await sendFresh(topic, text);
+      }
+
+      case "sendNow": {
+        if (typeof message.text !== "string") return { error: "unknown request" };
+        const draft = message.text.trim();
+        if (draft.length > MAX_TEXT_LENGTH) return { error: "That message is too long." };
+        if (topic.quiet !== null && !topic.quietSent && topic.quietStart !== null) {
+          topic.quietCancelled = true;
+          await topic.quietStart;
+        }
+        // A Send now already waiting for the turn's end goes first, in the same message.
+        const text = joinTexts([topic.sendAfterStop ?? "", ...topic.ownerQueue.map((q) => q.text), draft]);
+        if (text === "") return { error: "There's nothing to send." };
+        if (text.length > MAX_TEXT_LENGTH) return { error: "That message is too long." };
+        if (topic.status !== "answering") {
+          if (discovering.has(topic.id)) return { error: "Looking for the account's connectors; send again in a moment." };
+          return await sendFresh(topic, draft);
+        }
+        // The owner's message waiting on an interrupted quiet turn (which ends at once, or is stopped
+        // after 5 s) takes this along, as one message.
+        const merged = topic.queued !== null ? topic.queued + "\n\n" + text : null;
+        if (merged !== null && merged.length > MAX_TEXT_LENGTH) return { error: "That message is too long." };
+        topic.ownerQueue = [];
+        denyCards(topic);
+        if (merged !== null) {
+          const last = topic.messages.at(-1);
+          if (last && last.role === "user" && last.text === topic.queued) topic.messages[topic.messages.length - 1] = { ...last, text: merged };
+          topic.conversation.update(topic.messages);
+          flush(topic);
+          topic.queued = merged;
+          topic.pending = merged;
+          changed(topic);
+          return state(topic);
+        }
+        topic.sendAfterStop = text;
+        const run = runs.get(topic.id);
+        if (run) {
+          interruptOwnerTurn(topic, run, () => {
+            log("no end of the answer after Send now; stopping the run");
+            const after = topic.sendAfterStop;
+            stopRun(topic, true);
+            if (after !== null) sendOwnerText(topic, after);
+            else {
+              changed(topic);
+              postState(topic);
+            }
+          });
+        }
+        changed(topic);
+        return state(topic);
+      }
+
+      case "unqueue": {
+        if (typeof message.id !== "string") return { error: "unknown request" };
+        const index = topic.ownerQueue.findIndex((q) => q.id === message.id);
+        if (index < 0) return { error: "That message already went." };
+        topic.ownerQueue.splice(index, 1);
+        changed(topic);
         return state(topic);
       }
 
@@ -970,18 +1125,21 @@ export function createTopicAgent(deps: Dependencies) {
           return state(topic);
         }
         if (run && topic.status === "answering") {
-          run.interrupt();
-          // The turn normally ends at once; if it doesn't, the run is stopped (the session stays).
-          const stopped = topic.turn;
-          if (topic.stopTimer !== null) clock.clearTimeout(topic.stopTimer);
-          topic.stopTimer = clock.setTimeout(() => {
-            topic.stopTimer = null;
-            if (topic.status !== "answering" || topic.turn !== stopped) return;
+          // Its end sends nothing: the queue stays for the next send. A Send now still waiting goes
+          // back into the queue, in front (it was the queue and a draft), so nothing typed is lost.
+          topic.ownerStopped = true;
+          if (topic.sendAfterStop !== null) {
+            topic.ownerQueue = [{ id: "q-" + nextQueueID++, text: topic.sendAfterStop }, ...topic.ownerQueue];
+            topic.sendAfterStop = null;
+          }
+          // The turn normally ends at once; if it doesn't, the run is stopped (the session stays,
+          // and so does the queue).
+          interruptOwnerTurn(topic, run, () => {
             log("no end of the answer after Stop; stopping the run");
-            stopRun(topic);
+            stopRun(topic, true);
             changed(topic);
             postState(topic);
-          }, STOP_WAIT_MS);
+          });
         }
         changed(topic);
         return state(topic);
@@ -990,6 +1148,7 @@ export function createTopicAgent(deps: Dependencies) {
       case "newChat":
         topic.turn += 1;
         stopRun(topic);
+        topic.ownerQueue = [];
         topic.status = "stopped";
         topic.error = null;
         topic.messages = [];
