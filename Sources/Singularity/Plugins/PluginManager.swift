@@ -637,16 +637,15 @@ final class PluginManager {
     }
 
     /// Tests: receives what `sendTopicEvent` would send, instead of the plugins, when set.
-    @ObservationIgnored var topicEventSink: ((TopicEventKind, UUID, Date?, SingularityCore.TopicTerminalNote?) -> Void)?
+    @ObservationIgnored var topicEventSink: ((TopicEventKind, UUID, Date?, TopicTerminalNote?) -> Void)?
 
     /// `singularity.topic.onEvent`: the owner left `topic` or came back to it. To every running,
     /// approved plugin with `topics` (`pluginsWithTopicCards`); one-way, nothing waits for it. The
     /// callers (`AppState.sendLeftEvents`, `AppState.checkTopicRefresh`) have checked the topic and
     /// the Space with `AppState.mayRunBetweenMessages`.
     /// `terminal` is set only for `.terminal` (a topic's terminal finished or needs the owner).
-    /// (Qualified: the app has its own SwiftUI `TopicTerminalNote` view.)
     func sendTopicEvent(_ kind: TopicEventKind, topic: UUID, lastLook: Date?,
-                        terminal: SingularityCore.TopicTerminalNote? = nil) {
+                        terminal: TopicTerminalNote? = nil) {
         if let topicEventSink {
             topicEventSink(kind, topic, lastLook, terminal)
             return

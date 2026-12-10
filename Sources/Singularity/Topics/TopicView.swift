@@ -33,7 +33,7 @@ struct TopicView: View {
                 TopicHeader(topic: topic, space: space)
                 TopicStrip(space: space)
                 if state.topicTerminalsEndOnQuit(topic) {
-                    TopicTerminalNote(spaceID: space.id)
+                    TopicTerminalsEndNote(spaceID: space.id)
                 }
                 Divider()
                 GeometryReader { body in

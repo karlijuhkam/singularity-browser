@@ -49,7 +49,7 @@ struct TopicTerminalOffer: View {
 
 /// The topic view's one line under the strip, while `topicTerminalsEndOnQuit`: Keep Them… opens
 /// Edit Space for the Space, where the herdr-core row is. No `.help()` (see `TopicView`).
-struct TopicTerminalNote: View {
+struct TopicTerminalsEndNote: View {
     @Environment(AppState.self) private var state
     let spaceID: UUID
 

@@ -346,7 +346,7 @@ struct TopicProgramTests {
     /// A clock the app's closures read, and what `sendTopicEvent` was given.
     @MainActor final class EventLog {
         var now = TopicProgramTests.clock
-        var events: [(kind: TopicEventKind, topic: UUID, lastLook: Date?, terminal: SingularityCore.TopicTerminalNote?)] = []
+        var events: [(kind: TopicEventKind, topic: UUID, lastLook: Date?, terminal: TopicTerminalNote?)] = []
         func at(_ seconds: TimeInterval) -> Date { TopicProgramTests.clock.addingTimeInterval(seconds) }
         func move(to seconds: TimeInterval) { now = at(seconds) }
     }
@@ -524,7 +524,7 @@ struct TopicProgramTests {
         rig.manager.sendTopicEvent(.left, topic: rig.beta, lastLook: nil)
         let tab = "11111111-1111-1111-1111-111111111111"
         rig.manager.sendTopicEvent(.terminal, topic: rig.alpha, lastLook: nil,
-                                   terminal: SingularityCore.TopicTerminalNote(tabID: tab, state: .done))
+                                   terminal: TopicTerminalNote(tabID: tab, state: .done))
         var heard: [JSONValue] = []
         let deadline = ContinuousClock.now + .seconds(10)
         while heard.count < 3, ContinuousClock.now < deadline {

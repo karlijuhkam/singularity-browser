@@ -319,7 +319,7 @@ extension AppState {
         return await herdrLookup(hc, name)
     }
 
-    /// The topic view's note (`TopicTerminalNote`): herdr-core terminals are off and the topic has
+    /// The topic view's note (`TopicTerminalsEndNote`): herdr-core terminals are off and the topic has
     /// a terminal tab, whose shell ends when Singularity quits.
     func topicTerminalsEndOnQuit(_ topic: ThreadSummary) -> Bool {
         guard !settings.terminalUsesHerdrCore, let (space, items) = topicItems(topic) else { return false }
