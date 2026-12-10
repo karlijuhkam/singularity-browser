@@ -95,3 +95,12 @@ lift updated to name the third event.
     another topic, or ended by an error (putting them back would retry a signed-out account forever).
   - A topic whose events wait for a slot runs them only when some run stops (an idle stop, New
     Chat, making room), not when an idle run merely becomes idle.
+  - **The news line lives only in the topic's page** (`stream.tsx` state; `topic.post` is dropped
+    when the topic has no page, and the plugin's state has no news field). A terminal turn that runs
+    while the topic's page is gone (pushed out of the last six entered, reloaded, never entered this
+    run) posts its line to nobody, and its "done" made no banner either: the goal "waiting there
+    otherwise" holds only while the page lives. What `topic_update` wrote (next, badge) stays. A kept
+    news field is left to a later change.
+  - **The gate is checked when the app sends, not when a waiting event runs.** The plugin may hold an
+    event until the topic is free; the turn then runs even if the Space's switch went off or the
+    Space went read-only meanwhile (the door then refuses `topic_update`; reads still run).
