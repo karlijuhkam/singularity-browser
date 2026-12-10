@@ -530,10 +530,17 @@ private struct FolderGroup: View {
                     }
                     Button("New Folder Inside…") { state.promptNewFolder(inside: folder.id) }
                     Menu("Move Folder to") {
-                        Button("Top Level") { state.moveFolder(folder.id, into: nil) }
-                            .disabled(folder.parentID == nil)
-                        // Not into itself or a folder inside it.
-                        let targets = space.foldersInTreeOrder.filter { !space.isFolder($0.folder.id, inside: folder.id) }
+                        // The top level is Pinned or Tabs (a folder without a place is in Pinned).
+                        let topLevel = space.childFolders(of: nil).contains { $0.id == folder.id }
+                        let section = folder.place?.section ?? .pinned
+                        Section("Top Level") {
+                            Button("Pinned") { state.moveFolder(folder.id, to: .pinned, atRow: .max) }
+                                .disabled(topLevel && section == .pinned)
+                            Button("Tabs") { state.moveFolder(folder.id, to: .open, atRow: .max) }
+                                .disabled(topLevel && section == .open)
+                        }
+                        // Not into itself, a folder inside it, or a topic's folder.
+                        let targets = state.folderMoveTargets(for: folder.id, in: space)
                         if !targets.isEmpty { Divider() }
                         ForEach(targets, id: \.folder.id) { target in
                             Button(space.folderPath(target.folder.id)) { state.moveFolder(folder.id, into: target.folder.id) }

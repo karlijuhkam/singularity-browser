@@ -114,6 +114,29 @@ extension AppState {
         return hidden
     }
 
+    /// The top-level folders the classic tab list leaves out: open topics' folders (in a Space
+    /// with Topics on; with it off none). Every move the app makes by a drawn row passes these as
+    /// `hiding:`, so a row number counts what the owner sees.
+    func classicHiddenFolderIDs(in space: Space) -> Set<UUID> {
+        space.topicsEnabled ? topicFolderIDs(in: space) : []
+    }
+
+    /// Pinned's or Tabs' entries as the classic tab list draws them: rows and top-level folders,
+    /// topics' folders left out.
+    func classicEntries(in section: FolderSection, space: Space) -> [SidebarEntry] {
+        space.sidebarEntries(in: section, hiding: classicHiddenFolderIDs(in: space))
+    }
+
+    /// The folders the folder menu's "Move Folder to" offers for `folderID`: every folder it may go
+    /// into (`TopicRules.folderMoveAllowed`), so never itself, a folder inside it, or a topic's
+    /// folder or one inside it. Tree order, with depth.
+    func folderMoveTargets(for folderID: UUID, in space: Space) -> [(folder: Folder, depth: Int)] {
+        let topicFolders = topicFolderIDs(in: space)
+        return space.foldersInTreeOrder.filter { target in
+            TopicRules.folderMoveAllowed(folderID, to: .folder(target.folder.id), space: space, topicFolders: topicFolders)
+        }
+    }
+
     /// The folders the classic tab list shows under `parentID`: all but open topics' folders (in a
     /// Space with Topics on; with it off every folder is an ordinary one).
     func classicFolders(of parentID: UUID?, in space: Space) -> [Folder] {

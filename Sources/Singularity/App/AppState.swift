@@ -865,8 +865,10 @@ final class AppState {
     func selectAdjacentTab(_ step: Int) {
         guard let space = selectedSpace else { return }
         // Classic goes through the rows its tab list shows: never a topic's hidden item.
-        let hidden = windowMode(in: frontWindowID) == .classic ? classicHiddenTabIDs(in: space) : []
-        let items = space.sidebarSections.filter { $0 != .favorites }.flatMap { space.sidebarItems(in: $0) }
+        let classic = windowMode(in: frontWindowID) == .classic
+        let hidden = classic ? classicHiddenTabIDs(in: space) : []
+        // The rows as drawn: a folder's rows where the folder sits among Pinned's or Tabs' rows.
+        let items = space.itemsInDrawnOrder(hiding: classic ? classicHiddenFolderIDs(in: space) : [])
             .filter { !$0.tabIDs.contains(where: hidden.contains) }
         guard !items.isEmpty else { return }
         let current = space.selectedTabID.flatMap { id in items.firstIndex { $0.tabIDs.contains(id) } }
@@ -1522,8 +1524,10 @@ final class AppState {
     /// Pins or unpins a tab, as the last row of its new section. A tab of a split takes its
     /// whole split along (the split's tabs stay in one section).
     func togglePin(_ tabID: UUID) {
-        guard let spaceID = selectedSpaceID, let tab = space(spaceID)?.tab(tabID) else { return }
-        mutateSpace(spaceID) { $0.moveTab(tabID, to: tab.isPinned && tab.folderID == nil ? .open : .pinned, atRow: .max) }
+        guard let spaceID = selectedSpaceID, let space = space(spaceID), let tab = space.tab(tabID) else { return }
+        let hidden = classicHiddenFolderIDs(in: space)
+        // `.max`: the section's end, after its folders (Pinned's included).
+        mutateSpace(spaceID) { $0.moveTab(tabID, to: tab.isPinned && tab.folderID == nil ? .open : .pinned, atRow: .max, hiding: hidden) }
     }
 
     /// Moves a tab to the end of a section (the context menu's Move to Folder). A tab of a split
@@ -1533,10 +1537,12 @@ final class AppState {
     }
 
     /// A tab dropped between two rows of a section (possibly coming from another section). A tab
-    /// of a split (a pane header's drag) stands for its split: the whole split moves.
+    /// of a split (a pane header's drag) stands for its split: the whole split moves. In Pinned and
+    /// Tabs `row` counts the entries the classic list draws (topics' folders left out).
     func moveTab(_ tabID: UUID, to section: SidebarSection, atRow row: Int) {
-        guard let spaceID = selectedSpaceID else { return }
-        mutateSpace(spaceID) { $0.moveTab(tabID, to: section, atRow: row) }
+        guard let spaceID = selectedSpaceID, let space = space(spaceID) else { return }
+        let hidden = classicHiddenFolderIDs(in: space)
+        mutateSpace(spaceID) { $0.moveTab(tabID, to: section, atRow: row, hiding: hidden) }
         // Classic: the selected tab moved into a topic's folder is now that topic's item, which
         // the tab list doesn't show: the window shows the topic with it on the stage.
         followClassicTopics()
@@ -1544,18 +1550,19 @@ final class AppState {
 
     /// A split's row dropped between two rows of a section: all its tabs go there.
     func moveSplit(_ groupID: UUID, to section: SidebarSection, atRow row: Int) {
-        guard let spaceID = selectedSpaceID else { return }
-        mutateSpace(spaceID) { $0.moveSplit(groupID, to: section, atRow: row) }
+        guard let spaceID = selectedSpaceID, let space = space(spaceID) else { return }
+        let hidden = classicHiddenFolderIDs(in: space)
+        mutateSpace(spaceID) { $0.moveSplit(groupID, to: section, atRow: row, hiding: hidden) }
         followClassicTopics()
     }
 
-    /// Whatever a sidebar drop carried: a tab or a split's row.
+    /// Whatever a sidebar drop carried: a tab, a split's row or a folder's header.
     func moveDropped(_ dragged: TabDragPayload, to section: SidebarSection, atRow row: Int) {
         switch dragged {
         case .tab(let id): moveTab(id, to: section, atRow: row)
         case .split(let groupID): moveSplit(groupID, to: section, atRow: row)
         case .favorite: break // only the favorites grid reorders favorites (a later task)
-        case .folder: break // folder drags arrive with the sidebar's folder rows
+        case .folder(let id): moveFolder(id, to: section, atRow: row)
         }
     }
 
@@ -1575,10 +1582,23 @@ final class AppState {
         return folder
     }
 
-    /// Puts a folder inside another one, or at the top level (nil).
+    /// Puts a folder inside another one, as the last folder there, or (nil) at the end of Tabs.
+    /// The same checks as a drop (`moveFolder(_:to:atRow:)`).
     func moveFolder(_ folderID: UUID, into parentID: UUID?) {
-        guard let spaceID = selectedSpaceID else { return }
-        mutateSpace(spaceID) { $0.moveFolder(folderID, into: parentID) }
+        moveFolder(folderID, to: parentID.map { .folder($0) } ?? .open, atRow: .max)
+    }
+
+    /// A folder dropped between rows of Pinned or Tabs (`row` counts the entries the classic list
+    /// draws), between rows of a folder, or on a folder's header (`.max`: inside it, last), or the
+    /// menu's Move Folder to. Refused, with nothing changed, unless `TopicRules.folderMoveAllowed`:
+    /// never into itself or a folder inside it, never into, out of or with a topic's folder.
+    func moveFolder(_ folderID: UUID, to section: SidebarSection, atRow row: Int) {
+        guard let spaceID = selectedSpaceID, let space = space(spaceID),
+              TopicRules.folderMoveAllowed(folderID, to: section, space: space, topicFolders: topicFolderIDs(in: space))
+        else { return }
+        let hidden = classicHiddenFolderIDs(in: space)
+        mutateSpace(spaceID) { $0.moveFolder(folderID, to: section, atRow: row, hiding: hidden) }
+        followClassicTopics()
     }
 
     func renameFolder(_ folderID: UUID, to name: String) {

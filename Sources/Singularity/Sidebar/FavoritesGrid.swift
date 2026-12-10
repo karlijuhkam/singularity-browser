@@ -68,7 +68,7 @@ struct FavoritesGrid: View {
     }
 
     /// A drop at grid position `index` in the shown Space. The state's favorites rules refuse a
-    /// terminal, a split or a 13th.
+    /// terminal, a split, a folder or a 13th.
     private func drop(_ dragged: TabDragPayload, at index: Int) {
         guard let space = state.shownSpace(in: windowID) else { return }
         let target = index == .max ? index
