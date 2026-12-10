@@ -127,7 +127,7 @@ extension AppState {
                   case .string(let path)? = fields["path"] else { return inside(false) }
             let answer = await Task.detached { () -> Bool in
                 guard let resolved = TopicCards.resolvedPath(path) else { return false }
-                return TopicReadRoots.make(inputs).contains(resolved)
+                return TopicReadRoots.make(inputs.withProjectMemory()).contains(resolved)
             }.value
             // As things are after the wait: still an open topic.
             guard topicProgramContext(topic) != nil else { return inside(false) }
@@ -175,18 +175,12 @@ extension AppState {
         case .some(.none): account = NSHomeDirectory() + "/.claude"
         case .none: account = nil
         }
-        // The project's own Claude memory (spec 2026-12-10 item 3): only for a project (never the
-        // work folder) and an account folder that exists. Keyed as Claude Code keys it (spike Q9).
-        var memory: String?
-        var isDirectory: ObjCBool = false
-        if !usesWork, let account, FileManager.default.fileExists(atPath: account, isDirectory: &isDirectory),
-           isDirectory.boolValue {
-            memory = TopicReadRoots.projectMemory(account: account, cwd: cwd)
-        }
+        // The project's own Claude memory (spec 2026-12-10 item 3) is added by the caller off the
+        // main actor (`Inputs.withProjectMemory`): finding it reads the disk (the cwd's git root).
         return TopicReadRoots.Inputs(
             cwd: cwd, workInData: usesWork ? "topics/" + topic.uuidString.lowercased() + "/work" : nil,
             threadFile: threads.folder.appending(path: thread.path).path, accountFolder: account,
-            dataFolder: dataFolder, threadsFolder: threads.folder.path, projectMemory: memory)
+            dataFolder: dataFolder, threadsFolder: threads.folder.path)
     }
 
     /// Read-only: the connectors a topic plugin last reported for the Space's account (names next

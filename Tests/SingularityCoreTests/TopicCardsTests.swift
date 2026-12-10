@@ -489,6 +489,53 @@ import Testing
         #expect(TopicReadRoots.memoryKeyFolder(resolvedCwd: base + "/half-wt") == base + "/half-wt")
     }
 
+    /// A `.git` that is a FIFO (or a pointer to a FIFO) is never opened: the walk returns at once
+    /// with the cwd's own key. Opening a FIFO for reading blocks until a writer comes.
+    @Test(.timeLimit(.minutes(1))) func aFIFOGitIsNeverRead() throws {
+        let base = try tempFolder()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        let fm = FileManager.default
+        try fm.createDirectory(atPath: base + "/fifo/sub", withIntermediateDirectories: true)
+        #expect(mkfifo(base + "/fifo/.git", 0o600) == 0)
+        let start = Date()
+        #expect(TopicReadRoots.memoryKeyFolder(resolvedCwd: base + "/fifo") == base + "/fifo")
+        #expect(TopicReadRoots.memoryKeyFolder(resolvedCwd: base + "/fifo/sub") == base + "/fifo/sub")
+        // A link to the FIFO is no regular file either.
+        try fm.createDirectory(atPath: base + "/linked", withIntermediateDirectories: true)
+        try fm.createSymbolicLink(atPath: base + "/linked/.git", withDestinationPath: base + "/fifo/.git")
+        #expect(TopicReadRoots.memoryKeyFolder(resolvedCwd: base + "/linked") == base + "/linked")
+        // A worktree whose back-pointer `gitdir` is a FIFO: its own folder, unread.
+        try fm.createDirectory(atPath: base + "/main/.git/worktrees/wt", withIntermediateDirectories: true)
+        try fm.createDirectory(atPath: base + "/wt", withIntermediateDirectories: true)
+        #expect(mkfifo(base + "/main/.git/worktrees/wt/gitdir", 0o600) == 0)
+        try Data(("gitdir: " + base + "/main/.git/worktrees/wt\n").utf8).write(to: URL(filePath: base + "/wt/.git"))
+        #expect(TopicReadRoots.memoryKeyFolder(resolvedCwd: base + "/wt") == base + "/wt")
+        // A pointer file over the size cap is not read.
+        try fm.createDirectory(atPath: base + "/big", withIntermediateDirectories: true)
+        try Data(repeating: 0x61, count: 70_000).write(to: URL(filePath: base + "/big/.git"))
+        #expect(TopicReadRoots.memoryKeyFolder(resolvedCwd: base + "/big") == base + "/big")
+        #expect(Date().timeIntervalSince(start) < 5)
+    }
+
+    /// `withProjectMemory`: a project with an existing account folder gets its memory; the work
+    /// folder and a missing account folder get none.
+    @Test func inputsWithProjectMemory() throws {
+        let base = try tempFolder()
+        defer { try? FileManager.default.removeItem(atPath: base) }
+        try FileManager.default.createDirectory(atPath: base + "/acc", withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: base + "/proj", withIntermediateDirectories: true)
+        func inputs(work: Bool, account: String?) -> TopicReadRoots.Inputs {
+            TopicReadRoots.Inputs(cwd: base + "/proj", workInData: work ? "topics/x/work" : nil, threadFile: nil,
+                                  accountFolder: account, dataFolder: base + "/data", threadsFolder: base + "/threads",
+                                  projectMemory: "/stale")
+        }
+        #expect(inputs(work: false, account: base + "/acc").withProjectMemory().projectMemory
+                == base + "/acc/projects/" + TopicReadRoots.projectSlug(base + "/proj") + "/memory")
+        #expect(inputs(work: true, account: base + "/acc").withProjectMemory().projectMemory == nil)
+        #expect(inputs(work: false, account: base + "/missing").withProjectMemory().projectMemory == nil)
+        #expect(inputs(work: false, account: nil).withProjectMemory().projectMemory == nil)
+    }
+
     @Test func projectMemoryFolderUsesTheResolvedGitRoot() throws {
         let base = try gitWorld()
         defer { try? FileManager.default.removeItem(atPath: base) }

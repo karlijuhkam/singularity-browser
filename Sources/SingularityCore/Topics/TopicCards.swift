@@ -313,6 +313,20 @@ public struct TopicReadRoots: Equatable, Sendable {
             self.threadsFolder = threadsFolder
             self.projectMemory = projectMemory
         }
+
+        /// These inputs with `projectMemory` filled in for the cwd (`TopicReadRoots.projectMemory`):
+        /// only for a project (never the work folder) and an account folder that exists as a
+        /// folder. Touches the disk (the cwd's git root): off the main actor.
+        public func withProjectMemory() -> Inputs {
+            var copy = self
+            copy.projectMemory = nil
+            var isDirectory: ObjCBool = false
+            guard workInData == nil, let account = accountFolder,
+                  FileManager.default.fileExists(atPath: account, isDirectory: &isDirectory), isDirectory.boolValue
+            else { return copy }
+            copy.projectMemory = TopicReadRoots.projectMemory(account: account, cwd: cwd)
+            return copy
+        }
     }
 
     /// Resolved roots a path may be in.
@@ -395,6 +409,9 @@ public struct TopicReadRoots: Equatable, Sendable {
             var isDirectory: ObjCBool = false
             if fm.fileExists(atPath: dotGit, isDirectory: &isDirectory) {
                 if isDirectory.boolValue { return folder }
+                // Only a regular file is read (a FIFO would block the read for ever); anything
+                // else (a FIFO, a socket, a device, a link to one): the cwd's own key.
+                guard isRegularFile(dotGit) else { return resolvedCwd }
                 return linkedWorktreeMain(dotGit: dotGit, folder: folder) ?? folder
             }
             guard folder != "/", !folder.isEmpty else { return resolvedCwd }
@@ -421,7 +438,7 @@ public struct TopicReadRoots: Equatable, Sendable {
     /// The path a small git pointer file holds (`gitdir: <path>`, or the whole first line), made
     /// absolute against `relativeTo`, tidied and resolved; nil when unreadable or odd.
     private static func pointer(in file: String, prefix: String?, relativeTo base: String) -> String? {
-        guard let handle = FileHandle(forReadingAtPath: file) else { return nil }
+        guard isRegularFile(file), let handle = FileHandle(forReadingAtPath: file) else { return nil }
         defer { try? handle.close() }
         guard let data = try? handle.read(upToCount: 4096), let text = String(data: data, encoding: .utf8),
               var line = text.split(whereSeparator: \.isNewline).first.map(String.init) else { return nil }
@@ -433,6 +450,17 @@ public struct TopicReadRoots: Equatable, Sendable {
         guard !line.isEmpty, !line.contains("\0") else { return nil }
         let absolute = line.hasPrefix("/") ? line : (base == "/" ? "" : base) + "/" + line
         return TopicCards.resolvedPath(URL(filePath: absolute).standardized.path)
+    }
+
+    /// A git pointer file is at most this big; a bigger one isn't read.
+    static let pointerFileLimit: off_t = 64 * 1024
+
+    /// `path` itself (not where a link points: lstat) is a regular file of at most
+    /// `pointerFileLimit` bytes. Checked before opening, so a FIFO is never opened.
+    private static func isRegularFile(_ path: String) -> Bool {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return false }
+        return (info.st_mode & S_IFMT) == S_IFREG && info.st_size <= pointerFileLimit
     }
 
     /// `<account>/projects/<slug>/memory` for a topic agent started in `cwd` (as given; resolved
