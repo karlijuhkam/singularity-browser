@@ -68,9 +68,11 @@
 //   terminal  TERMINAL_PROMPT: `terminal` is { tabID (a UUID), state: "done" | "needs_you" }, a topic
 //             terminal that finished or needs the owner; the agent reads it, sets next and a badge,
 //             never sends. Terminal events wait in `terminalEvents` (latest state per tab, in memory)
-//             while the topic is busy, and go together as one turn when it is free: after a quiet
-//             turn, after an owner turn's end, and when any stopped run frees a slot. A topic
-//             without a stored session keeps none; New Chat and a forgotten session clear them.
+//             while the topic is busy, and go together as one turn when it is free: after any
+//             topic's quiet or owner turn ends (an idle run may make room) and when any stopped run
+//             frees a slot. A terminal turn the owner interrupts, or whose run makes room for the
+//             owner's, puts its events back (not one that ends with an error). A topic without a
+//             stored session keeps none; New Chat and a forgotten session clear them.
 // A quiet turn runs in that topic's conversation only when the topic has a stored session, no turn
 // is being answered, no card waits, and there is a program slot without stopping a busy run (the app
 // already decided dwell, spacing, the 30 s quiet and hourly cap, the Space's switch and read-only).
@@ -78,7 +80,8 @@
 // connector write still asks the owner). Its door tools are narrowed to the reads and topic_update
 // (the run's scope carries `quiet`; provider-topic.ts, quietMayUse). Its reply goes to the page as
 // the news line (entered, terminal; nothing for "-" or an empty reply) or is dropped (left):
-//   { type: "news", text, at }   a line of news since the owner last looked (cleaned, untrusted)
+//   { type: "news", text, at }   a line of news since the owner last looked (cleaned, untrusted); the
+//                                latest is kept (storage `news:<id>`) and posted again at each hello
 //   { type: "news", text: null } clears it (at a `left` event and New Chat)
 // The owner comes first: a message sent during a quiet turn shows at once, the quiet turn is
 // interrupted and the message goes as soon as it ended (after 5 s without an end, the run is
@@ -226,6 +229,10 @@ type Topic = {
    * the order the tabs first came. Taken only when their prompt is sent (drainTerminalEvents).
    */
   terminalEvents: Map<string, TerminalState>;
+  /** The events the terminal turn under way took: put back when the owner interrupts it or its run is evicted. */
+  terminalTaken: Map<string, TerminalState> | null;
+  /** The latest news line (kept in storage `news:<id>`), sent to a page at hello; null for none. */
+  news: { text: string; at: string } | null;
 };
 
 /** The newest messages that fit in `budget` bytes of JSON (at least the last one, cut if it must be). */
@@ -315,6 +322,8 @@ export function createTopicAgent(deps: Dependencies) {
         sendAfterStop: null,
         ownerStopped: false,
         terminalEvents: new Map(),
+        terminalTaken: null,
+        news: null,
       };
       topics.set(id, topic);
     }
@@ -333,6 +342,10 @@ export function createTopicAgent(deps: Dependencies) {
       topic.session = await text("session");
       topic.draft = (await text("draft")) ?? "";
       topic.scroll = (await text("scroll")) ?? null;
+      const news = (await storage.get("news:" + topic.id)) as { text?: unknown; at?: unknown } | undefined;
+      topic.news = news && typeof news === "object" && typeof news.text === "string" && news.text !== "" && typeof news.at === "string" && LAST_LOOK.test(news.at)
+        ? { text: cleanLine(news.text, 300), at: news.at }
+        : null;
     })();
     topic.loading = attempt;
     attempt.catch(() => {
@@ -480,6 +493,7 @@ export function createTopicAgent(deps: Dependencies) {
     topic.quietTimer = null;
     topic.quiet = null;
     topic.quietSent = false;
+    topic.terminalTaken = null;
     topic.queued = null;
     topic.sendAfterStop = null;
     topic.ownerStopped = false;
@@ -639,6 +653,7 @@ export function createTopicAgent(deps: Dependencies) {
     if (runs.size + discovering.size < MAX_RUNS) return null;
     const oldest = leastRecentlyUsedIdle() ?? (forOwner ? leastRecentlyUsedQuiet() : null);
     if (!oldest) return "Six topic agents are busy. Try again when one of them is done.";
+    if (oldest.quiet === "terminal") restoreTerminalEvents(oldest);
     stopRun(oldest);
     changed(oldest);
     postState(oldest);
@@ -721,8 +736,10 @@ export function createTopicAgent(deps: Dependencies) {
         flush(topic);
         touch(topic);
         afterOwnerTurn(topic);
-        // Terminal events that waited for this turn go, unless a message of the owner's just went.
+        // Terminal events that waited for this turn go, unless a message of the owner's just went;
+        // then any topic's (a turn ended, so an idle run may make room for one).
         drainTerminalEvents(topic);
+        drainAllTerminalEvents();
         break;
       case "session":
         if (event.id !== topic.session) {
@@ -809,14 +826,17 @@ export function createTopicAgent(deps: Dependencies) {
     topic.quietText = "";
     topic.quietInterrupted = false;
     topic.queued = null;
+    topic.terminalTaken = null;
     if ((kind === "entered" || kind === "terminal") && !interrupted) {
       const line = cleanLine(text, 300);
-      if (line !== "" && line !== "-") post(topic, { type: "news", text: line, at: isoNow() });
+      if (line !== "" && line !== "-") setNews(topic, { text: line, at: isoNow() });
     }
     if (queued !== null) runs.get(topic.id)?.send(queued);
     touch(topic);
-    // Terminal events that came during this quiet turn go now (not while the owner's message goes).
+    // A turn ended: terminal events waiting (this topic's first, not while the owner's message goes;
+    // then any topic's, which may take this run's slot if it is the least recently used idle one).
     drainTerminalEvents(topic);
+    drainAllTerminalEvents();
   }
 
   /** The owner's message, already in the list, goes now (in a new run when it must). */
@@ -894,6 +914,8 @@ export function createTopicAgent(deps: Dependencies) {
     const mine = topic.turn;
     topic.queued = text;
     topic.quietInterrupted = true;
+    // A terminal turn's events go again after the owner's turn.
+    restoreTerminalEvents(topic);
     touch(topic);
     denyCards(topic);
     runs.get(topic.id)?.interrupt();
@@ -915,6 +937,7 @@ export function createTopicAgent(deps: Dependencies) {
    */
   function quietTurn(topic: Topic, kind: QuietKind, prompt: () => string | null): void {
     topic.quiet = kind;
+    topic.terminalTaken = null;
     topic.quietSent = false;
     topic.quietCancelled = false;
     topic.quietText = "";
@@ -959,6 +982,34 @@ export function createTopicAgent(deps: Dependencies) {
     });
   }
 
+  /** Sets or clears the topic's news line: kept in storage (a page opened later gets it at hello) and posted. */
+  function setNews(topic: Topic, news: { text: string; at: string } | null): void {
+    topic.news = news;
+    if (news === null) {
+      unstore("news:" + topic.id);
+      post(topic, { type: "news", text: null });
+    } else {
+      store("news:" + topic.id, news);
+      post(topic, { type: "news", ...news });
+    }
+  }
+
+  /**
+   * The terminal turn under way won't report (the owner interrupted it, or its run makes room for
+   * the owner's): the events it took wait again, in front, unless a newer state came for the tab.
+   */
+  function restoreTerminalEvents(topic: Topic): void {
+    const taken = topic.terminalTaken;
+    topic.terminalTaken = null;
+    if (taken === null || topic.session === undefined) return;
+    // Taken first; a tab that came again meanwhile keeps its newer state.
+    const ordered = new Map<string, TerminalState>();
+    for (const tabID of [...taken.keys(), ...topic.terminalEvents.keys()]) {
+      if (!ordered.has(tabID)) ordered.set(tabID, topic.terminalEvents.get(tabID) ?? taken.get(tabID)!);
+    }
+    topic.terminalEvents = ordered;
+  }
+
   /**
    * May a quiet turn start in this topic now? Only with a conversation to continue, nothing going on
    * (no turn, quiet turn, card, discovery or start), and a slot that stops no busy run.
@@ -980,7 +1031,8 @@ export function createTopicAgent(deps: Dependencies) {
     quietTurn(topic, "terminal", () => {
       if (topic.terminalEvents.size === 0) return null;
       const events = [...topic.terminalEvents].map(([tabID, state]) => ({ tabID, state }));
-      topic.terminalEvents.clear();
+      topic.terminalTaken = new Map(topic.terminalEvents);
+      topic.terminalEvents = new Map();
       return TERMINAL_PROMPT(events);
     });
   }
@@ -1025,7 +1077,7 @@ export function createTopicAgent(deps: Dependencies) {
     if (kind === "left") {
       topic.conversation.setLastLook(isoNow(), topic.messages);
       flush(topic);
-      post(topic, { type: "news", text: null });
+      setNews(topic, null);
     }
     if (!mayStartQuiet(topic)) return;
     const prompt = kind === "left" ? LEAVE_PROMPT : REFRESH_PROMPT(look);
@@ -1149,6 +1201,8 @@ export function createTopicAgent(deps: Dependencies) {
       case "hello":
         await readTitle(topic);
         void sendCards(topic);
+        // The news line a quiet turn left, also while this page didn't exist.
+        if (topic.news !== null) post(topic, { type: "news", ...topic.news });
         return state(topic);
 
       case "send": {
@@ -1276,7 +1330,7 @@ export function createTopicAgent(deps: Dependencies) {
         topic.messages = [];
         topic.session = undefined;
         topic.terminalEvents.clear();
-        post(topic, { type: "news", text: null });
+        setNews(topic, null);
         try {
           await topic.conversation.delete();
           await storage.delete("session:" + topic.id);

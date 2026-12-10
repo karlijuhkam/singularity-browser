@@ -16,9 +16,10 @@
 // and sends the queue and the draft as one message); Send now's text is a dimmed "Sending…" bubble
 // (the state's `sendAfterStop`) until it went or Stop put it back in the queue. Stop keeps the queue.
 //
-// The news line (`news{text, at}` from the on-entry refresh) is a banner at the top of the stream:
-// "Since you last looked: …", dismissed by its ✕ (in the page only), replaced by the next one and
-// cleared by `news{text: null}`. It is never a chat message.
+// The news line (`news{text, at}` from the on-entry refresh or a terminal turn; the background keeps
+// the latest and posts it again at each hello) is a banner at the top of the stream: "Since you last
+// looked: …", dismissed by its ✕ (in the page only), replaced by the next one and cleared by
+// `news{text: null}`. It is never a chat message.
 //
 // Everything Claude, a page, a terminal or a connector says is shown as text: answers go through
 // markdown.ts (DOM nodes, never HTML), everything else is a Preact text child, which is escaped.

@@ -1740,6 +1740,94 @@ test("an owner's send while the terminal turn's run is still starting: the event
   expect(t.programs.length).toBe(1);
 });
 
+test("theNewsLineWaitsForAPage: a terminal turn with no page open → a page's hello later gets it, also after a restart; left clears it", async () => {
+  const replies = ["Build finished: green; next: open the PR", "-"];
+  let n = 0;
+  const t = make({ storage: withSession(), script: chat({ turn: (program) => program.say(...resultOnlyTurn("sess-new", replies[n++])) }) });
+  // No page ever said hello for this topic.
+  t.event()(terminalEvent(TERM_1, "done"));
+  await waitFor(() => newsPosts(t.posts).length === 1, "the news line");
+  const at = newsPosts(t.posts)[0].payload.at;
+  expect(t.storage.get("news:" + TOPIC_A)).toEqual({ text: "Build finished: green; next: open the PR", at });
+  await t.page(TOPIC_A)({ type: "hello" });
+  await waitFor(() => newsPosts(t.posts).length === 2, "the news line at hello");
+  expect(newsPosts(t.posts)[1].payload).toEqual({ type: "news", text: "Build finished: green; next: open the PR", at });
+  // A refresh answering "-" leaves it as it is.
+  t.event()({ topicID: TOPIC_A, kind: "entered", lastLook: null });
+  await waitFor(() => userTexts(t.programs[0]).length === 2, "the refresh");
+  await sleep(60);
+  expect(t.storage.get("news:" + TOPIC_A)).toEqual({ text: "Build finished: green; next: open the PR", at });
+
+  // A restarted plugin: the page's hello gets the kept line.
+  const u = make({ storage: t.storage, dataFolder: t.dataFolder });
+  await u.page(TOPIC_A)({ type: "hello" });
+  await waitFor(() => newsPosts(u.posts).length === 1, "the kept line after a restart");
+  expect(newsPosts(u.posts)[0].payload.text).toBe("Build finished: green; next: open the PR");
+
+  // Left clears it: kept nowhere, and the next hello posts none.
+  u.event()({ topicID: TOPIC_A, kind: "left", lastLook: null });
+  await waitFor(() => !u.storage.has("news:" + TOPIC_A), "the line to be forgotten");
+  await u.page(TOPIC_A)({ type: "hello" });
+  await sleep(60);
+  expect(newsPosts(u.posts).length).toBe(1);
+});
+
+test("newChatClearsTheKeptNewsLine", async () => {
+  const t = make({ storage: withSession(), script: chat({ turn: (program) => program.say(...resultOnlyTurn("sess-new", "Tests done")) }) });
+  t.event()(terminalEvent(TERM_1, "done"));
+  await waitFor(() => t.storage.has("news:" + TOPIC_A), "the kept line");
+  await t.page(TOPIC_A)({ type: "newChat" });
+  expect(t.storage.has("news:" + TOPIC_A)).toBe(false);
+  const before = newsPosts(t.posts).length;
+  await t.page(TOPIC_A)({ type: "hello" });
+  await sleep(60);
+  expect(newsPosts(t.posts).length).toBe(before);
+});
+
+test("anInterruptedTerminalTurnPutsItsEventsBack: they go again after the owner's turn", async () => {
+  let terminalTurns = 0;
+  const t = make({
+    storage: withSession(),
+    script: chat({
+      turn: (program) => {
+        if (!String(userTexts(program).at(-1)).includes("terminals in this topic changed")) return program.say(...helloTurn("sess-new"));
+        // The first terminal turn never ends by itself (the owner interrupts it); the second answers.
+        if (terminalTurns++ > 0) program.say(...resultOnlyTurn("sess-new", "-"));
+      },
+    }),
+  });
+  t.event()(terminalEvent(TERM_1, "done"));
+  await waitFor(() => t.programs.length === 1 && userTexts(t.programs[0]).length === 1, "the terminal turn");
+  // Meanwhile a newer state for another tab.
+  t.event()(terminalEvent(TERM_2, "needs_you"));
+  await t.page(TOPIC_A)({ type: "send", text: "What's up?" });
+  await waitFor(() => userTexts(t.programs[0]).length === 3, "the terminal turn again");
+  expect(userTexts(t.programs[0])).toEqual([
+    TERMINAL_PROMPT([{ tabID: TERM_1, state: "done" }]),
+    "What's up?",
+    TERMINAL_PROMPT([{ tabID: TERM_1, state: "done" }, { tabID: TERM_2, state: "needs_you" }]),
+  ]);
+  await sleep(60);
+  expect(userTexts(t.programs[0]).length).toBe(3);
+});
+
+test("anyTurnsEndDrainsEveryTopic: a waiting event starts when another topic's turn ends (no run stopped first)", async () => {
+  const seventh = topicN(7);
+  const t = make({ storage: withSession(seventh), script: chat({ turn: (program) => (isQuiet(program) ? program.say(...resultOnlyTurn("sess-new", "-")) : undefined) }) });
+  for (let n = 1; n <= 6; n++) await t.page(topicN(n))({ type: "send", text: "hi " + n });
+  await waitFor(() => t.programs.length === 6 && t.programs.every((p) => userTexts(p).length === 1), "six turns");
+  t.event()(terminalEvent(TERM_1, "done", seventh));
+  await sleep(60);
+  expect(t.programs.length).toBe(6);
+  // Topic 1's turn ends; its run is now the least recently used idle one and makes room.
+  t.programs[0].say(...helloTurn("sess-1"));
+  await waitFor(() => t.programs.length === 7 && userTexts(t.programs[6]).length === 1, "the terminal turn");
+  expect(t.programs[6].topic).toBe(seventh);
+  expect(userTexts(t.programs[6])).toEqual([TERMINAL_PROMPT([{ tabID: TERM_1, state: "done" }])]);
+  expect(t.programs[0].killed).toBe(true);
+  expect(t.programs.filter((p) => p.killed).length).toBe(1);
+});
+
 // ---- Final review #6: the quiet-turn paths the fake's at-once interrupt never reached ----------
 
 /** A program whose quiet turn never ends, not even when interrupted (`onInterrupt` may end it otherwise). */

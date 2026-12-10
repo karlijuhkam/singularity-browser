@@ -81,26 +81,25 @@ lift updated to name the third event.
   effects (no last look written, the news line not cleared). Events wait in `terminalEvents` (latest
   state per tab, first-arrival order) and leave it only as their prompt is sent, so a terminal turn
   that gives way to the owner's message before it was sent keeps them for after the owner's turn.
-  They are drained after a quiet turn ends, after an owner turn's `done`, and (one microtask later)
-  for every topic whenever a run is stopped. A topic without a stored session keeps none; New Chat
-  and a forgotten session (resume failed) clear them. The reply is the news line, as for `entered`.
+  They are drained after any topic's quiet or owner turn ends (this topic's first; another topic's
+  may then take the least recently used idle run's slot, the existing rule) and (one microtask later)
+  for every topic whenever a run is stopped. A terminal turn the owner interrupts, or whose run is
+  stopped to make room for the owner's, puts the events it took back in front (a tab with a newer
+  state keeps the newer one); one that ends with an error does not (that would retry a signed-out
+  account forever). A topic without a stored session keeps none; New Chat and a forgotten session
+  (resume failed) clear them. The reply is the news line, as for `entered`.
+- **The news line is kept** (controller ruling): the latest `{ text, at }` in the plugin's storage
+  (`news:<topic id>`), posted with every hello, so a page opened later (or after a restart) shows a
+  line a terminal turn left while the topic had no page. A `left` event and New Chat clear it; a
+  refresh answering `-` leaves it. The page's ✕ hides it in that page only: the next hello shows it
+  again until a `left` or New Chat.
 - **Known behaviours.**
   - The hourly cap counts an event when it falls due, before the send-time re-check: one dropped
     there (topic closed, switch off, tab moved) still uses a slot of that hour.
   - A heard "done" made no banner; if the Space's switch is turned off afterwards, the entry counts
     on the Dock badge again (no late banner is sent).
   - Closing a terminal tab withdraws its waiting event (its board row goes).
-  - Events taken into a terminal turn are not put back when that turn is lost: interrupted by the
-    owner's message (the owner is in the topic then), stopped to make room for the owner's run in
-    another topic, or ended by an error (putting them back would retry a signed-out account forever).
-  - A topic whose events wait for a slot runs them only when some run stops (an idle stop, New
-    Chat, making room), not when an idle run merely becomes idle.
-  - **The news line lives only in the topic's page** (`stream.tsx` state; `topic.post` is dropped
-    when the topic has no page, and the plugin's state has no news field). A terminal turn that runs
-    while the topic's page is gone (pushed out of the last six entered, reloaded, never entered this
-    run) posts its line to nobody, and its "done" made no banner either: the goal "waiting there
-    otherwise" holds only while the page lives. What `topic_update` wrote (next, badge) stays. A kept
-    news field is left to a later change.
+  - Events taken into a terminal turn are lost only when that turn ends with an error.
   - **The gate is checked when the app sends, not when a waiting event runs.** The plugin may hold an
     event until the topic is free; the turn then runs even if the Space's switch went off or the
     Space went read-only meanwhile (the door then refuses `topic_update`; reads still run).
