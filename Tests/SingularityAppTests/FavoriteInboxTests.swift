@@ -295,6 +295,24 @@ extension AppTests {
         #expect(sites.map(\.tabID) == [f.favoriteID, f.plainID])
     }
 
+    /// The panel draws a favorite's card with the favorite's icon (`TabIcon`, which reads the app
+    /// state from the environment). The panel's own hosting view must hand that state down, or
+    /// opening the inbox with a Slack notice in it stopped the whole app (0.27.0, 0.27.1).
+    @Test func thePanelDrawsAFavoritesCard() async throws {
+        let f = try make()
+        defer { finish(f) }
+        let window = panelWindow(f)
+        defer { window.orderOut(nil) }
+        notice(f)
+        f.state.inbox.showPanel(takingFocus: false)
+        defer { f.state.inbox.closePanel() }
+        let panel = try #require(f.state.inbox.panelController.panel)
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.contentView?.display()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(panel.isVisible)
+    }
+
     @Test func siteNoticesDontLockAnswers() async throws {
         let f = try make()
         defer { finish(f) }
