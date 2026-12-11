@@ -134,6 +134,43 @@ public struct TodayStore {
         }
     }
 
+    // MARK: Days ended at launch, not yet told to a plugin
+
+    /// `<root>/today-ended.json`: days a launch ended whose `dayEnded` no plugin has heard yet,
+    /// oldest first, so their diary end survives a quit before a plugin runs.
+    static func endedFile(_ root: URL) -> URL { root.appendingPathComponent("today-ended.json") }
+
+    /// The ended days waiting; nil when the file is missing or unreadable (never overwritten here).
+    public static func loadEnded(root: URL) -> [TodayDay]? {
+        guard let data = try? Data(contentsOf: endedFile(root)) else { return nil }
+        return try? decoder.decode([TodayDay].self, from: data)
+    }
+
+    /// Writes the waiting ended days; an empty list removes the file.
+    public static func saveEnded(_ days: [TodayDay], root: URL) throws {
+        guard !days.isEmpty else {
+            do { try FileManager.default.removeItem(at: endedFile(root)) } catch CocoaError.fileNoSuchFile {}
+            return
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try encoder.encode(days).write(to: endedFile(root), options: .atomic)
+    }
+
+    /// A file of ours that exists but can't be read is moved aside (`<name>.unreadable-<seconds>`)
+    /// so that nothing later overwrites it. Returns where the moved files went.
+    @discardableResult
+    public static func moveAsideIfUnreadable(root: URL, now: Date) -> [URL] {
+        var moved: [URL] = []
+        let fm = FileManager.default
+        for (url, readable) in [(file(root), load(root: root) != nil), (endedFile(root), loadEnded(root: root) != nil)] {
+            guard !readable, fm.fileExists(atPath: url.path) else { continue }
+            let aside = url.deletingLastPathComponent()
+                .appendingPathComponent(url.lastPathComponent + ".unreadable-\(Int(now.timeIntervalSince1970))")
+            if (try? fm.moveItem(at: url, to: aside)) != nil { moved.append(aside) }
+        }
+        return moved
+    }
+
     private static var encoder: JSONEncoder {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]

@@ -172,6 +172,7 @@ extension AppTests {
             ["items": .array([lineItem("x")]), "current": .string("t1")],                    // not an index
             ["items": .array([.object(["kind": .string("folder")])]), "current": .null],     // unknown kind
             ["items": .array([lineItem("   ")]), "current": .null],                          // empty line
+            ["items": .array([topicItem(f.alpha), topicItem(f.alpha)]), "current": .null],   // a topic twice
         ] {
             let r = await request(f, "today.setPlan", bad)
             #expect(r["ok"] == .bool(false))
@@ -219,8 +220,12 @@ extension AppTests {
         tick(f, for: 6 * 3600)
         #expect(f.state.today?.activeSeconds == 0)
         #expect(!f.log.kinds().contains("limit"))
-        // A tick long after the last (the Mac slept) counts at most one interval.
+        // Input, but in another app: none of it counts either.
         f.state.secondsSinceInput = { 1 }
+        tick(f, for: 3600)
+        #expect(f.state.today?.activeSeconds == 0)
+        // A tick long after the last (the Mac slept) counts at most one interval.
+        f.state.inbox.appIsActive = { true }
         f.log.now = f.log.now.addingTimeInterval(3 * 3600)
         f.state.todayTick()
         #expect((f.state.today?.activeSeconds ?? 0) <= 30)
@@ -230,6 +235,7 @@ extension AppTests {
         let f = try await make()
         defer { finish(f) }
         #expect(f.state.settings.todayHourLimit == 4)
+        f.state.inbox.appIsActive = { true }
         f.state.todayStart(plan: [TodayItem(kind: .line, title: "One")], current: 0)
         tick(f, for: 4 * 3600 - 30)
         #expect(f.log.of("limit").isEmpty)
@@ -276,10 +282,24 @@ extension AppTests {
         defer { try? FileManager.default.removeItem(at: root) }
         try TodayStore.save(TodayDay(dayKey: "2020-01-01", items: [TodayItem(kind: .line, title: "Old")], current: 0,
                                      startedAt: Date(timeIntervalSince1970: 1_577_872_800)), root: root)
-        let state = TestAppState.make(root: root)
-        #expect(state.today == nil)
-        state.flushSaves()
+        let first = TestAppState.make(root: root)
+        #expect(first.today == nil)
+        first.flushSaves()
         #expect(TodayStore.load(root: root) == nil)
+        // No plugin runs: the ended day is kept on disk, across a quit.
+        first.todayTick()
+        #expect(TodayStore.loadEnded(root: root)?.map(\.dayKey) == ["2020-01-01"])
+        TestAppState.shutDown(first)
+        let state2 = TestAppState.make(root: root)
+        // A new day may start meanwhile; the ended one still waits.
+        state2.todayStart(plan: [TodayItem(kind: .line, title: "Fresh")], current: 0)
+        state2.flushSaves()
+        #expect(TodayStore.loadEnded(root: root)?.map(\.dayKey) == ["2020-01-01"])
+        #expect(TodayStore.load(root: root)?.items.first?.title == "Fresh")
+        state2.todayEnd(reason: "owner")
+        state2.flushSaves()
+        TestAppState.shutDown(state2)
+        let state = TestAppState.make(root: root)
 
         // The plugin hears it once something can hear it (no plugin runs during launch).
         var events: [(String, JSONValue)] = []
@@ -292,6 +312,7 @@ extension AppTests {
         guard case .object(let oldDay)? = launchEnd.removeValue(forKey: "day") else { Issue.record("no day"); return }
         #expect(launchEnd == ["dayKey": .string("2020-01-01"), "reason": .string("launch")])
         #expect(oldDay["key"] == .string("2020-01-01"))
+        #expect(TodayStore.loadEnded(root: root) == nil)   // told: its file is gone
         TestAppState.shutDown(state)
 
         // Today's day, saved, comes back as it was.
@@ -302,6 +323,24 @@ extension AppTests {
         defer { TestAppState.shutDown(again) }
         #expect(again.today?.dayKey == key)
         #expect(again.todayCurrentItem?.title == "Now")
+    }
+
+    @Test func unreadableFileIsMovedAside() async throws {
+        MainRunLoopGuard.start
+        let root = TestAppState.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let garbage = Data("{not json".utf8)
+        try garbage.write(to: root.appending(path: "today.json"))
+        let state = TestAppState.make(root: root)
+        defer { TestAppState.shutDown(state) }
+        #expect(state.today == nil)
+        let names = try FileManager.default.contentsOfDirectory(atPath: root.path)
+        let aside = try #require(names.first { $0.hasPrefix("today.json.unreadable-") })
+        state.todayStart(plan: [TodayItem(kind: .line, title: "New")], current: 0)
+        state.flushSaves()
+        #expect(TodayStore.load(root: root)?.items.first?.title == "New")
+        #expect(try Data(contentsOf: root.appending(path: aside)) == garbage)
     }
 
     @Test func heldBannersPostedAtDayEnd() async throws {

@@ -150,16 +150,27 @@ extension AppState {
     // MARK: - Launch and the tick
 
     /// At launch: the day an earlier run saved. One from an earlier day (04:00 boundary) is ended
-    /// now ("launch"); its `dayEnded` waits for a plugin that can hear it (`deliverPendingTodayEnd`).
-    /// An unreadable file is left alone.
+    /// now ("launch"); its `dayEnded` waits for a plugin that can hear it (`deliverPendingTodayEnd`),
+    /// kept in `today-ended.json` until then, so a quit before any plugin runs loses no diary end.
+    /// A file that exists but can't be read is moved aside first, so nothing overwrites it.
     func loadToday() {
-        guard let saved = TodayStore.load(root: paths.root) else { return }
         let now = todayClock()
+        let aside = TodayStore.moveAsideIfUnreadable(root: paths.root, now: now)
+        if !aside.isEmpty { todayLog.error("Moved \(aside.count, privacy: .public) unreadable Today files aside") }
+        todayPendingEnds = TodayStore.loadEnded(root: paths.root) ?? []
+        guard let saved = TodayStore.load(root: paths.root) else { return }
         if saved.isOver(now: now, calendar: todayCalendar) {
+            // Kept as an ended day first; only then may today.json go.
+            todayPendingEnds.append(saved)
+            do {
+                try TodayStore.saveEnded(todayPendingEnds, root: paths.root)
+            } catch {
+                todayLog.error("Could not keep the ended day: \(error.localizedDescription, privacy: .public)")
+                return   // today.json stays; the next launch tries again
+            }
             // Nothing is held in a fresh inbox, so there is nothing to post; only the file goes.
             todayFileDirty = true
             scheduleSave()
-            todayPendingEnd = Self.todayEndedPayload(saved, reason: "launch", limitHours: settings.todayHourLimit)
             todayLog.info("A day from an earlier launch ended")
         } else {
             today = saved
@@ -167,16 +178,26 @@ extension AppState {
         }
     }
 
-    /// Sends a launch's `dayEnded` once a plugin with `today` runs (or a test's sink listens).
+    /// Sends the `dayEnded` of days a launch ended, oldest first, once a plugin with `today` runs
+    /// (or a test's sink listens); then their file goes.
     func deliverPendingTodayEnd() {
-        guard let payload = todayPendingEnd,
+        guard !todayPendingEnds.isEmpty,
               plugins.todayEventSink != nil || !plugins.pluginsWithToday().isEmpty else { return }
-        todayPendingEnd = nil
-        plugins.sendTodayEvent(kind: "dayEnded", payload: payload)
+        let ended = todayPendingEnds
+        todayPendingEnds = []
+        for day in ended {
+            plugins.sendTodayEvent(kind: "dayEnded",
+                                   payload: Self.todayEndedPayload(day, reason: "launch", limitHours: settings.todayHourLimit))
+        }
+        do {
+            try TodayStore.saveEnded([], root: paths.root)
+        } catch {
+            todayLog.error("Could not remove the told ended days: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
-    /// Every 30 s (with the leave machine's tick): the 04:00 boundary, active time (only while the
-    /// owner gave input in the last minute; at most one interval per tick, so waking the Mac adds
+    /// Every 30 s (with the leave machine's tick): the 04:00 boundary, active time (only while
+    /// Singularity is the active app and the owner gave input in the last minute; at most one interval per tick, so waking the Mac adds
     /// no hours), the hour-limit notices, and a waiting `currentChanged`.
     func todayTick() {
         let now = todayClock()
@@ -189,7 +210,10 @@ extension AppState {
             return
         }
         let elapsed = min(max(0, now.timeIntervalSince(last ?? now)), Self.todayTickSeconds)
-        day.addActivity(elapsed: elapsed, idleSeconds: secondsSinceInput())
+        // Only time in Singularity counts: breaks and meetings in other apps don't (as leave notes).
+        if inbox.appIsActive() {
+            day.addActivity(elapsed: elapsed, idleSeconds: secondsSinceInput())
+        }
         let notice = day.dueNotice(now: now, limitHours: settings.todayHourLimit)
         if day != today { today = day }
         if let notice {
@@ -376,6 +400,7 @@ extension AppState {
                       topicProgramContext(id) != nil, let thread = threads.threads.first(where: { $0.id == id }) else {
                     return problem("not an open topic")
                 }
+                guard !items.contains(where: { $0.kind == .topic(id) }) else { return problem("a topic is in the plan twice") }
                 items.append(TodayItem(kind: .topic(id), title: thread.title))
             case "line":
                 guard case .string(let title)? = item["title"] else { return problem("a line needs a title") }
