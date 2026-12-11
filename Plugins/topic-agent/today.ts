@@ -869,8 +869,13 @@ export function createToday(deps: TodayDependencies) {
         const key = e.dayKey;
         if (typeof key !== "string" || !DAY_KEY.test(key)) break;
         // Already kept or written (the app sends it again until acknowledged): only the acknowledgement.
-        if (written.includes(key) || pendingEnds.some((p) => p.dayKey === key)) {
+        if (written.includes(key)) {
           acknowledge([key]);
+          break;
+        }
+        if (pendingEnds.some((p) => p.dayKey === key)) {
+          // Kept in memory, but the save may have failed: acknowledged only once it is on disk.
+          if (await savePendingNow()) acknowledge([key]);
           break;
         }
         const end: PendingEnd = { dayKey: key, reason: typeof e.reason === "string" ? cleanLine(e.reason, 20) : "", day: e.day ?? null, attempts: 0, at: clock.now() };

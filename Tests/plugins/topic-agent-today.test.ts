@@ -813,6 +813,9 @@ test("endsAcknowledgedOnceSaved: each received end is acknowledged after it is k
   const broken = makeToday({ script: todayChat(() => {}), storage: Object.assign(new Map<string, unknown>(), { set() { throw new Error("disk full"); } }) as any });
   await broken.today.event(ended(ENDED_A));
   expect(broken.acks).toEqual([]);
+  // Sent again while the disk still fails: still no acknowledgement (it is only in memory).
+  await broken.today.event(ended(ENDED_A));
+  expect(broken.acks).toEqual([]);
 });
 
 test("newChatDuringDiaryEnd: the end waits again and is written in the new chat", async () => {
