@@ -137,9 +137,9 @@ final class AppState {
     @ObservationIgnored var todayCalendar = Calendar.current
     /// When `todayTick` last ran (its elapsed time is counted up to one interval).
     @ObservationIgnored var todayLastTick: Date?
-    /// Days ended at launch whose `dayEnded` waits until a plugin can hear it (none runs yet then);
-    /// also in `today-ended.json` until told.
-    @ObservationIgnored var todayPendingEnds: [TodayDay] = []
+    /// Ended days whose `dayEnded` waits until a plugin with `today` can hear it; also in
+    /// `today-ended.json` until told.
+    @ObservationIgnored var todayPendingEnds: [TodayEndedDay] = []
     /// The current topic's facts as last seen, and a change waiting to be told (`currentChanged`).
     @ObservationIgnored var todayWatch = TodayCurrentWatch()
     /// The one check 30 s after the current topic's facts changed. Tests call `checkTodayCurrent`.

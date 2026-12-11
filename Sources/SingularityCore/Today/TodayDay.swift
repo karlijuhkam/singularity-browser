@@ -111,6 +111,37 @@ public struct TodayDay: Codable, Equatable, Sendable {
     }
 }
 
+/// A day that ended and why ("owner", "boundary", "launch"), waiting in `today-ended.json`.
+/// An entry written as a bare day (before reasons were kept) reads as ended at "launch".
+public struct TodayEndedDay: Codable, Equatable, Sendable {
+    public var day: TodayDay
+    public var reason: String
+
+    public init(day: TodayDay, reason: String) {
+        self.day = day
+        self.reason = reason
+    }
+
+    private enum CodingKeys: String, CodingKey { case day, reason }
+
+    public init(from decoder: Decoder) throws {
+        if let container = try? decoder.container(keyedBy: CodingKeys.self),
+           let day = try? container.decode(TodayDay.self, forKey: .day) {
+            self.day = day
+            reason = (try? container.decode(String.self, forKey: .reason)) ?? "launch"
+        } else {
+            day = try TodayDay(from: decoder)
+            reason = "launch"
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(day, forKey: .day)
+        try container.encode(reason, forKey: .reason)
+    }
+}
+
 /// `<root>/today.json`, written atomically like `state.json`.
 public struct TodayStore {
     static func file(_ root: URL) -> URL { root.appendingPathComponent("today.json") }
@@ -134,20 +165,21 @@ public struct TodayStore {
         }
     }
 
-    // MARK: Days ended at launch, not yet told to a plugin
+    // MARK: Ended days not yet told to a plugin
 
-    /// `<root>/today-ended.json`: days a launch ended whose `dayEnded` no plugin has heard yet,
-    /// oldest first, so their diary end survives a quit before a plugin runs.
+    /// `<root>/today-ended.json`: every ended day (by the owner, at the boundary or at a launch)
+    /// whose `dayEnded` no plugin has heard yet, oldest first, so its diary end survives a time
+    /// with no plugin running and a quit.
     static func endedFile(_ root: URL) -> URL { root.appendingPathComponent("today-ended.json") }
 
     /// The ended days waiting; nil when the file is missing or unreadable (never overwritten here).
-    public static func loadEnded(root: URL) -> [TodayDay]? {
+    public static func loadEnded(root: URL) -> [TodayEndedDay]? {
         guard let data = try? Data(contentsOf: endedFile(root)) else { return nil }
-        return try? decoder.decode([TodayDay].self, from: data)
+        return try? decoder.decode([TodayEndedDay].self, from: data)
     }
 
-    /// Writes the waiting ended days; an empty list removes the file.
-    public static func saveEnded(_ days: [TodayDay], root: URL) throws {
+    /// Writes the waiting ended days atomically; an empty list removes the file.
+    public static func saveEnded(_ days: [TodayEndedDay], root: URL) throws {
         guard !days.isEmpty else {
             do { try FileManager.default.removeItem(at: endedFile(root)) } catch CocoaError.fileNoSuchFile {}
             return

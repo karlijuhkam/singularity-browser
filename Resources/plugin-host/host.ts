@@ -347,14 +347,16 @@ const storage = Object.freeze({
 // answers each with an appRequest named "today.<name>"):
 //   facts()               → { ok, … }: the day's facts (the owner's open topics and threads), by the app.
 //   state()               → { ok, … }: the plan, the current item and the active minutes so far.
-//   setPlan(items, current) → { ok }: items is [{ kind: "topic", topicID } | { kind: "line", title }],
-//                           current the id of the one to take now.
-//   advance()             → { ok }: on to the next item. endDay() → { ok }: the day ends.
+//   setPlan(items, current) → { ok, … }: items is [{ kind: "topic", topicID } | { kind: "line", title }]
+//                           (at most 12, a topic once), current the index of the one to take now, or null.
+//   advance()             → { ok, … }: on to the next item. endDay() → { ok }: the day ends.
 //   reportConnectors([{ name, url }]) → { ok, kept }: the connectors found for Today's account.
 //   closeTopic(topicID)   → { ok }: only from the panel page's Close button (the owner's click).
 //   onEvent(cb)           → cb({ kind, … }) for "dayStarted", "currentChanged" { itemID }, "advanced"
-//                           { itemID, by: "owner" | "today" }, "limit" { activeMinutes }, "over"
-//                           { activeMinutes } and "dayEnded" { dayKey, reason }. A hint: nothing is answered.
+//                           { itemID (the finished one), nextItemID, by: "owner" | "today" }, "limit"
+//                           { activeMinutes }, "over" { activeMinutes } and "dayEnded" { dayKey, reason:
+//                           "owner" | "boundary" | "launch", day (the ended day, as state() gave it) }; the
+//                           app keeps a dayEnded until a plugin with today hears it. A hint: nothing is answered.
 //
 // Backpressure: the app sends at most about 1 MB of output that the plugin hasn't read yet. stdout
 // reports what its reader has taken (in _read), and the app reads the program further only then,
@@ -648,8 +650,8 @@ const today = Object.freeze({
   },
 
   /** Sets the day's plan: `items` are `{ kind: "topic", topicID }` or `{ kind: "line", title }`. */
-  setPlan(items: unknown[], current?: string): Promise<any> {
-    if (!Array.isArray(items)) return Promise.reject(new TypeError("today.setPlan(items: object[], current?: string)"));
+  setPlan(items: unknown[], current?: number | null): Promise<any> {
+    if (!Array.isArray(items)) return Promise.reject(new TypeError("today.setPlan(items: object[], current?: number | null)"));
     if (!reach.today) return Promise.resolve({ ok: false, error: "needs the today permission" });
     return requestAppData("today.setPlan", { items, current: current ?? null });
   },

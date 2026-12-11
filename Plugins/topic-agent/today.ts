@@ -42,7 +42,9 @@
 // "-") is Today's message in the chat. The owner comes first: a message during a quiet turn
 // interrupts it and goes when it ended (after 5 s the run is stopped and it goes in a new one); an
 // interrupted limit, over or dayEnded turn waits again. A quiet turn that ends with an error is
-// dropped (logged). Logs carry kinds and counts, never Today's text or facts.
+// dropped (logged), except a dayEnded (diary end) turn: its pending end stays and is tried again at
+// the next chance, at most 3 attempts and within 7 days (above). Logs carry kinds and counts, never
+// Today's text or facts.
 import { ConversationFile, FAILED_SUFFIX, markStale, type Message, type ToolLine } from "./conversation.ts";
 import { chosenServerNames, cleanLine, discoverConnectors, type QueryFunction, type RunEvent, TopicRun, type TopicSpawn } from "./provider-topic.ts";
 import {

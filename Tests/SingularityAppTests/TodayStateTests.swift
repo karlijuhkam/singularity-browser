@@ -288,16 +288,20 @@ extension AppTests {
         #expect(TodayStore.load(root: root) == nil)
         // No plugin runs: the ended day is kept on disk, across a quit.
         first.todayTick()
-        #expect(TodayStore.loadEnded(root: root)?.map(\.dayKey) == ["2020-01-01"])
+        #expect(TodayStore.loadEnded(root: root)?.map(\.day.dayKey) == ["2020-01-01"])
         TestAppState.shutDown(first)
         let state2 = TestAppState.make(root: root)
         // A new day may start meanwhile; the ended one still waits.
         state2.todayStart(plan: [TodayItem(kind: .line, title: "Fresh")], current: 0)
         state2.flushSaves()
-        #expect(TodayStore.loadEnded(root: root)?.map(\.dayKey) == ["2020-01-01"])
+        #expect(TodayStore.loadEnded(root: root)?.map(\.day.dayKey) == ["2020-01-01"])
         #expect(TodayStore.load(root: root)?.items.first?.title == "Fresh")
+        let freshKey = try #require(state2.today?.dayKey)
+        // The owner ends it with no plugin running: it waits behind the launch-ended one.
         state2.todayEnd(reason: "owner")
         state2.flushSaves()
+        #expect(TodayStore.loadEnded(root: root)?.map(\.reason) == ["launch", "owner"])
+        #expect(TodayStore.loadEnded(root: root)?.last?.day.dayKey == freshKey)
         TestAppState.shutDown(state2)
         let state = TestAppState.make(root: root)
 
@@ -306,8 +310,10 @@ extension AppTests {
         state.plugins.todayEventSink = { kind, payload in events.append((kind, payload)) }
         state.todayTick()
         state.todayTick()
-        #expect(events.count == 1)
-        #expect(events.first?.0 == "dayEnded")
+        #expect(events.count == 2)
+        #expect(events.allSatisfy { $0.0 == "dayEnded" })
+        #expect(events.last?.1.objectValue?["reason"] == .string("owner"))
+        #expect(events.last?.1.objectValue?["dayKey"] == .string(freshKey))
         guard case .object(var launchEnd)? = events.first?.1 else { Issue.record("no payload"); return }
         guard case .object(let oldDay)? = launchEnd.removeValue(forKey: "day") else { Issue.record("no day"); return }
         #expect(launchEnd == ["dayKey": .string("2020-01-01"), "reason": .string("launch")])
@@ -323,6 +329,42 @@ extension AppTests {
         defer { TestAppState.shutDown(again) }
         #expect(again.today?.dayKey == key)
         #expect(again.todayCurrentItem?.title == "Now")
+    }
+
+    /// Every day end waits on disk until a plugin hears it: the owner's and the boundary's too.
+    @Test func endsWithoutAPluginWaitUntilOneRuns() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        f.state.plugins.todayEventSink = nil   // no plugin with `today` runs
+        f.state.todayStart(plan: [TodayItem(kind: .line, title: "One")], current: 0)
+        f.state.todayEnd(reason: "owner")
+        #expect(TodayStore.loadEnded(root: f.root)?.map(\.reason) == ["owner"])
+        // The boundary, still with no plugin.
+        f.log.now = Self.utc.date(from: DateComponents(year: 2027, month: 1, day: 15, hour: 10))!
+        f.state.todayStart(plan: [TodayItem(kind: .line, title: "Two")], current: 0)
+        f.log.now = Self.utc.date(from: DateComponents(year: 2027, month: 1, day: 16, hour: 4, minute: 1))!
+        f.state.todayTick()
+        #expect(f.state.today == nil)
+        #expect(TodayStore.loadEnded(root: f.root)?.map(\.reason) == ["owner", "boundary"])
+        f.state.todayTick()
+        #expect(f.log.events.filter { $0.kind == "dayEnded" }.isEmpty)
+        // A plugin runs: both are told once, oldest first, and the file goes.
+        f.state.plugins.todayEventSink = { kind, payload in f.log.events.append((kind, payload)) }
+        f.state.todayTick()
+        f.state.todayTick()
+        #expect(f.log.ended().map { $0.objectValue?["reason"] } == [.string("owner"), .string("boundary")])
+        #expect(TodayStore.loadEnded(root: f.root) == nil)
+    }
+
+    /// With a plugin running, an end is told at once and leaves nothing waiting.
+    @Test func endWithAPluginIsToldAtOnce() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        f.state.todayStart(plan: [TodayItem(kind: .line, title: "One")], current: 0)
+        f.state.todayEnd(reason: "owner")
+        #expect(f.log.ended() == [.object(["dayKey": .string("2027-01-15"), "reason": .string("owner")])])
+        #expect(f.state.todayPendingEnds.isEmpty)
+        #expect(TodayStore.loadEnded(root: f.root) == nil)
     }
 
     @Test func unreadableFileIsMovedAside() async throws {
@@ -601,4 +643,11 @@ extension AppTests {
         #expect(state.settings.todayHourLimit == 1)
     }
 }
+}
+
+private extension JSONValue {
+    var objectValue: [String: JSONValue]? {
+        if case .object(let o) = self { return o }
+        return nil
+    }
 }

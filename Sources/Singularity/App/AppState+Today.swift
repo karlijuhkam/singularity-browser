@@ -88,10 +88,13 @@ extension AppState {
         ]))
     }
 
-    /// Ends the day (`reason`: "owner", "boundary" or "launch"): the banners it held that are still
-    /// in the inbox are posted now, the Dock count follows again, the file goes, `dayEnded` is sent.
+    /// Ends the day (`reason`: "owner" or "boundary"): the day goes on the ended list (on disk), the
+    /// banners it held that are still in the inbox are posted now, the Dock count follows again,
+    /// `today.json` goes, and `dayEnded` is sent now if a plugin hears, else later.
     func todayEnd(reason: String) {
         guard let day = today else { return }
+        // On the waiting list (and on disk) before today.json goes; sent below when a plugin hears.
+        queueTodayEnd(day, reason: reason)
         let held = Set(day.heldEntryIDs)
         let release = inbox.inbox.visible.filter { held.contains($0.id) }
         today = nil
@@ -103,7 +106,22 @@ extension AppState {
         }
         inbox.onChange()
         todayLog.info("Day ended (\(reason, privacy: .public)): \(release.count, privacy: .public) held banners posted")
-        plugins.sendTodayEvent(kind: "dayEnded", payload: Self.todayEndedPayload(day, reason: reason, limitHours: settings.todayHourLimit))
+        deliverPendingTodayEnd()
+    }
+
+    /// Puts an ended day on the waiting list and writes `today-ended.json` (atomically) before the
+    /// caller lets `today.json` go: its `dayEnded` survives a time with no plugin and a quit.
+    /// False when the file couldn't be written (the day still waits in memory).
+    @discardableResult
+    private func queueTodayEnd(_ day: TodayDay, reason: String) -> Bool {
+        todayPendingEnds.append(TodayEndedDay(day: day, reason: reason))
+        do {
+            try TodayStore.saveEnded(todayPendingEnds, root: paths.root)
+            return true
+        } catch {
+            todayLog.error("Could not keep the ended day: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
     }
 
     /// The owner's click on the Now line's name: shows the current topic in the front window (the
@@ -161,11 +179,8 @@ extension AppState {
         guard let saved = TodayStore.load(root: paths.root) else { return }
         if saved.isOver(now: now, calendar: todayCalendar) {
             // Kept as an ended day first; only then may today.json go.
-            todayPendingEnds.append(saved)
-            do {
-                try TodayStore.saveEnded(todayPendingEnds, root: paths.root)
-            } catch {
-                todayLog.error("Could not keep the ended day: \(error.localizedDescription, privacy: .public)")
+            guard queueTodayEnd(saved, reason: "launch") else {
+                todayPendingEnds.removeLast()
                 return   // today.json stays; the next launch tries again
             }
             // Nothing is held in a fresh inbox, so there is nothing to post; only the file goes.
@@ -178,16 +193,18 @@ extension AppState {
         }
     }
 
-    /// Sends the `dayEnded` of days a launch ended, oldest first, once a plugin with `today` runs
-    /// (or a test's sink listens); then their file goes.
+    /// Sends the `dayEnded` of every waiting ended day, oldest first, once a plugin with `today`
+    /// runs (or a test's sink listens): at once from `todayEnd` when one runs, else at a later tick
+    /// or `today.*` request; then their file goes. The plugin dedupes by day key, so a second
+    /// delivery after a crash is harmless.
     func deliverPendingTodayEnd() {
         guard !todayPendingEnds.isEmpty,
               plugins.todayEventSink != nil || !plugins.pluginsWithToday().isEmpty else { return }
         let ended = todayPendingEnds
         todayPendingEnds = []
-        for day in ended {
+        for item in ended {
             plugins.sendTodayEvent(kind: "dayEnded",
-                                   payload: Self.todayEndedPayload(day, reason: "launch", limitHours: settings.todayHourLimit))
+                                   payload: Self.todayEndedPayload(item.day, reason: item.reason, limitHours: settings.todayHourLimit))
         }
         do {
             try TodayStore.saveEnded([], root: paths.root)

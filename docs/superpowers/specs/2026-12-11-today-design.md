@@ -299,10 +299,11 @@ the guide's "Today" section (`docs/plugins/AUTHORING.md`) the plugin API.
 - **Events carry more.** `dayEnded` carries `{dayKey, reason, day}`: the ended day itself, since the
   app's day is gone by the time the plugin writes the diary's end. `advanced` carries `{itemID,
   nextItemID, by}`.
-- **Days ended at launch wait on disk.** A saved day from an earlier day key is ended at launch;
-  no plugin runs that early, so it goes into `<root>/today-ended.json` (a list, oldest first) and is
-  sent as `dayEnded` (reason `launch`) once a plugin with `today` runs; then the file is removed. If
-  that file can't be written, `today.json` stays.
+- **Ended days wait on disk.** Every day end (the owner's, the 04:00 boundary's, and a launch's on
+  a later day key) goes into `<root>/today-ended.json` (a list with each day's reason, oldest first,
+  written atomically before `today.json` goes) and is sent as `dayEnded` once a plugin with `today`
+  runs: at once when one runs, else at a later tick or `today.*` request; then the file is removed.
+  If that file can't be written at launch, `today.json` stays.
 - **Unreadable files are moved aside**, never overwritten: `today.json` or `today-ended.json` that
   can't be decoded becomes `<name>.unreadable-<epoch seconds>`.
 - **Active time counts only while Singularity is the active app** (and input under 60 s), not any
@@ -357,9 +358,8 @@ the guide's "Today" section (`docs/plugins/AUTHORING.md`) the plugin API.
   instructions say to call `vault_guide` first).
 - The account's own `permissions.allow` rules (`settingSources: ["user"]`) can pre-approve calls past
   `canUseTool`, as for the topic agent; the personal account is likelier to have broad ones.
-- A `dayEnded` from the owner or the boundary that finds no plugin with `today` running goes nowhere
-  (only launch ends are kept on disk). A crash between writing `today-ended.json` and removing
-  `today.json` can send one day's `dayEnded` twice (the plugin dedupes by day key).
+- A crash between writing `today-ended.json` and removing `today.json` (or between sending and
+  removing `today-ended.json`) can send one day's `dayEnded` twice (the plugin dedupes by day key).
 - Three quick failures of a diary end (e.g. a signed-out account) drop it; an interrupted diary-end
   turn that runs again may append twice; New Chat during a diary-end turn delays it to the next start.
 - Close offers live in the plugin's memory: after a plugin restart an old Close button is refused.
