@@ -1,0 +1,136 @@
+import Foundation
+
+public enum TodayItemKind: Codable, Equatable, Sendable {
+    case topic(UUID)
+    case line
+}
+
+public struct TodayItem: Codable, Equatable, Sendable {
+    public var id: UUID
+    public var kind: TodayItemKind
+    public var title: String
+    public var doneAt: Date?
+
+    public init(id: UUID = UUID(), kind: TodayItemKind, title: String, doneAt: Date? = nil) {
+        self.id = id
+        self.kind = kind
+        self.title = InboxText.clean(title, limit: 120)
+        self.doneAt = doneAt
+    }
+}
+
+/// The app owns the day: the plan, which item is current, and how long the owner has been active.
+public struct TodayDay: Codable, Equatable, Sendable {
+    public static let maxItems = 12
+    /// Active time that must pass after the limit notice before the second ("over") notice.
+    public static let overGraceSeconds: Double = 1800
+    public static let idleCutoffSeconds: Double = 60
+
+    public var dayKey: String
+    public var items: [TodayItem]
+    public var current: Int?
+    public var startedAt: Date
+    public var activeSeconds: Double
+    public var limitNoticeAt: Date?
+    public var overNoticeAt: Date?
+    public var heldEntryIDs: [UUID]
+
+    public enum Notice: Equatable, Sendable { case limit, over }
+
+    public init(dayKey: String, items: [TodayItem] = [], current: Int? = nil, startedAt: Date,
+                activeSeconds: Double = 0, limitNoticeAt: Date? = nil, overNoticeAt: Date? = nil,
+                heldEntryIDs: [UUID] = []) {
+        self.dayKey = dayKey
+        self.items = items
+        self.current = current
+        self.startedAt = startedAt
+        self.activeSeconds = activeSeconds
+        self.limitNoticeAt = limitNoticeAt
+        self.overNoticeAt = overNoticeAt
+        self.heldEntryIDs = heldEntryIDs
+    }
+
+    /// The date whose 04:00 began the day that contains `date` ("2026-12-11" for 00:30 on the 12th).
+    public static func dayKey(for date: Date, calendar: Calendar) -> String {
+        let shifted = calendar.date(byAdding: .hour, value: -LaunchRule.dayStartHour, to: date) ?? date
+        let c = calendar.dateComponents([.year, .month, .day], from: shifted)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+
+    public func isOver(now: Date, calendar: Calendar) -> Bool {
+        Self.dayKey(for: now, calendar: calendar) != dayKey
+    }
+
+    public mutating func setPlan(_ newItems: [TodayItem], current newCurrent: Int?) {
+        let capped = Array(newItems.prefix(Self.maxItems))
+        items = capped
+        if let newCurrent, !capped.isEmpty {
+            current = min(max(newCurrent, 0), capped.count - 1)
+        } else {
+            current = nil
+        }
+    }
+
+    /// Marks the current item done and moves to the next one that isn't; nil when none is left.
+    @discardableResult
+    public mutating func advance(now: Date) -> TodayItem? {
+        if let c = current, items.indices.contains(c), items[c].doneAt == nil {
+            items[c].doneAt = now
+        }
+        let start = (current ?? -1) + 1
+        if start < items.count, let next = items[start...].firstIndex(where: { $0.doneAt == nil }) {
+            current = next
+            return items[next]
+        }
+        current = nil
+        return nil
+    }
+
+    public mutating func addActivity(elapsed: Double, idleSeconds: Double) {
+        guard idleSeconds < Self.idleCutoffSeconds, elapsed > 0 else { return }
+        activeSeconds += elapsed
+    }
+
+    /// `.limit` once at the limit; `.over` once after 30 further active minutes; else nil.
+    public mutating func dueNotice(now: Date, limitHours: Double) -> Notice? {
+        let limit = limitHours * 3600
+        guard activeSeconds >= limit else { return nil }
+        if limitNoticeAt == nil {
+            limitNoticeAt = now
+            return .limit
+        }
+        if overNoticeAt == nil, activeSeconds >= limit + Self.overGraceSeconds {
+            overNoticeAt = now
+            return .over
+        }
+        return nil
+    }
+}
+
+/// `<root>/today.json`, written atomically like `state.json`.
+public struct TodayStore {
+    static func file(_ root: URL) -> URL { root.appendingPathComponent("today.json") }
+
+    /// An unreadable file is nil and is never overwritten here.
+    public static func load(root: URL) -> TodayDay? {
+        guard let data = try? Data(contentsOf: file(root)) else { return nil }
+        return try? decoder.decode(TodayDay.self, from: data)
+    }
+
+    public static func save(_ day: TodayDay, root: URL) throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try encoder.encode(day).write(to: file(root), options: .atomic)
+    }
+
+    private static var encoder: JSONEncoder {
+        let e = JSONEncoder()
+        e.outputFormatting = [.prettyPrinted, .sortedKeys]
+        e.dateEncodingStrategy = .iso8601
+        return e
+    }
+    private static var decoder: JSONDecoder {
+        let d = JSONDecoder()
+        d.dateDecodingStrategy = .iso8601
+        return d
+    }
+}
