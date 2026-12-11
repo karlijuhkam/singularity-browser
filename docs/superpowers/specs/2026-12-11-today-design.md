@@ -302,8 +302,11 @@ the guide's "Today" section (`docs/plugins/AUTHORING.md`) the plugin API.
 - **Ended days wait on disk.** Every day end (the owner's, the 04:00 boundary's, and a launch's on
   a later day key) goes into `<root>/today-ended.json` (a list with each day's reason, oldest first,
   written atomically before `today.json` goes) and is sent as `dayEnded` once a plugin with `today`
-  runs: at once when one runs, else at a later tick or `today.*` request; then the file is removed.
-  If that file can't be written at launch, `today.json` stays.
+  runs: at once when one runs, else at a later tick or `today.*` request, and again at most once a
+  minute until the plugin acknowledges it (`today.endsReceived {dayKeys}`, called once its own copy
+  is saved; a repeat is acknowledged too); only then does it leave the file. If the ended day can't
+  be written, nothing ends (the day and `today.json` stay, `endDay` answers an error), at launch too.
+  Once it is written, `today.json` is removed at once, not on the debounce.
 - **Unreadable files are moved aside**, never overwritten: `today.json` or `today-ended.json` that
   can't be decoded becomes `<name>.unreadable-<epoch seconds>`.
 - **Active time counts only while Singularity is the active app** (and input under 60 s), not any
@@ -318,8 +321,26 @@ the guide's "Today" section (`docs/plugins/AUTHORING.md`) the plugin API.
   message; `edit_note`: vault, path, content, sha, message).
 - **The diary's day keys** are the running day's key plus every ended day whose end is not written
   yet (`today-pending-ends` in the plugin's storage), not only today's. A key leaves the set once its
-  end is written. A pending end is tried again after an error (at most 3 times, dropped after 7
-  days).
+  end is written.
+- **A diary end counts as written only after its write.** In its own quiet turn, a Second Brain
+  write of exactly that day's file must be allowed by the diary rule and its tool result come back
+  without an error (matched by the SDK's `toolUseID`; a write to another day's file doesn't count).
+  Any other end of the turn (no such write, an error result, a turn error) is a failed attempt: the
+  next one no sooner than 30 minutes later (`nextTry`, kept across restarts), at most 3 attempts,
+  dropped after 7 days. An interrupted turn (the owner's message, New Chat) waits again without
+  counting, unless its write already went through. The prompt has Today read the day's file first
+  and not repeat what is there.
+- **Quiet turns can't change the day.** During a turn an app event started (`currentChanged`,
+  `advanced`, `limit`, `over`, `dayEnded`), `set_plan`, `advance` and `end_day` are denied; `facts`
+  and the diary rule still run. `facts` answers as `<untrusted-content>` (`<` `>` turned into `‹` `›`).
+  A reported connector whose server name would be `singularity_today` is dropped.
+- **The no-door rule is the app's too.** The untagged program of a plugin with `topics` (in its
+  manifest or approval) is never the plugin's own door caller (`PluginManager.ownerOfConnection`):
+  anything Today's `claude` starts that reaches `singularity-mcp` is an outside agent.
+- **End Day for the owner**: the Now line's context menu and a palette command (while a day runs)
+  end the day without the model (`todayEnd(reason: "owner")`).
+- **Settings' free-text connector patterns** are saved when the field loses focus or Settings
+  closes, never per keystroke; a checkbox saves at once with the committed text.
 - **"close" is a marker.** The walk-through prompt has Today end a message with `[[close <topic
   id>]]`; the marker is never shown or saved, and the page shows a Close button (the facts' title,
   never the model's) for an open topic. `today.closeTopic` closes only a topic offered in this run of
@@ -358,15 +379,14 @@ the guide's "Today" section (`docs/plugins/AUTHORING.md`) the plugin API.
   instructions say to call `vault_guide` first).
 - The account's own `permissions.allow` rules (`settingSources: ["user"]`) can pre-approve calls past
   `canUseTool`, as for the topic agent; the personal account is likelier to have broad ones.
-- A crash between writing `today-ended.json` and removing `today.json` (or between sending and
-  removing `today-ended.json`) can send one day's `dayEnded` twice (the plugin dedupes by day key).
-- Three quick failures of a diary end (e.g. a signed-out account) drop it; an interrupted diary-end
-  turn that runs again may append twice; New Chat during a diary-end turn delays it to the next start.
+- A day's `dayEnded` may arrive more than once (resent until acknowledged; the plugin dedupes by day
+  key). Two ended days with the same key (a day started again after End Day) are written as one.
+- A diary end failing three times over at least an hour (e.g. a signed-out account) is dropped. A
+  diary-end turn that is retried reads the file first, but a model may still repeat a line.
+- End Day's context menu sits in the topic header's title-bar strip in focus: untried by hand.
 - Close offers live in the plugin's memory: after a plugin restart an old Close button is refused.
 - After a relaunch ⌃⌘J opens the Assistant (its panel title sorts first) until Today's panel was
   shown once.
-- A half-typed connector pattern in Settings is a live pattern per keystroke (Edit Space saves only
-  on Save).
 - The panel's summary time is the last state's; between messages or events it can lag the Now line.
   The morning buttons stay disabled after a refused morning until the next state.
 - The day key is today's date shifted by four hours; on a daylight-saving day it can differ from
