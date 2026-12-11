@@ -359,6 +359,113 @@ extension AppTests {
         #expect(rig.log().filter { $0.tool == "topic_key" }.count == 8)
     }
 
+    // MARK: - Closing a terminal (owner decision 2026-12-11)
+
+    @Test func closeOwnTopicTerminalWhenIdle() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let fake = try #require(rig.fakes[rig.alphaTerm])
+        fake.foregroundProgram = nil // the shell sits at its prompt
+        let result = await rig.call("topic_close_terminal", ["tab_id": id(rig.alphaTerm)])
+        #expect(result.isError != true && text(result) == "Closed terminal tab_id \(rig.alphaTerm.uuidString.lowercased()).",
+                "got \(text(result))")
+        #expect(rig.work.tab(rig.alphaTerm) == nil)
+        // Nothing else moved: the topic's page and the other topics' tabs are still there; nothing was typed.
+        for tab in [rig.alphaWeb, rig.betaTerm, rig.classicTerm, rig.classicWeb] { #expect(rig.work.tab(tab) != nil) }
+        #expect(fake.pasted.isEmpty && fake.keys.isEmpty)
+        // No card, and the call is in the agent log.
+        #expect(rig.approvals.isEmpty)
+        let entry = try #require(rig.log().last { $0.tool == "topic_close_terminal" })
+        #expect(entry.tabID == rig.alphaTerm && entry.ok && entry.decision == "auto", "got \(entry)")
+        #expect(rig.log().filter { $0.tool == "topic_close_terminal" }.count == 1)
+        // The tab is gone, so a second call finds none.
+        let again = await rig.call("topic_close_terminal", ["tab_id": id(rig.alphaTerm)])
+        #expect(text(again) == notInTopic)
+    }
+
+    @Test func closeRefusedOutsideTheTopicAndForPages() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        for tab in [rig.classicTerm, rig.betaTerm, UUID()] {
+            rig.fakes[tab]?.foregroundProgram = nil
+            let result = await rig.call("topic_close_terminal", ["tab_id": id(tab)])
+            #expect(result.isError == true && text(result) == notInTopic, "got \(text(result))")
+        }
+        let page = await rig.call("topic_close_terminal", ["tab_id": id(rig.alphaWeb)])
+        #expect(text(page) == "Tab \(rig.alphaWeb.uuidString.lowercased()) is not a terminal.")
+        for tab in [rig.classicTerm, rig.betaTerm, rig.alphaWeb, rig.alphaTerm] { #expect(rig.work.tab(tab) != nil) }
+        // Not the Assistant's connection, not an outside agent: a tool that doesn't exist.
+        for (caller, program) in [(rig.assistantCaller, Self.alphaProgram), (AgentCaller.outside, nil)] as [(AgentCaller, pid_t?)] {
+            let result = await rig.call("topic_close_terminal", ["tab_id": id(rig.alphaTerm)], caller: caller, program: program)
+            #expect(text(result) == unknown("topic_close_terminal"))
+        }
+        #expect(rig.work.tab(rig.alphaTerm) != nil)
+        // `close` still refuses every terminal, also for the topic's own agent.
+        let plain = await rig.call("work.close", ["tab_id": id(rig.alphaTerm)])
+        #expect(plain.isError == true && text(plain) == "Terminal tabs cannot be closed by agents.", "got \(text(plain))")
+        #expect(rig.work.tab(rig.alphaTerm) != nil)
+    }
+
+    @Test func closeRefusedWhileAPermissionOrQuestionWaits() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let fake = try #require(rig.fakes[rig.alphaTerm])
+        fake.foregroundProgram = nil
+        rig.hold(HeldRequestTests.permissionJSON(), tab: rig.alphaTerm)
+        let permission = await rig.call("topic_close_terminal", ["tab_id": id(rig.alphaTerm)])
+        #expect(permission.isError == true && text(permission) == waitsOnPermission, "got \(text(permission))")
+        #expect(rig.work.tab(rig.alphaTerm) != nil)
+        rig.state.inbox.handBackAllHeld()
+        rig.hold(HeldRequestTests.questionJSON, tab: rig.alphaTerm)
+        #expect(rig.state.inbox.heldQuestion(forTab: rig.alphaTerm) != nil)
+        let question = await rig.call("topic_close_terminal", ["tab_id": id(rig.alphaTerm)])
+        #expect(question.isError == true && text(question) == AgentToolbox.topicWaitsOnQuestion, "got \(text(question))")
+        #expect(rig.work.tab(rig.alphaTerm) != nil)
+        // Answered or handed back: it closes.
+        rig.state.inbox.handBackAllHeld()
+        let closed = await rig.call("topic_close_terminal", ["tab_id": id(rig.alphaTerm)])
+        #expect(closed.isError != true, "got \(text(closed))")
+        #expect(rig.work.tab(rig.alphaTerm) == nil)
+    }
+
+    @Test func closeRefusedWhileAProgramRuns() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let fake = try #require(rig.fakes[rig.alphaTerm])
+        // A foreground program (the fake's default is "claude"): not killed, the owner is not asked either.
+        var asked = 0
+        rig.state.askToCloseTerminals = { _, _ in asked += 1; return true }
+        let busy = await rig.call("topic_close_terminal", ["tab_id": id(rig.alphaTerm)])
+        #expect(busy.isError == true && text(busy) == AgentToolbox.topicTerminalBusy, "got \(text(busy))")
+        #expect(text(busy).contains("Ctrl-C"))
+        #expect(rig.work.tab(rig.alphaTerm) != nil && asked == 0)
+        #expect(fake.keys.isEmpty && fake.pasted.isEmpty)
+        // After Ctrl-C the shell is back at its prompt: it closes.
+        fake.foregroundProgram = nil
+        let closed = await rig.call("topic_close_terminal", ["tab_id": id(rig.alphaTerm)])
+        #expect(closed.isError != true, "got \(text(closed))")
+        #expect(rig.work.tab(rig.alphaTerm) == nil && asked == 0)
+    }
+
+    @Test func closeMovesTheStageLikeTheAgentsClose() async throws {
+        let rig = try await Rig()
+        defer { rig.tearDown() }
+        let state = rig.state
+        state.setWindowMode(.topics, in: nil)
+        #expect(state.enterTopic(rig.alpha, in: nil) == .entered)
+        state.putOnStage(rig.alphaTerm, in: nil)
+        rig.fakes[rig.alphaTerm]?.foregroundProgram = nil
+        let closed = await rig.call("topic_close_terminal", ["tab_id": id(rig.alphaTerm)])
+        #expect(closed.isError != true, "got \(text(closed))")
+        #expect(rig.work.tab(rig.alphaTerm) == nil)
+        // The stage is not left on a closed tab; what is selected now is one of the topic's own.
+        let selected = rig.work.selectedTabID
+        #expect(selected != rig.alphaTerm)
+        #expect(selected == rig.alphaWeb || selected == nil)
+        // The agent's select takes no keyboard.
+        if let selected { #expect(state.agentSelectedTabID == selected || state.agentSelectedTabID == nil) }
+    }
+
     // MARK: - Starting a terminal
 
     @Test func startTerminalLandsInTopicFolderAndTypesCommand() async throws {
@@ -900,6 +1007,7 @@ extension AppTests {
         for (tool, args) in [("topic_send", ["tab_id": id(rig.alphaTerm), "text": "ls"]),
                              ("topic_key", ["tab_id": id(rig.alphaTerm), "key": "escape"]),
                              ("topic_start_terminal", ["command": "ls"]),
+                             ("topic_close_terminal", ["tab_id": id(rig.alphaTerm)]),
                              ("topic_show", ["tab_id": id(rig.alphaWeb)]),
                              ("topic_update", ["next": "x"])] as [(String, [String: Value])] {
             let result = await rig.call(tool, args)

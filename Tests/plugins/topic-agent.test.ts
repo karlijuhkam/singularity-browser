@@ -658,6 +658,7 @@ test("systemPromptSaysUntrusted", () => {
   expect(TOPIC_SYSTEM_PROMPT).toContain("topic_info");
   expect(TOPIC_SYSTEM_PROMPT).toContain("topic_update");
   expect(TOPIC_SYSTEM_PROMPT).toContain("topic_show");
+  expect(TOPIC_SYSTEM_PROMPT).toContain("topic_close_terminal");
   expect(text).toContain("permission prompt");
   expect(text).toContain("language");
   // An untitled New Chat topic is named from the owner's first message, through topic_update's title.
@@ -1540,7 +1541,7 @@ test("quietMayUse: a quiet turn's door tools are the reads, topic_info, topic_te
   const kept = ["topic_info", "topic_terminals", "topic_read_terminal", "topic_update", "list_spaces",
     "work_list_tabs", "work_read_page", "work_find", "work_screenshot", "work_wait_for", "work_read_console", "work_read_network",
     "my_space_read_page"];
-  const refused = ["topic_send", "topic_key", "topic_start_terminal", "topic_show", "topic_anything_new",
+  const refused = ["topic_send", "topic_key", "topic_start_terminal", "topic_close_terminal", "topic_show", "topic_anything_new",
     "work_open", "work_navigate", "work_close", "work_click", "work_type", "work_press_key", "work_hover", "work_drag",
     "work_handle_dialog", "work_file_upload", "read_page", "_read_page", "work_read_page_and_click"];
   for (const name of kept) expect([name, await toolDecision("mcp__singularity__" + name, {}, quiet)]).toEqual([name, "allow"]);
