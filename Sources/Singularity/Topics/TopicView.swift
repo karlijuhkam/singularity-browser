@@ -116,7 +116,13 @@ private struct TopicHeader: View {
                 .fontWeight(.semibold)
                 .lineLimit(1)
                 .truncationMode(.tail)
+ 
             Spacer(minLength: 12)
+            // The day's current item, in focus only (classic has it in the sidebar).
+            if TodayNowLine.showsInHeader(state, windowID: windowID) {
+                TodayNowLine()
+                    .frame(maxWidth: 320)
+            }
             Text(verbatim: "waiting on: " + Self.waitingOn(topic.fields))
                 .font(.callout)
                 .foregroundStyle(.secondary)

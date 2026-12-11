@@ -37,6 +37,7 @@ struct SidebarView: View {
                         // Classic: the Space's topics, one row each, above the tab list (owner
                         // correction 2). Outside the List, so the list's rows and drags stay as they were.
                         // The favorites grid sits above both; classic only (no grid in focus).
+                        if TodayNowLine.showsInSidebar(state) { TodayNowLine() }
                         FavoritesGrid()
                         ClassicTopicsSection()
                         TabList(space: space)

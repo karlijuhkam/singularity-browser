@@ -1,0 +1,101 @@
+import SingularityCore
+import SwiftUI
+
+/// Where Today's panel is: the topic-agent plugin's panel (title "Today"), not whatever ⌃⌘J shows
+/// (that may be the Assistant).
+enum TodayPanel {
+    static let pluginID = "topic-agent"
+}
+
+extension AppState {
+    /// The Now line's empty-state click: shows the topic-agent plugin's panel in the window the
+    /// owner is in, whatever ⌃⌘J would open.
+    func showTodayPanel() {
+        guard !welcomeCoversWindow else { return }
+        panelWindowID = frontWindowID
+        updateSettings { $0.pluginPanel = TodayPanel.pluginID }
+    }
+}
+
+/// The Now line (spec `2026-12-11-today-design.md`): one line while a Today day runs, with the
+/// current item's name (a click goes to its topic), "n / m · h min" below it and a Done button.
+/// With nothing next it says so, and a click opens Today's panel. It is in the classic sidebar
+/// above the favorites, and in the topic header in focus. Titles are untrusted: `Text(verbatim:)`.
+/// Done is an ordinary button, never a default one.
+struct TodayNowLine: View {
+    @Environment(AppState.self) private var state
+
+    /// What the line says, as plain values (tested).
+    struct Content: Equatable {
+        var title: String
+        var closed: Bool
+        var detail: String
+        var isEmpty: Bool
+
+        /// nil without a day.
+        @MainActor static func make(_ state: AppState) -> Content? {
+            guard let day = state.today else { return nil }
+            let minutes = Int(day.activeSeconds / 60)
+            let time = "\(minutes / 60) h \(minutes % 60) min"
+            guard let item = state.todayCurrentItem, let current = day.current else {
+                return Content(title: "Nothing next. Ask Today.", closed: false,
+                               detail: "\(day.items.count) / \(day.items.count) · \(time)", isEmpty: true)
+            }
+            return Content(title: item.title, closed: state.todayCurrentClosed,
+                           detail: "\(current + 1) / \(day.items.count) · \(time)", isEmpty: false)
+        }
+    }
+
+    @MainActor static func showsInSidebar(_ state: AppState) -> Bool { state.today != nil }
+
+    @MainActor static func showsInHeader(_ state: AppState, windowID: UUID?) -> Bool {
+        state.today != nil && state.windowMode(in: windowID) == .topics
+    }
+
+    @MainActor static func done(_ state: AppState) { state.todayAdvance(by: .owner) }
+
+    /// The click on the name: the current topic, or Today's panel when nothing is next.
+    @MainActor static func go(_ state: AppState) {
+        if state.todayCurrentItem == nil { state.showTodayPanel() } else { state.todayGo() }
+    }
+
+    var body: some View {
+        if let content = Content.make(state) {
+            HStack(spacing: 8) {
+                Button { Self.go(state) } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Text(verbatim: content.title)
+                                .font(.system(size: 13, weight: content.isEmpty ? .regular : .medium))
+                                .foregroundStyle(content.isEmpty ? .secondary : .primary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            if content.closed {
+                                Text(verbatim: "closed")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .fixedSize()
+                            }
+                        }
+                        Text(verbatim: content.detail)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if !content.isEmpty {
+                    Button("Done") { Self.done(state) }
+                        .controlSize(.small)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .frame(minHeight: 40)
+            .background(RoundedRectangle(cornerRadius: Chrome.rowRadius).fill(Color.primary.opacity(Chrome.hoverOpacity)))
+        }
+    }
+}
