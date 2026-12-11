@@ -83,7 +83,7 @@ export function composeButtons(status: Status): ("send" | "stop" | "sendNow")[] 
 }
 
 /** The line shown above the input for a state that isn't plain ready or stopped. */
-export function statusNotice(state: TopicState): { text: string; warn: boolean } | null {
+export function statusNotice(state: { discovering?: boolean; status: Status; error: string | null }): { text: string; warn: boolean } | null {
   if (state.discovering) return { text: DISCOVERING, warn: false };
   switch (state.status) {
     case "answering":
@@ -116,7 +116,7 @@ export function keyAction(event: { key: string; shiftKey: boolean; isComposing: 
  * The state with a piece of the answer added (as the Assistant's view.ts). null when a change was
  * missed: the page then asks for the whole state again.
  */
-export function applyDelta(state: TopicState, delta: { text: string; version: number }): TopicState | null {
+export function applyDelta<S extends { messages: Message[]; version: number }>(state: S, delta: { text: string; version: number }): S | null {
   if (delta.version <= state.version) return state;
   if (delta.version !== state.version + 1) return null;
   const messages = state.messages.slice();
@@ -235,4 +235,96 @@ export function isOutcome(value: unknown): value is Outcome {
 /** A server's name as the card shows it: Claude's "claude_ai_" prefix left off. */
 export function serverName(server: string): string {
   return server.replace(/^claude_ai_/, "");
+}
+
+// ---- Today's panel page (today-view.tsx) ----
+// The same page file is the plugin's panel page: background.ts routes the panel's messages
+// (tabID "panel") to Today (today.ts), whose state has a day key and no topic id. The page can't
+// know where it is shown, so the first `hello` answer decides (`isTodayState`).
+
+/** Today's day as `today.state` gives it (TodayFacts.dayJSON), or null while none runs. */
+export type TodayDay = { items: unknown[]; current: number | null; activeMinutes: number; limitHours?: number };
+
+/** A Close button Today offered for a topic (`offerClose`, or the state's `offers`). */
+export type CloseOffer = { topicID: string; title: string };
+
+export type TodayState = {
+  messages: Message[];
+  status: Status;
+  error: string | null;
+  permissions: Permission[];
+  queue?: { id: string; text: string }[];
+  /** The running day, untyped as the app sends it (read through `daySummary`); null for none. */
+  day: unknown;
+  dayKey: string;
+  discovering?: boolean;
+  offers?: CloseOffer[];
+  version: number;
+};
+
+export function isTodayState(value: unknown): value is TodayState {
+  const v = value as Record<string, unknown> | null;
+  return v !== null && typeof v === "object" && !("topicID" in v) && typeof v.dayKey === "string"
+    && Array.isArray(v.messages) && typeof v.status === "string" && typeof v.version === "number";
+}
+
+export const TODAY_PLACEHOLDER = "Message Today";
+export const TODAY_EMPTY = "Ask Today what's next.";
+export const MORNING_QUESTION = "How do you want to start the day?";
+/** The two ways into the morning, as background's `morning{mode}`; the labels are today.ts's. */
+export const MORNING_BUTTONS: { mode: "walk" | "go"; label: string }[] = [
+  { mode: "walk", label: "Walk through" },
+  { mode: "go", label: "Just go" },
+];
+
+/** "1 h 40 min" (as the Now line), or with `short` "4 h" for whole hours; rounded down to minutes. */
+export function hoursText(minutes: number, short = false): string {
+  const whole = Math.max(0, Math.floor(minutes));
+  const h = Math.floor(whole / 60);
+  const m = whole % 60;
+  return short && m === 0 && h > 0 ? `${h} h` : `${h} h ${m} min`;
+}
+
+/**
+ * The one line about the day above the input: "2 / 3 · 1 h 40 min of 4 h" (the current item's place
+ * and the item count, as the Now line says it, with "n / n" when nothing is next; the active time;
+ * the hour limit). null without a day, or for a day not shaped like one. The time is the day's as
+ * the last state brought it: Today's state is read again only on a panel message or an app event,
+ * so between them the line can be behind the Now line (which the app redraws).
+ */
+export function daySummary(day: unknown): string | null {
+  const d = day as Partial<TodayDay> | null;
+  if (d === null || typeof d !== "object" || !Array.isArray(d.items)) return null;
+  const minutes = typeof d.activeMinutes === "number" && Number.isFinite(d.activeMinutes) ? d.activeMinutes : 0;
+  const count = d.items.length;
+  const place = typeof d.current === "number" && Number.isInteger(d.current) && d.current >= 0 && d.current < count
+    ? d.current + 1 : count;
+  let line = `${place} / ${count} · ${hoursText(minutes)}`;
+  if (typeof d.limitHours === "number" && Number.isFinite(d.limitHours) && d.limitHours > 0) {
+    line += " of " + hoursText(d.limitHours * 60, true);
+  }
+  return line;
+}
+
+/** Whether the morning's two buttons show: no day runs and the day's chat is empty. */
+export function showsMorning(state: TodayState): boolean {
+  return (state.day === null || state.day === undefined) && state.messages.length === 0;
+}
+
+/** Today's status line: the topic page's, with Today's own account named when signed out. */
+export function todayNotice(state: TodayState): { text: string; warn: boolean } | null {
+  if (!state.discovering && state.status === "signedOut") {
+    return { text: "Claude isn't signed in for your personal account. Sign in with claude in a terminal, then send again.", warn: true };
+  }
+  if (!state.discovering && state.status === "error") {
+    return { text: state.error || "Something went wrong. Your next message starts Today again.", warn: true };
+  }
+  return statusNotice(state);
+}
+
+/** The offers of a state, only well-shaped ones. */
+export function offersOf(value: unknown): CloseOffer[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((o): o is CloseOffer => o !== null && typeof o === "object"
+    && typeof (o as CloseOffer).topicID === "string" && typeof (o as CloseOffer).title === "string");
 }

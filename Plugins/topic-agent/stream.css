@@ -484,3 +484,44 @@ button.plain.news-dismiss,
   line-height: 1;
   color: var(--muted);
 }
+
+/* Today's page (today-view.tsx): the morning's two buttons, the day's one line above the input,
+   and the Close buttons Today offered. */
+.morning {
+  margin: 32px 16px;
+  text-align: center;
+  color: var(--muted);
+}
+
+.morning p {
+  margin: 0 0 12px;
+}
+
+.morning-buttons {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+
+.day-summary {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.offer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.offer-title {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

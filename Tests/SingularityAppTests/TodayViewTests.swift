@@ -80,12 +80,16 @@ extension AppTests {
         #expect(f.state.selectedTopic(in: nil)?.id == f.topicID)
     }
 
-    @Test func emptyClickShowsTodaysPanel() async throws {
+    /// With no plugin that leads the day installed, the empty line's click opens Settings → Plugins
+    /// and never points the panel at a plugin that draws nothing. (With one: `TopicPageTests`.)
+    @Test func emptyClickWithoutTodayPluginOpensPluginSettings() async throws {
         let f = try await make()
         defer { finish(f) }
         f.state.todayStart(plan: [], current: nil)
+        f.state.settingsTab = .general
         TodayNowLine.go(f.state)
-        #expect(f.state.settings.pluginPanel == TodayPanel.pluginID)
+        #expect(f.state.settings.pluginPanel == nil)
+        #expect(f.state.settingsTab == .plugins)
     }
 
     @Test func hiddenWithoutDay() async throws {

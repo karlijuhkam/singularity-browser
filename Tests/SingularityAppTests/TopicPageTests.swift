@@ -25,7 +25,8 @@ private struct TopicPageWorkspace {
     var paths: Paths { Paths(root: root) }
     var plugin: URL { paths.pluginsDirectory.appending(path: Self.id, directoryHint: .isDirectory) }
 
-    init() throws {
+    /// `today`: the manifest also asks for `today` (its own page is then Today's panel page).
+    init(today: Bool = false) throws {
         let fm = FileManager.default
         root = URL(filePath: "/private/tmp/sg-tpg-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
         program = root.appending(path: "fixture-program")
@@ -36,7 +37,7 @@ private struct TopicPageWorkspace {
             {"id": "topicpage", "name": "Topic Page Fixture", "version": "1.0.0", "description": "A test plugin.",
              "author": "Tests", "background": "background.ts",
              "panel": {"page": "panel.html", "title": "Topic Agent"},
-             "permissions": {"programs": ["fixture"], "browser": true, "topics": true, "ask": true}}
+             "permissions": {"programs": ["fixture"], "browser": true, "topics": true, "ask": true\(today ? ", \"today\": true" : "")}}
             """)
         try write("panel.html", """
             <!doctype html>
@@ -72,12 +73,15 @@ private struct TopicPageWorkspace {
 
     private struct NotReady: Error, CustomStringConvertible { let description: String }
 
-    func approve() throws {
+    /// `withoutToday`: the approval lacks `today` (a copy approved before the plugin asked for it).
+    func approve(withoutToday: Bool = false) throws {
         let scan = PluginScan.scan(folder: plugin)
         guard let manifest = scan.validManifest, let snapshot = scan.snapshot else {
             throw NotReady(description: "the fixture plugin doesn't scan: \(scan.manifest)")
         }
-        let approval = PluginApproval(fingerprint: snapshot.fingerprint, permissions: manifest.permissions,
+        var permissions = manifest.permissions
+        if withoutToday { permissions.today = false }
+        let approval = PluginApproval(fingerprint: snapshot.fingerprint, permissions: permissions,
                                       commandPaths: ["fixture": program.path], enabledSpaces: [],
                                       developmentMode: false, approvedAt: Date(), fileHashes: snapshot.fileHashes)
         try PluginStateStore(file: paths.pluginStateFile).save([Self.id: approval])
@@ -91,7 +95,7 @@ extension AppTests {
 /// gets a page host per entered topic (at most six kept), its pages' messages carry
 /// `topic:<uuid>`, `singularity.topic.post` reaches one topic's page, a topic closed by any path
 /// takes its program and its page, and such a plugin is never a panel, a tab or an Ask target
-/// (R-23). Under the real Bun host with the fixture program; never `claude`.
+/// (R-23), unless approved with `today`: then its own page is Today's panel (never an Ask target). Under the real Bun host with the fixture program; never `claude`.
 @MainActor
 @Suite(.serialized, .enabled(if: hasBun, "Vendor/bun/bun is missing (run scripts/fetch-bun.sh)"))
 struct TopicPageTests {
@@ -112,10 +116,12 @@ struct TopicPageTests {
         var threads: URL { appRoot.appending(path: "threads", directoryHint: .isDirectory) }
     }
 
-    private func makeRig(topicCount: Int = 2) async throws -> Rig {
+    /// `approvedToday` false: `today` is in the manifest but not the approval; the plugin then waits
+    /// for approval and the rig doesn't wait for it to run.
+    private func makeRig(topicCount: Int = 2, today: Bool = false, approvedToday: Bool = true) async throws -> Rig {
         MainRunLoopGuard.start
-        let ws = try TopicPageWorkspace()
-        try ws.approve()
+        let ws = try TopicPageWorkspace(today: today)
+        try ws.approve(withoutToday: !approvedToday)
         let appRoot = TestAppState.makeRoot()
         let fm = FileManager.default
         let store = SpaceStore(paths: Paths(root: appRoot))
@@ -161,7 +167,11 @@ struct TopicPageTests {
         await state.threads.rescan()
         #expect(state.threads.threads.count == topicCount + 1)
         manager.start()
-        try await waitUntil("the plugin to run", limit: .seconds(20)) { manager.plugin(id)?.runState == .running }
+        if approvedToday {
+            try await waitUntil("the plugin to run", limit: .seconds(20)) { manager.plugin(id)?.runState == .running }
+        } else {
+            try await waitUntil("the plugin to be scanned", limit: .seconds(20)) { manager.firstScanDone && manager.plugin(id) != nil }
+        }
         state.setWindowMode(.topics, in: nil)
 
         // The pages' web views go in an off-screen window that is never made key.
@@ -606,6 +616,81 @@ struct TopicPageTests {
         #expect(!palette.contains { $0.id.hasPrefix("plugin-") && $0.id.hasSuffix("-\(id)") })
     }
 
+    /// Approved with `today`, the plugin's own page is Today's: a panel (and ⌃⌘J's target), its
+    /// messages carry "panel", `panel.post` reaches it, and the topics' pages are as before.
+    @Test(.timeLimit(.minutes(2))) func todayPluginHasAPanelPage() async throws {
+        let rig = try await makeRig(today: true)
+        defer { finish(rig) }
+        let state = rig.state
+        #expect(rig.manager.todayApproved(id))
+        #expect(rig.manager.panelPlugins().map(\.id) == [id])
+        #expect(state.pluginPanelTarget == id)
+        #expect(state.todayPanelPlugin == id)
+        // Still never an Ask target.
+        #expect(state.askTarget == nil)
+
+        // The Now line's click goes the normal way: the panel shows it and ⌃⌘J then closes it.
+        state.showTodayPanel()
+        #expect(state.settings.pluginPanel == id)
+        #expect(state.shownPanelPlugin == id)
+        #expect(state.pluginPanelButtonLit)
+        state.togglePluginPanel()
+        #expect(state.settings.pluginPanel == nil)
+        state.togglePluginPanel()
+        #expect(state.shownPanelPlugin == id)
+        // No "can't see <Space>" strip under Today's page.
+        #expect(state.pluginPageCards(id).strip == nil)
+
+        guard case .page(let host) = state.pluginPageContent(id) else {
+            Issue.record("no panel page: \(state.pluginPageContent(id))")
+            return
+        }
+        #expect(host.topic == nil)
+        #expect(rig.manager.pageHost(for: id) === host)
+        host.webView.frame = NSRect(x: 0, y: 0, width: 500, height: 400)
+        rig.window.contentView!.addSubview(host.webView)
+        try await waitUntilPage(host, "the panel's hello", "window.__hello && window.__hello.tabID", equals: "panel")
+        _ = await rig.manager.sendFromPanel(pluginID: id, payload: .object(["panelPost": .string("P")]))
+        try await waitUntilPage(host, "the panel post", "JSON.stringify(window.__got)", equals: "[\"P\"]")
+
+        // A topic's page is unchanged: its own tab id, and no panel post.
+        let a = rig.topics[0]
+        let page = try enter(rig, a)
+        #expect(page !== host)
+        try await waitForHello(page, a)
+        #expect(try await got(page) == "[]")
+
+        // Open as Tab and back: one page, one place.
+        state.openPluginPageAsTab(id)
+        #expect(state.selectedSpace?.tabs.contains { $0.pluginID == id } == true)
+        #expect(state.shownPanelPlugin == nil)
+        state.movePluginPageToPanel(id)
+        #expect(state.shownPanelPlugin == id)
+        #expect(state.selectedSpace?.tabs.contains { $0.pluginID == id } == false)
+    }
+
+    /// `today` in the manifest but not in the approval (an installed copy updated to a version that
+    /// asks for it): no panel, no page of its own, and the Now line's click goes to Settings.
+    @Test(.timeLimit(.minutes(2))) func todayNotApprovedHasNoPanel() async throws {
+        let rig = try await makeRig(today: true, approvedToday: false)
+        defer { finish(rig) }
+        let state = rig.state
+        #expect(rig.manager.plugin(id)?.validManifest?.permissions.today == true)
+        #expect(!rig.manager.todayApproved(id))
+        #expect(!rig.manager.hasOwnPage(id))
+        #expect(rig.manager.panelPlugins().isEmpty)
+        #expect(rig.manager.pageHost(for: id) == nil)
+        #expect(state.todayPanelPlugin == nil)
+        state.settingsTab = .general
+        state.showTodayPanel()
+        #expect(state.settings.pluginPanel == nil)
+        #expect(state.settingsTab == .plugins)
+        state.showPluginPanel(id)
+        #expect(state.settings.pluginPanel == nil)
+        state.updateSettings { $0.pluginPanel = id }
+        #expect(state.shownPanelPlugin == nil)
+    }
+
     @Test(.timeLimit(.minutes(2))) func topicApprovalCardReachesTopicPage() async throws {
         let rig = try await makeRig()
         defer { finish(rig) }
@@ -814,7 +899,7 @@ extension AppTests {
             #expect(await text(host, ".permission .permission-summary") == Self.hostile)
             #expect(await evaluate(host, "document.querySelectorAll('img').length") as? Int == 1)
             try? await Task.sleep(for: .milliseconds(600))
-            _ = await evaluate(host, "[...document.querySelectorAll('.permission button')].find((b) => b.textContent === 'Allow once').click(), 1")
+            _ = await evaluate(host, "[...document.querySelectorAll('.permission button')].find((b) => b.textContent === 'Allow Once').click(), 1")
             #expect(await wait("the decision") { await text(host, ".permission .outcome") == "Allowed once" })
             #expect(received.contains(.object(["type": .string("permit"), "id": .string("card-1"), "allow": .bool(true)])))
             #expect(await evaluate(host, "document.title") as? String != "pwned")

@@ -25,9 +25,16 @@
 // markdown.ts (DOM nodes, never HTML), everything else is a Preact text child, which is escaped.
 // The page runs under a strict policy (no network, no inline scripts, only its own files) and talks
 // to the background only through window.singularity.send / onMessage.
+//
+// The same page is the plugin's own page (the panel, or a plugin tab: the app shows it only while
+// the plugin is approved with `today`), whose messages background.ts routes to Today. The page
+// can't know where it is, so `Root` sends the first `hello` and its answer decides: Today's state
+// (a day key, no topic id) draws today-view.tsx, a topic's draws App, which takes that answer as
+// its own first hello (no second one).
 import { Fragment, render } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { ItemCard, PermissionCard, type PermissionEntry } from "./cards.tsx";
+import { TodayView } from "./today-view.tsx";
 import type { Message, ToolLine } from "./conversation.ts";
 import { render as renderMarkdown } from "./markdown.ts";
 import {
@@ -42,6 +49,7 @@ import {
   firstStaleIndex,
   isOutcome,
   isState,
+  isTodayState,
   type Item,
   items as itemsFrom,
   keyAction,
@@ -54,6 +62,7 @@ import {
   splitMarkers,
   STALE_LINE,
   statusNotice,
+  type TodayState,
   type TopicState,
 } from "./stream-view.ts";
 
@@ -97,7 +106,67 @@ function focusInput(): void {
   input?.focus();
 }
 
-function App({ bridge }: { bridge: Bridge }) {
+/**
+ * The bridge as the views see it: `onMessage` may be set by whichever view is drawn, after the
+ * first hello came back; pushes that came before wait for it (at most 1000, as the app's own queue).
+ */
+function relay(bridge: Bridge): Bridge {
+  let handler: ((payload: unknown) => void) | null = null;
+  const waiting: unknown[] = [];
+  bridge.onMessage((payload) => {
+    if (handler !== null) handler(payload);
+    else if (waiting.length < 1000) waiting.push(payload);
+  });
+  return {
+    send: (payload) => bridge.send(payload),
+    onMessage(next) {
+      handler = next;
+      for (const payload of waiting.splice(0)) next(payload);
+    },
+  };
+}
+
+/** Sends the first hello and draws the view its answer is for: a topic's (App) or Today's. */
+function Root({ bridge }: { bridge: Bridge }) {
+  const [first, setFirst] = useState<{ kind: "topic"; state: TopicState } | { kind: "today"; state: TodayState } | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+
+  async function greet() {
+    setFailed(null);
+    let reply: unknown;
+    try {
+      reply = await bridge.send({ type: "hello" });
+    } catch (error) {
+      reply = { error: error instanceof Error ? error.message : String(error) };
+    }
+    if (isState(reply)) setFirst({ kind: "topic", state: reply });
+    else if (isTodayState(reply)) setFirst({ kind: "today", state: reply });
+    else setFailed(errorOf(reply) ?? "The plugin didn't answer.");
+  }
+
+  useEffect(() => {
+    void greet();
+  }, []);
+
+  if (first === null) {
+    return (
+      <div class="app">
+        {failed === null
+          ? <p class="notice quiet">Opening…</p>
+          : (
+            <div class="notice warn">
+              <p>{failed}</p>
+              <button type="button" onClick={() => void greet()}>Try Again</button>
+            </div>
+          )}
+      </div>
+    );
+  }
+  return first.kind === "today" ? <TodayView bridge={bridge} first={first.state} /> : <App bridge={bridge} first={first.state} />;
+}
+
+/** A topic's stream page; `first` is the answer to the page's first hello (sent by `Root`). */
+function App({ bridge, first }: { bridge: Bridge; first: TopicState }) {
   const [state, setState] = useState<TopicState | null>(null);
   /** Why there is no state yet (the plugin didn't answer the first hello). */
   const [failed, setFailed] = useState<string | null>(null);
@@ -180,16 +249,23 @@ function App({ bridge }: { bridge: Bridge }) {
     if (text !== null) problemTimer.current = setTimeout(() => setProblem(null), PROBLEM_SHOWN_MS);
   }
 
-  async function greet() {
+  /** Takes the first hello's answer (`given`, from Root), or asks again (Try Again). */
+  async function greet(given?: TopicState) {
     setFailed(null);
-    const reply = await request({ type: "hello" });
+    let reply: unknown;
+    if (given !== undefined) {
+      reply = given;
+      setState(given);
+      show(given);
+    } else reply = await request({ type: "hello" });
     if (!isState(reply)) {
       setFailed(errorOf(reply) ?? "The topic agent didn't answer.");
       return;
     }
     if (!restored.current) {
       restored.current = true;
-      if (typeof reply.draft === "string" && reply.draft !== "") setDraft((typed) => (typed === "" ? reply.draft : typed));
+      const kept = reply.draft;
+      if (typeof kept === "string" && kept !== "") setDraft((typed) => (typed === "" ? kept : typed));
     }
   }
 
@@ -200,6 +276,9 @@ function App({ bridge }: { bridge: Bridge }) {
   }
 
   useEffect(() => {
+    // The first hello's answer first: pushes that came while it was on its way (kept by `relay`)
+    // then go through `accept`'s version check, so a newer state isn't overwritten by it.
+    void greet(first);
     bridge.onMessage((message: unknown) => {
       const m = message as Record<string, unknown> | null;
       if (m === null || typeof m !== "object") return;
@@ -258,7 +337,6 @@ function App({ bridge }: { bridge: Bridge }) {
           break;
       }
     });
-    void greet();
   }, []);
 
   async function stage(tabID: string) {
@@ -566,7 +644,7 @@ export function start(root: HTMLElement, bridge: Bridge): void {
     link.href = "./stream.css";
     document.head.appendChild(link);
   }
-  render(<App bridge={bridge} />, root);
+  render(<Root bridge={relay(bridge)} />, root);
 }
 
 // In Singularity (tests import the page and call start themselves).

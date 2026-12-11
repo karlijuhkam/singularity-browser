@@ -1735,8 +1735,9 @@ final class AppState {
     /// The plugin whose page the right-hand panel shows now; nil when the panel is closed, while
     /// the welcome flow covers the window, and while that plugin's page is a tab (one page, one place).
     var shownPanelPlugin: String? {
-        // A plugin with `topics` is never a panel (a setting saved before it asked for topics).
-        guard !welcomeCoversWindow, let id = settings.pluginPanel, !plugins.hasTopics(id) else { return nil }
+        // A plugin with `topics` is a panel only while approved with `today` (a setting saved
+        // before it asked for topics, or after `today` was taken away, shows nothing).
+        guard !welcomeCoversWindow, let id = settings.pluginPanel, plugins.hasOwnPage(id) else { return nil }
         if case .tab = PluginSurface.place(of: id, panel: id, spaces: spaces) { return nil }
         return id
     }
@@ -1813,7 +1814,7 @@ final class AppState {
     /// Shows the plugin's page in the panel; when its page is a tab, selects that tab instead
     /// (through `showTab`, which also leaves the welcome flow and switches Space).
     func showPluginPanel(_ id: String) {
-        guard !plugins.hasTopics(id) else { return }   // its page is in topics only
+        guard plugins.hasOwnPage(id) else { return }   // a `topics` plugin without `today`: its page is in topics only
         lastPanelPlugin = id
         if case .tab(let spaceID, let tabID) = PluginSurface.place(of: id, panel: settings.pluginPanel, spaces: spaces) {
             showTab(tabID, in: spaceID)
@@ -1831,7 +1832,7 @@ final class AppState {
     /// "Open as Tab": the page moves into a new tab of the selected Space. Any other tab of the
     /// plugin, in any Space, goes first, so there is never more than one.
     func openPluginPageAsTab(_ id: String) {
-        guard let spaceID = selectedSpaceID, !plugins.hasTopics(id) else { return }
+        guard let spaceID = selectedSpaceID, plugins.hasOwnPage(id) else { return }
         closeWelcome()
         lastPanelPlugin = id
         removePluginTabs(id)
@@ -1847,7 +1848,7 @@ final class AppState {
 
     /// "Move to Side Panel": the plugin's tab goes and the panel opens with its page.
     func movePluginPageToPanel(_ id: String) {
-        guard !plugins.hasTopics(id) else { return }
+        guard plugins.hasOwnPage(id) else { return }
         closeWelcome()
         lastPanelPlugin = id
         removePluginTabs(id)

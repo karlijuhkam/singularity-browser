@@ -839,17 +839,31 @@ final class PluginManager {
     // MARK: - A plugin's own page (panel or tab)
 
     /// Plugins with a valid manifest that has a `panel`, sorted by the panel's title. A plugin with
-    /// `topics` is not one: its page lives only in topics' stream columns (never a panel or a tab).
+    /// `topics` is not one (its page lives only in topics' stream columns), unless its approval has
+    /// `today`: then its own page is Today's (`hasOwnPage`).
     func panelPlugins() -> [InstalledPlugin] {
-        plugins.filter { $0.validManifest?.panel != nil && !hasTopics($0.id) }.sorted {
+        plugins.filter { $0.validManifest?.panel != nil && hasOwnPage($0.id) }.sorted {
             let (a, b) = ($0.validManifest?.panel?.title ?? "", $1.validManifest?.panel?.title ?? "")
             return a == b ? $0.id < $1.id : a.localizedStandardCompare(b) == .orderedAscending
         }
     }
 
-    /// The plugin's manifest asks for `topics`: its page is a topic's stream page, never a panel or a tab.
+    /// The plugin's manifest asks for `topics`: its page is a topic's stream page, never a panel or a
+    /// tab, unless the plugin also leads the day (`hasOwnPage`).
     func hasTopics(_ id: String) -> Bool {
         plugin(id)?.validManifest?.permissions.topics == true
+    }
+
+    /// Whether plugin `id` has a page of its own (tabID "panel"), shown as the right-hand panel or a
+    /// plugin tab: every plugin but one with `topics` (R-23), and such a plugin too when `today` is
+    /// in its manifest and its approval: that page is Today's. Its topics' stream pages are
+    /// unchanged. The panel, the tab, ⌃⌘J and the page host all ask this one question. The status
+    /// isn't asked here (a paused plugin's panel says "<Title> isn't running"); `pageHost(for:)`
+    /// makes a page only while the plugin is approved and running.
+    func hasOwnPage(_ id: String) -> Bool {
+        guard hasTopics(id) else { return true }
+        guard let plugin = plugin(id), plugin.validManifest?.permissions.today == true else { return false }
+        return plugin.approval?.permissions.today == true
     }
 
     /// The plugin whose page fills a topic's stream column: the first one (approved first, then by
@@ -1031,7 +1045,8 @@ final class PluginManager {
     /// stops for any reason, so the next call after a restart makes a new one; after a crash
     /// restart the same page is loaded again.
     ///
-    /// A plugin with `topics` has no page of its own (R-23): only topic pages, and only for an open
+    /// A plugin with `topics` has no page of its own (R-23) unless it is approved with `today` (its own
+    /// page is then Today's, messages with tabID "panel"); its topic pages are only for an open
     /// topic in a Space with Topics on (`topicContextProvider`) while the approval has `topics` and
     /// `browser`. At most `maxTopicPages` topic pages are kept per plugin: making one more tears
     /// down the least recently entered one that no window shows (its program runs on; entering it
@@ -1046,7 +1061,8 @@ final class PluginManager {
               let supervisor = supervisors[id], supervisor.state == .running else { return nil }
         if let topic {
             guard topicsApproved(id), topicContextProvider?(topic) != nil else { return nil }
-        } else if manifest.permissions.topics {
+        } else if manifest.permissions.topics, !todayApproved(id) {
+            // A `topics` plugin's own page is Today's, only while approved with `today`.
             return nil
         }
         let key = PageKey(pluginID: id, topic: topic)

@@ -16,8 +16,9 @@ extension AppState {
     /// host with a new web view) after any stop and start of the plugin, and the old one is torn
     /// down. `fallbackTitle`: a tab's stored title, for a plugin that is gone.
     func pluginPageContent(_ id: String, fallbackTitle: String = "") -> PluginPageContent {
-        // A plugin with `topics` has no page outside topics (R-23): a tab or panel saved earlier says where it is.
-        if plugins.hasTopics(id) {
+        // A plugin with `topics` has no page outside topics (R-23) unless it is approved with `today`
+        // (its own page is Today's): a tab or panel saved earlier says where it is.
+        if !plugins.hasOwnPage(id) {
             return .notRunning(title: "\(pluginTitle(id, fallback: fallbackTitle)) is in your topics",
                                reason: "Its page shows in each topic's stream, in a Space with Topics on.")
         }

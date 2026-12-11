@@ -614,3 +614,259 @@ test("a message during a quiet turn is an ordinary sent one (no queued bubble)",
   expect(all(".message.queued").length).toBe(0);
   expect(all(".message.user").at(-1)!.textContent).toBe("next");
 });
+
+// ---- Today's panel page (today-view.tsx) ----
+// The same page as the plugin's panel: the panel's messages go to today.ts, whose state (built here
+// exactly as today.ts's state()) has a day key and no topic id, so the page draws Today.
+
+const TOPIC_A = "dddddddd-4444-4444-8444-444444444444";
+const TOPIC_B = "eeeeeeee-5555-4555-8555-555555555555";
+
+/** A fake Today background: answers the panel's messages like today.ts's handle. */
+class FakeToday {
+  readonly sent: any[] = [];
+  handler: ((message: unknown) => void) | null = null;
+  state: any;
+  closeAnswer: unknown = { ok: true };
+  constructor(state: Record<string, unknown> = {}) {
+    this.state = { messages: [], status: "stopped", error: null, permissions: [], queue: [], day: null, dayKey: "2026-12-11", discovering: false, offers: [], version: 1, ...state };
+  }
+  private next(change: Record<string, unknown>) {
+    this.state = { ...this.state, ...change, version: this.state.version + 1 };
+    return this.state;
+  }
+  readonly api = {
+    send: async (payload: any) => {
+      this.sent.push(payload);
+      switch (payload.type) {
+        case "hello":
+          return this.state;
+        case "send":
+          return this.next({ status: "answering", messages: [...this.state.messages, { role: "user", text: payload.text }] });
+        case "morning":
+          return this.next({ status: "answering", messages: [{ role: "user", text: payload.mode === "walk" ? "Walk through" : "Just go" }] });
+        case "permit":
+          return this.next({ permissions: this.state.permissions.filter((p: any) => p.id !== payload.id) });
+        case "stop":
+          return this.next({ status: "ready" });
+        case "newChat":
+          return this.next({ messages: [], status: "stopped", offers: [] });
+        case "closeTopic":
+          return this.closeAnswer;
+        default:
+          return { error: "unknown request" };
+      }
+    },
+    onMessage: (handler: (message: unknown) => void) => void (this.handler = handler),
+  };
+  post(message: unknown) {
+    this.handler!(message);
+  }
+}
+
+const runningDay = {
+  key: "2026-12-11",
+  items: [
+    { id: "i1", kind: "topic", topicID: TOPIC_A, title: "PLAT-135 review", done: true },
+    { id: "i2", kind: "line", title: "Hansa invoice", done: false },
+    { id: "i3", kind: "line", title: "Today design", done: false },
+  ],
+  current: 1,
+  activeMinutes: 100,
+  limitHours: 4,
+};
+
+test("todayPanelRenders: the day's chat, the one-line summary, no topic page parts", async () => {
+  const page = new FakeToday({
+    day: runningDay,
+    status: "ready",
+    messages: [{ role: "user", text: "What's next?" }, { role: "assistant", text: "**Hansa invoice** next.", tools: [{ text: "Read the diary", status: "done" }] }],
+  });
+  await mount(page as any);
+  expect(page.sent).toEqual([{ type: "hello" }]);
+  expect(text(".day-summary")).toBe("2 / 3 · 1 h 40 min of 4 h");
+  expect(text(".message.user")).toBe("What's next?");
+  expect(text(".message.assistant strong")).toBe("Hansa invoice");
+  expect(all(".tools .tool").map((t) => t.textContent)).toEqual(["Read the diary"]);
+  expect(one("textarea")!.placeholder).toBe("Message Today");
+  // No morning buttons once a day runs; no list of items unless Today writes one.
+  expect(button("Walk through")).toBeUndefined();
+  expect(all("li").map((l) => l.textContent)).toEqual(["Read the diary"]);
+  // Topic page parts are not there: no Send now, no draft kept.
+  expect(button("Send Now")).toBeUndefined();
+
+  // A state post and a delta move it on; a missed delta asks for the whole state again.
+  page.post({ type: "state", ...page.state, status: "answering", version: 2, day: { ...runningDay, current: 2, activeMinutes: 125 } });
+  page.post({ type: "delta", text: "Done.", version: 3 });
+  await settle();
+  expect(text(".day-summary")).toBe("3 / 3 · 2 h 5 min of 4 h");
+  expect(all(".message.assistant").at(-1)!.textContent).toBe("Done.");
+  expect(text(".status")).toBe("Working…");
+  expect(all(".compose button").map((b) => b.textContent)).toEqual(["Stop"]);
+  page.post({ type: "delta", text: "lost", version: 9 });
+  await settle();
+  expect(page.sent.filter((p) => p.type === "hello").length).toBe(2);
+  // Return while it answers queues: a dimmed bubble, no ✕ (Today has no take-back).
+  page.state = { ...page.state, status: "answering", version: 3 };
+  page.post({ type: "state", ...page.state, version: 10 });
+  typeInto("and then?");
+  await settle();
+  expect(one("textarea")!.dispatch("keydown", { key: "Enter", shiftKey: false, isComposing: false, keyCode: 13 }).defaultPrevented).toBe(true);
+  await settle();
+  expect(page.sent.at(-1)).toEqual({ type: "send", text: "and then?" });
+  expect(one("textarea")!.value).toBe("");
+  expect(page.sent.some((p) => p.type === "draft")).toBe(false);
+});
+
+test("morningButtons: with no day and no messages, Walk through and Just go plus the input", async () => {
+  const page = new FakeToday();
+  await mount(page as any);
+  expect(one(".day-summary")).toBeNull();
+  expect(text(".morning p")).toBe(view.MORNING_QUESTION);
+  const walk = button("Walk through")!;
+  const go = button("Just go")!;
+  expect(walk.type).toBe("button");
+  expect(go.type).toBe("button");
+  expect(one("textarea")).not.toBeNull();
+  walk.click();
+  await settle();
+  expect(page.sent.at(-1)).toEqual({ type: "morning", mode: "walk" });
+  // Its message is in the chat now: the buttons go.
+  expect(button("Walk through")).toBeUndefined();
+  expect(text(".message.user")).toBe("Walk through");
+
+  await unmount();
+  const second = new FakeToday();
+  await mount(second as any);
+  button("Just go")!.click();
+  await settle();
+  expect(second.sent.at(-1)).toEqual({ type: "morning", mode: "go" });
+
+  // A refusal says why and keeps the buttons.
+  await unmount();
+  const busy = new FakeToday();
+  busy.api.send = (async (payload: any) => {
+    busy.sent.push(payload);
+    return payload.type === "hello" ? busy.state : { error: "Today is answering; try again when it's done." };
+  }) as any;
+  await mount(busy as any);
+  button("Walk through")!.click();
+  await settle();
+  expect(text(".problem")).toBe("Today is answering; try again when it's done.");
+  expect(button("Walk through")).not.toBeUndefined();
+});
+
+test("cardsAnswerable: Today's permission cards answer with permit, after the click lock", async () => {
+  const page = new FakeToday({ day: runningDay, status: "answering", messages: [{ role: "user", text: "Mail?" }] });
+  await mount(page as any);
+  const card = { id: "card-1", tool: "search_threads", server: "claude_ai_Gmail", summary: "Search mail", input: '{"q":"<b>Hansa</b>"}' };
+  page.state = { ...page.state, permissions: [card] };
+  page.post({ type: "permission", ...card });
+  await settle();
+  expect(text(".permission .permission-server")).toBe("Gmail");
+  expect(text(".permission pre.input")).toBe('{"q":"<b>Hansa</b>"}');
+  expect(all("b").length).toBe(0);
+  all(".permission button")[0].click();
+  await settle();
+  expect(page.sent.filter((p) => p.type === "permit")).toEqual([]);
+  await new Promise((resolve) => setTimeout(resolve, view.ANSWER_LOCKOUT_MS + 50));
+  expect(all(".permission button").every((b) => b.tabIndex === -1)).toBe(true);
+  all(".permission button").find((b) => b.textContent === "Deny")!.click();
+  await settle();
+  expect(page.sent.filter((p) => p.type === "permit")).toEqual([{ type: "permit", id: "card-1", allow: false }]);
+  expect(text(".permission .outcome")).toBe("Denied");
+  // A card listed in a hello's state (a page opened later) shows too.
+  await unmount();
+  const later = new FakeToday({ permissions: [{ ...card, id: "card-2" }], messages: [{ role: "user", text: "x" }] });
+  await mount(later as any);
+  expect(all(".permission").length).toBe(1);
+});
+
+test("closeButtonSendsCloseTopic: an offer is a plain Close button, disabled after one press", async () => {
+  const page = new FakeToday({ day: runningDay, status: "ready", messages: [{ role: "user", text: "Walk through" }, { role: "assistant", text: "PLAT-135 looks done." }],
+    offers: [{ topicID: TOPIC_A, title: "PLAT-135 <i>review</i>" }] });
+  await mount(page as any);
+  // From the state (a reloaded page keeps them), and from an offerClose post (the background lists
+  // it in its later states too).
+  page.post({ type: "offerClose", topicID: TOPIC_B, title: "Old idea" });
+  page.state = { ...page.state, offers: [...page.state.offers, { topicID: TOPIC_B, title: "Old idea" }] };
+  await settle();
+  const closes = all(".offer button");
+  expect(closes.map((b) => b.textContent)).toEqual(["Close", "Close"]);
+  expect(all(".offer .offer-title").map((t) => t.textContent)).toEqual(["PLAT-135 <i>review</i>", "Old idea"]);
+  expect(all("i").length).toBe(0);
+  expect(closes.every((b) => b.type === "button" && b.tabIndex === -1)).toBe(true);
+  closes[0].click();
+  await settle();
+  expect(page.sent.filter((p) => p.type === "closeTopic")).toEqual([{ type: "closeTopic", topicID: TOPIC_A }]);
+  expect(all(".offer button")[0].disabled).toBe(true);
+  // A second press sends nothing, also after a state that still lists it.
+  all(".offer button")[0].click();
+  page.post({ type: "state", ...page.state, version: 5 });
+  await settle();
+  all(".offer button")[0].click();
+  await settle();
+  expect(page.sent.filter((p) => p.type === "closeTopic").length).toBe(1);
+  expect(all(".offer button")[0].disabled).toBe(true);
+  // A refused close says why and stays pressed.
+  page.closeAnswer = { ok: false, error: "That topic is already closed." };
+  all(".offer button")[1].click();
+  await settle();
+  expect(text(".problem")).toBe("That topic is already closed.");
+  expect(all(".offer button")[1].disabled).toBe(true);
+  // A state without the offer (closed) takes its row away.
+  page.post({ type: "state", ...page.state, version: 6, offers: [] });
+  await settle();
+  expect(all(".offer").length).toBe(0);
+});
+
+test("daySummary: place / count as the Now line, active time, the limit", () => {
+  expect(view.daySummary(null)).toBeNull();
+  expect(view.daySummary({ nonsense: true })).toBeNull();
+  expect(view.daySummary(runningDay)).toBe("2 / 3 · 1 h 40 min of 4 h");
+  expect(view.daySummary({ ...runningDay, current: null, activeMinutes: 5 })).toBe("3 / 3 · 0 h 5 min of 4 h");
+  expect(view.daySummary({ items: [], current: null, activeMinutes: 0, limitHours: 2.5 })).toBe("0 / 0 · 0 h 0 min of 2 h 30 min");
+  // The active time is spelled as the Now line spells it ("2 h 0 min"); only the limit is short.
+  expect(view.daySummary({ ...runningDay, activeMinutes: 120 })).toBe("2 / 3 · 2 h 0 min of 4 h");
+  expect(view.daySummary({ ...runningDay, limitHours: undefined })).toBe("2 / 3 · 1 h 40 min");
+  expect(view.isTodayState(new FakeToday().state)).toBe(true);
+  expect(view.isTodayState(new FakePage().state)).toBe(false);
+});
+
+test("a state pushed while the first hello waits is not overwritten by the older hello answer", async () => {
+  let answerHello: (value: unknown) => void = () => {};
+  const page = new FakePage({}, undefined, (payload) =>
+    payload.type === "hello" ? new Promise((resolve) => (answerHello = resolve)) : undefined);
+  await mount(page);
+  page.post({ type: "state", ...page.state, version: 5, messages: [{ role: "user", text: "newer" }] });
+  answerHello({ ...page.state, version: 1, messages: [{ role: "user", text: "older" }] });
+  await settle();
+  expect(text(".message.user")).toBe("newer");
+
+  // The same for Today's page.
+  await unmount();
+  const today = new FakeToday();
+  let answerToday: (value: unknown) => void = () => {};
+  const send = today.api.send;
+  today.api.send = (async (payload: any) => payload.type === "hello" ? new Promise((resolve) => (answerToday = resolve)) : send(payload)) as any;
+  await mount(today as any);
+  today.post({ type: "state", ...today.state, version: 5, messages: [{ role: "user", text: "newer" }] });
+  answerToday({ ...today.state, version: 1 });
+  await settle();
+  expect(text(".message.user")).toBe("newer");
+});
+
+test("a Close offered again after a press can be pressed again", async () => {
+  const page = new FakeToday({ day: runningDay, messages: [{ role: "user", text: "x" }], offers: [{ topicID: TOPIC_A, title: "A" }] });
+  page.closeAnswer = { ok: false, error: "Busy." };
+  await mount(page as any);
+  all(".offer button")[0].click();
+  await settle();
+  expect(all(".offer button")[0].disabled).toBe(true);
+  page.post({ type: "offerClose", topicID: TOPIC_A, title: "A" });
+  await settle();
+  expect(all(".offer button")[0].disabled).toBe(false);
+  all(".offer button")[0].click();
+  await settle();
+  expect(page.sent.filter((p) => p.type === "closeTopic").length).toBe(2);
+});

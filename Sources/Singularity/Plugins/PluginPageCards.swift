@@ -43,7 +43,8 @@ extension AppState {
         let waiting = inbox.approvals(forPlugin: pluginID, topic: topic)
         content.cards = Array(waiting.prefix(PluginPageCardsContent.maxCards))
         content.moreInInbox = waiting.count - content.cards.count
-        guard content.cards.isEmpty, showsStrip, topic == nil,
+        // No strip for a plugin with `topics` (its own page is Today's, which uses no Space).
+        guard content.cards.isEmpty, showsStrip, topic == nil, !plugins.hasTopics(pluginID),
               plugins.plugin(pluginID)?.validManifest?.reachesSpaces == true,
               pluginFront(pluginID) == .hidden(.spaceOff),
               let space = selectedSpace else { return content }

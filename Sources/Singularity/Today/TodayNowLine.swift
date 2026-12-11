@@ -1,19 +1,32 @@
 import SingularityCore
 import SwiftUI
 
-/// Where Today's panel is: the topic-agent plugin's panel (title "Today"), not whatever ⌃⌘J shows
-/// (that may be the Assistant).
+/// Where Today's panel is: the panel of the plugin that leads the day (approved with `today`, a
+/// panel page; the bundled topic-agent, title "Today"), not whatever ⌃⌘J shows (that may be the
+/// Assistant).
 enum TodayPanel {
     static let pluginID = "topic-agent"
 }
 
 extension AppState {
-    /// The Now line's empty-state click: shows the topic-agent plugin's panel in the window the
-    /// owner is in, whatever ⌃⌘J would open.
+    /// The plugin whose panel page is Today's: `TodayPanel.pluginID` when it is approved with
+    /// `today`, else the first other such plugin (by id); nil when none is installed and approved.
+    var todayPanelPlugin: String? {
+        let ids = plugins.panelPlugins().map(\.id).filter { plugins.hasTopics($0) && plugins.todayApproved($0) }
+        return ids.contains(TodayPanel.pluginID) ? TodayPanel.pluginID : ids.sorted().first
+    }
+
+    /// The Now line's empty-state click: shows Today's panel in the window the owner is in, whatever
+    /// ⌃⌘J would open, through `showPluginPanel` (so ⌃⌘J then toggles it, and a tab of its page is
+    /// selected instead). With no plugin that leads the day: Settings → Plugins, where it is offered
+    /// (the panel is never pointed at a plugin that draws nothing).
     func showTodayPanel() {
         guard !welcomeCoversWindow else { return }
-        panelWindowID = frontWindowID
-        updateSettings { $0.pluginPanel = TodayPanel.pluginID }
+        if let id = todayPanelPlugin {
+            showPluginPanel(id)
+        } else {
+            showPluginSettings()
+        }
     }
 }
 
