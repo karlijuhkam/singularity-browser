@@ -75,12 +75,44 @@ extension AppState {
         }
     }
 
+    /// The open topic whose scope holds this tab, whether or not its agent may run between messages.
+    func topicOwning(tabID: UUID) -> UUID? {
+        guard let space = spaces.first(where: { $0.tabs.contains { $0.id == tabID } }) else { return nil }
+        return TopicRules.topics(in: space, threads: threads.threads).first {
+            topicTabIDs($0.id, spaceID: space.id)?.contains(tabID) == true
+        }?.id
+    }
+
     /// Whether an inbox entry is still announced (banner, Dock badge): a terminal's "done" that a
-    /// topic agent hears is not (`TopicTerminalEvents.announces`).
+    /// topic agent hears is not (`TopicTerminalEvents.announces`), and while a Today day runs
+    /// other work's "done" and level-1 "waiting" are held (`TodayRules.announces`). Pure: it
+    /// records nothing, so the Dock-count pass can call it as often as it likes.
     func inboxEntryAnnounces(_ entry: InboxEntry) -> Bool {
-        // Only a "done" can go unannounced: skip the topic lookup for everything else.
-        guard case .done = entry.kind else { return true }
-        let heard = entry.tabID.map { topicHearing(tabID: $0) != nil } ?? false
-        return TopicTerminalEvents.announces(entry.kind, heardByTopicAgent: heard)
+        var heard = false
+        if case .done = entry.kind {
+            heard = entry.tabID.map { topicHearing(tabID: $0) != nil } ?? false
+        }
+        guard TopicTerminalEvents.announces(entry.kind, heardByTopicAgent: heard) else { return false }
+        guard let day = today else { return true }
+        var currentTopic: UUID?
+        if let current = day.current, day.items.indices.contains(current),
+           case .topic(let id) = day.items[current].kind { currentTopic = id }
+        // Only a held kind needs the topic lookup.
+        var entryTopic: UUID?
+        switch entry.kind {
+        case .done, .waiting: entryTopic = entry.tabID.flatMap { topicOwning(tabID: $0) }
+        default: break
+        }
+        return TodayRules.announces(entry.kind, entryTopic: entryTopic, currentTopic: currentTopic, dayRunning: true)
+    }
+
+    /// Remember a banner the day held back, once, so the day's end can post it. Called only where
+    /// an entry arrives (not in the Dock-count pass).
+    func holdForToday(_ entry: InboxEntry) {
+        guard var day = today, !day.heldEntryIDs.contains(entry.id) else { return }
+        // A "done" its topic agent hears is not held, it is told to the agent.
+        if case .done = entry.kind, let tab = entry.tabID, topicHearing(tabID: tab) != nil { return }
+        day.heldEntryIDs.append(entry.id)
+        today = day
     }
 }

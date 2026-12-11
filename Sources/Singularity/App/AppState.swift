@@ -124,6 +124,8 @@ final class AppState {
     @ObservationIgnored var topicRefreshCheck: Task<Void, Never>?
     /// Topic terminals that finished or need the owner, held 30 s before their topic agent hears
     /// (Core's `TopicTerminalEventGate`; AppState+TopicTerminalEvents.swift feeds it).
+    /// The running Today day, in memory only for now (Task 6 loads and saves it).
+    var today: TodayDay?
     @ObservationIgnored var topicTerminalGate = TopicTerminalEventGate()
     /// The one check at the gate's next deadline; replaced whenever it changes. Tests call
     /// `checkTopicTerminalEvents` by hand instead.
@@ -552,7 +554,11 @@ final class AppState {
         inbox.onArrival = { [weak self, weak notifier] entry in
             guard let self, let notifier else { return }
             // A terminal's "done" its topic agent hears is told to the agent, not announced.
-            guard self.inboxEntryAnnounces(entry) else { return }
+            guard self.inboxEntryAnnounces(entry) else {
+                // Held by a running Today day (not by a topic agent): the day's end posts it.
+                if self.today != nil { self.holdForToday(entry) }
+                return
+            }
             let spaceName = self.space(entry.spaceID)?.name ?? ""
             // A favorite's banner never brings up macOS's permission question.
             if case .site = entry.kind {
