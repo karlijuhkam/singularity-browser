@@ -34,12 +34,14 @@ public struct TodayDay: Codable, Equatable, Sendable {
     public var limitNoticeAt: Date?
     public var overNoticeAt: Date?
     public var heldEntryIDs: [UUID]
+    /// `activeSeconds` when the limit notice fired; the second notice counts from here. Nil in older files.
+    public var activeAtLimitNotice: Double?
 
     public enum Notice: Equatable, Sendable { case limit, over }
 
     public init(dayKey: String, items: [TodayItem] = [], current: Int? = nil, startedAt: Date,
                 activeSeconds: Double = 0, limitNoticeAt: Date? = nil, overNoticeAt: Date? = nil,
-                heldEntryIDs: [UUID] = []) {
+                heldEntryIDs: [UUID] = [], activeAtLimitNotice: Double? = nil) {
         self.dayKey = dayKey
         self.items = items
         self.current = current
@@ -48,6 +50,7 @@ public struct TodayDay: Codable, Equatable, Sendable {
         self.limitNoticeAt = limitNoticeAt
         self.overNoticeAt = overNoticeAt
         self.heldEntryIDs = heldEntryIDs
+        self.activeAtLimitNotice = activeAtLimitNotice
     }
 
     /// The date whose 04:00 began the day that contains `date` ("2026-12-11" for 00:30 on the 12th).
@@ -97,9 +100,10 @@ public struct TodayDay: Codable, Equatable, Sendable {
         guard activeSeconds >= limit else { return nil }
         if limitNoticeAt == nil {
             limitNoticeAt = now
+            activeAtLimitNotice = activeSeconds
             return .limit
         }
-        if overNoticeAt == nil, activeSeconds >= limit + Self.overGraceSeconds {
+        if overNoticeAt == nil, activeSeconds - (activeAtLimitNotice ?? limit) >= Self.overGraceSeconds {
             overNoticeAt = now
             return .over
         }

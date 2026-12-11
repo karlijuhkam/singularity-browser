@@ -77,6 +77,17 @@ import Testing
         #expect(d.dueNotice(now: date(11, 15, 0), limitHours: 4) == nil)
     }
 
+    @Test func overCountsFromTheLimitNotice() {
+        var d = day()
+        d.addActivity(elapsed: 4 * 3600 + 2000, idleSeconds: 0)
+        #expect(d.dueNotice(now: date(11, 12, 0), limitHours: 4) == .limit)
+        #expect(d.dueNotice(now: date(11, 12, 0), limitHours: 4) == nil)
+        d.addActivity(elapsed: 1799, idleSeconds: 0)
+        #expect(d.dueNotice(now: date(11, 12, 30), limitHours: 4) == nil)
+        d.addActivity(elapsed: 1, idleSeconds: 0)
+        #expect(d.dueNotice(now: date(11, 12, 31), limitHours: 4) == .over)
+    }
+
     @Test func dayFromYesterdayEndsAtLaunch() {
         let d = day()
         #expect(!d.isOver(now: date(12, 3, 59), calendar: cal))
