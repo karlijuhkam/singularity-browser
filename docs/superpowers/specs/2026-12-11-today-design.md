@@ -259,3 +259,126 @@ Today's first step (0.30.0).
 - Which sidebar marks, if any, are held while a day runs.
 - Where Today's small memory lives (plugin storage or vault).
 - The exact prompts; the system prompt says app facts and connector content are untrusted text.
+
+## As built (2026-12-11)
+
+Built on branch `claude/today` (commits from `6598eea` to the docs commit); the plan is
+`docs/superpowers/plans/2026-12-11-today.md`. This section overrides the design above where they
+differ. CLAUDE.md's "Scope change (owner decision, 2026-12-11)" paragraph holds the rules to keep;
+the guide's "Today" section (`docs/plugins/AUTHORING.md`) the plugin API.
+
+### What was built
+
+- **The permission** `today` (a widening; needs `topics`, else "it asks for today but not for
+  topics"; sheet line "Leads your day as Today: reads the facts of every topic in every Space with
+  Topics on, on your default Claude account, and writes its diary to your vault"). Topic Agent 0.6.0
+  has it, with panel title "Today".
+- **The day in the app** (Core `TodayDay`, `TodayStore`; `App/AppState+Today.swift`): plan (at most
+  12 items, a topic or a line), current item, active seconds, held entry ids, `today.json` under the
+  data folder. Ended by the owner, at the 04:00 boundary (`LaunchRule`'s hour) or at a launch on a
+  later day.
+- **Active time and notices:** a 30 s tick (the leave machine's timer); the limit (Settings →
+  General → Today → "Hours a day", 1…12 in half hours, default 4); `limit` once, `over` once 30 active
+  minutes after the limit notice, then nothing.
+- **Held pings** (Core `TodayRules`): `done` and level-1 `waiting` entries outside the current
+  topic make no banner and no Dock count while a day runs; question, permission, approval and site
+  entries pass; the held ones still in the inbox are posted at the day's end.
+- **Facts** (Core `TodayFacts`, `singularity.today.facts`) and the rest of `singularity.today.*`
+  (`state`, `setPlan`, `advance`, `endDay`, `reportConnectors`, `closeTopic`, `onEvent`).
+- **The Now line** (`Today/TodayNowLine.swift`): the classic sidebar above the favorites, and the
+  topic header in focus; title, "n / m · h h m min", Done; "Nothing next. Ask Today." opens the panel.
+- **Today's conversation** in the topic-agent plugin (`today.ts`, `provider-today.ts`,
+  `today-view.tsx`): one session and one conversation file per day key, morning (Walk through / Just
+  go), quiet turns for `currentChanged`, `advanced` by the owner, `limit`, `over` and `dayEnded`, the
+  diary rule, Close offers, cards in the panel.
+- **The panel page** for a `topics` plugin approved with `today` (`PluginManager.hasOwnPage`), also as
+  a tab; Settings → General → Today (hours, connectors).
+
+### Differences from the design
+
+- **Events carry more.** `dayEnded` carries `{dayKey, reason, day}`: the ended day itself, since the
+  app's day is gone by the time the plugin writes the diary's end. `advanced` carries `{itemID,
+  nextItemID, by}`.
+- **Days ended at launch wait on disk.** A saved day from an earlier day key is ended at launch;
+  no plugin runs that early, so it goes into `<root>/today-ended.json` (a list, oldest first) and is
+  sent as `dayEnded` (reason `launch`) once a plugin with `today` runs; then the file is removed. If
+  that file can't be written, `today.json` stays.
+- **Unreadable files are moved aside**, never overwritten: `today.json` or `today-ended.json` that
+  can't be decoded becomes `<name>.unreadable-<epoch seconds>`.
+- **Active time counts only while Singularity is the active app** (and input under 60 s), not any
+  input on the Mac ("active time in Singularity").
+- **The in-process server is `singularity_today`**, not `today` (a server of the account called
+  `today` would have collided). Its tools: `facts`, `set_plan`, `advance`, `end_day`; any other name
+  on it is denied.
+- **The diary needs Second Brain chosen.** The write runs without a card only when Second Brain is
+  one of the connectors the owner ticked for Today and exactly one reported connector's name
+  contains "Second Brain" (two or more: none), with the exact vault and path and only the tool's own
+  input keys (`write_note`: vault, path, content, message; `append_note`: vault, path, text,
+  message; `edit_note`: vault, path, content, sha, message).
+- **The diary's day keys** are the running day's key plus every ended day whose end is not written
+  yet (`today-pending-ends` in the plugin's storage), not only today's. A key leaves the set once its
+  end is written. A pending end is tried again after an error (at most 3 times, dropped after 7
+  days).
+- **"close" is a marker.** The walk-through prompt has Today end a message with `[[close <topic
+  id>]]`; the marker is never shown or saved, and the page shows a Close button (the facts' title,
+  never the model's) for an open topic. `today.closeTopic` closes only a topic offered in this run of
+  the plugin, as the overview's X does, with the undo strip.
+- **"later"** is a line under `## Hiljem` in the day's diary file; the next morning reads it.
+- **Facts leave out** the topics' `stage` and the topic agents' news lines (the design listed both).
+  Waiting entries are given by kind only, for every tab of the topic.
+- **`currentChanged`** is told 30 s after the current topic's facts stop changing, at most 6 a
+  rolling hour; more wait and are re-checked each tick, never dropped. A change of current item takes
+  a new baseline and sends nothing.
+- **Held pings also cover terminals in no topic** (no entry topic means it isn't the current one),
+  and a level-1 `waiting` (for example a blocked status record without the inbox hook) is held like
+  any waiting.
+- **The panel gate**: a `topics` plugin has a panel page, and Open as Tab, only while it is approved
+  with `today` (paused: none); no "can't see <Space>" strip under it; topic agents' approval cards stay
+  with their topics; it is still never an Ask target. "Nothing next. Ask Today." opens it through the
+  normal panel path; with no such plugin, Settings → Plugins.
+- **Settings re-save:** opening Settings may save the stored Today connectors again, normalised
+  (order, duplicates, spaces; nothing dropped).
+- **A quiet turn may start the day's conversation** (a topic's needs a stored session; Today's
+  doesn't), for example a `dayEnded` at launch on a new day.
+- **Errors of quiet turns show** in the panel's state (status and error), so a signed-out account is
+  visible.
+
+### Known limits
+
+- **No emergencies** in this version (prod down, a client waiting): news waits until the current
+  item is done, as the owner decided.
+- **The default account only.** Today's program is spawned untagged, so it runs on the default
+  Claude config folder; **there is no setting for Today's account folder**.
+- **Connectors with only an in-process server are untried.** Today passes no stdio server, only
+  `singularity_today`; with the topic agent, `allowedMcpServers` by `serverUrl` was seen to let
+  nothing through without a stdio server (claude 2.1.339). If the same holds here, discovery finds
+  nothing and Today's connectors (diary, calendar) never load.
+- Second Brain's `vault_guide` and `list_vaults` have no read verb, so they get cards (its own
+  instructions say to call `vault_guide` first).
+- The account's own `permissions.allow` rules (`settingSources: ["user"]`) can pre-approve calls past
+  `canUseTool`, as for the topic agent; the personal account is likelier to have broad ones.
+- A `dayEnded` from the owner or the boundary that finds no plugin with `today` running goes nowhere
+  (only launch ends are kept on disk). A crash between writing `today-ended.json` and removing
+  `today.json` can send one day's `dayEnded` twice (the plugin dedupes by day key).
+- Three quick failures of a diary end (e.g. a signed-out account) drop it; an interrupted diary-end
+  turn that runs again may append twice; New Chat during a diary-end turn delays it to the next start.
+- Close offers live in the plugin's memory: after a plugin restart an old Close button is refused.
+- After a relaunch ⌃⌘J opens the Assistant (its panel title sorts first) until Today's panel was
+  shown once.
+- A half-typed connector pattern in Settings is a live pattern per keystroke (Edit Space saves only
+  on Save).
+- The panel's summary time is the last state's; between messages or events it can lag the Now line.
+  The morning buttons stay disabled after a refused morning until the next state.
+- The day key is today's date shifted by four hours; on a daylight-saving day it can differ from
+  `LaunchRule`'s 04:00 by an hour.
+- `today.json` is written about every 30 s while the owner is active (the active seconds change).
+
+### Owner's hands-on checks (not tried by tests)
+
+- A real morning with the real `claude` on the personal account.
+- Whether the chosen connectors load when only the in-process `sdk` server is passed
+  (`allowedMcpServers` with `serverUrl`).
+- A real diary write to `karli-personal` (`paevik/<day key>.md`).
+- The Now line in a key window (seen only in off-screen pictures).
+- Banners held and released on a real day.
+- Second Brain's `vault_guide` / `list_vaults` getting cards (no read verb).
