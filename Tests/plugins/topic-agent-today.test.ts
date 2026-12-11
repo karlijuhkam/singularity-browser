@@ -322,7 +322,7 @@ plugin({
 const { routePageMessage } = await import("../../Plugins/topic-agent/background.ts");
 const { createToday, MORNING_PROMPT, CURRENT_PROMPT, LIMIT_PROMPT } = await import("../../Plugins/topic-agent/today.ts");
 const { FakeProgram } = await import("./assistant/fake-claude.ts");
-const { helloTurn, initializeResponse, result, resultOnlyTurn } = await import("./assistant/recording.ts");
+const { helloTurn, initializeResponse, noConversationTurn, result, resultOnlyTurn } = await import("./assistant/recording.ts");
 const { fakeQuery: sdkQuery, seenOptions } = await import("./topic-agent/fake-sdk.ts");
 
 type TLine = Record<string, any>;
@@ -473,7 +473,10 @@ test("closeOffer: a marker becomes a Close button with the facts' title; only an
   const state = await t.today.handle({ type: "hello" });
   expect(state.messages.at(-1).text).toBe("Kas PLAT-9 sulgeda?");
   expect(await t.today.handle({ type: "closeTopic", topicID: "44444444-4444-4444-8444-444444444444" })).toEqual({ ok: false, error: "That topic wasn't offered for closing." });
+  // A reloaded page gets its Close buttons from the state.
+  expect(state.offers).toEqual([{ topicID: TOPIC_X, title: "PLAT-9 review" }]);
   expect((await t.today.handle({ type: "closeTopic", topicID: TOPIC_X })).ok).toBe(true);
+  expect((await t.today.handle({ type: "hello" })).offers).toEqual([]);
   expect(t.closed).toEqual([TOPIC_X]);
 });
 
@@ -598,4 +601,91 @@ test("topicPagesUntouched: a topic:<id> message goes to the topic agent, the pan
   // Without Today (no permission), the panel goes where it always went.
   expect(await routePageMessage("panel", { type: "hello" }, topicAgent, null)).toEqual({ from: "topic" });
   expect(calls).toEqual([["topic", "topic:" + TOPIC_X, { type: "hello" }], ["today", { type: "hello" }], ["topic", "panel", { type: "hello" }]]);
+});
+
+// ---- Fix round 1: diary ends are kept until written -------------------------------------------------
+
+const ENDED_A = "2026-12-09";
+const ENDED_B = "2026-12-10";
+const ended = (key: string) => ({ kind: "dayEnded", dayKey: key, reason: "launch", day: { key, items: [], activeMinutes: 60 } });
+const failTurn = () => [result("sess-today", { subtype: "error_during_execution", is_error: true, errors: ["boom"] })];
+const pendingKeys = (storage: Map<string, unknown>) => ((storage.get("today-pending-ends") as any[]) ?? []).map((e) => e.dayKey);
+
+test("dayEndedRetriedAfterError: the error shows in the state, the end waits, and a later chance writes it", async () => {
+  let ends = 0;
+  const t = makeToday({
+    script: todayChat((program) => {
+      const last = userLines(program).at(-1)!;
+      if (last.includes("ended (") && ends++ === 0) return program.say(...failTurn());
+      program.say(...resultOnlyTurn("sess-today", last.includes("ended (") ? "Päevik kirjas." : "-"));
+    }),
+  });
+  t.today.event(ended(ENDED_B));
+  await until(() => t.states().at(-1)?.status === "error", "the failed turn's status");
+  expect(t.states().at(-1).error).toContain("boom");
+  expect(pendingKeys(t.storage)).toEqual([ENDED_B]);
+  expect((t.storage.get("today-pending-ends") as any[])[0].attempts).toBe(1);
+  // The next chance (any event) runs it again.
+  t.today.event({ kind: "currentChanged", itemID: "x" });
+  await until(() => pendingKeys(t.storage).length === 0, "the end written");
+  expect(t.storage.get("today-ended")).toEqual([ENDED_B]);
+  expect((await t.today.handle({ type: "hello" })).messages.map((m: any) => m.text)).toContain("Päevik kirjas.");
+});
+
+test("dayEndedDroppedAfterThreeFailures", async () => {
+  const t = makeToday({ script: todayChat((program) => program.say(...failTurn())) });
+  t.today.event(ended(ENDED_B));
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await until(() => t.programs.filter((p) => userLines(p).some((l) => l.includes("ended ("))).length === attempt && t.states().at(-1)?.status === "error", "attempt " + attempt);
+    await sleepMs(60);
+    if (attempt < 3) t.today.event({ kind: "dayStarted" });
+  }
+  await until(() => pendingKeys(t.storage).length === 0, "the dropped end");
+  t.today.event({ kind: "dayStarted" });
+  await sleepMs(100);
+  expect(t.programs.filter((p) => userLines(p).some((l) => l.includes("ended ("))).length).toBe(3);
+});
+
+test("dayEndedSurvivesRestart: a quit before its turn ran still writes it", async () => {
+  const first = makeToday({ script: todayChat(() => {}) }); // its turn never ends: the app quits meanwhile
+  first.today.event(ended(ENDED_B));
+  await until(() => first.programs.length === 1 && userLines(first.programs[0]).length === 1, "the first try");
+  expect(pendingKeys(first.storage)).toEqual([ENDED_B]);
+  first.programs[0].exit(0);
+  const again = makeToday({ storage: first.storage, script: todayChat((program) => program.say(...resultOnlyTurn("sess-today", "Kirjas."))) });
+  await again.today.handle({ type: "hello" });
+  await until(() => pendingKeys(again.storage).length === 0, "the end written after the restart");
+  expect(userLines(again.programs[0])[0]).toContain("paevik/" + ENDED_B + ".md");
+  // The same day again from the app: nothing.
+  again.today.event(ended(ENDED_B));
+  await sleepMs(80);
+  expect(userLines(again.programs[0]).length).toBe(1);
+});
+
+test("twoEndedDaysBothWrittenInOrder, each one's file allowed while it waits", async () => {
+  const t = makeToday({ script: todayChat((program) => program.say(...resultOnlyTurn("sess-today", "Kirjas."))) });
+  t.today.event(ended(ENDED_A));
+  t.today.event(ended(ENDED_B));
+  await until(() => pendingKeys(t.storage).length === 0 && t.programs.length === 1 && userLines(t.programs[0]).length === 2, "both ends");
+  const lines = userLines(t.programs[0]);
+  expect(lines[0]).toContain("paevik/" + ENDED_A + ".md");
+  expect(lines[1]).toContain("paevik/" + ENDED_B + ".md");
+  expect(t.storage.get("today-ended")).toEqual([ENDED_A, ENDED_B]);
+});
+
+test("a quiet turn whose session can't be resumed runs once in a new session", async () => {
+  const storage = new Map<string, unknown>([["today-session:" + DAY, "sess-old"]]);
+  const t = makeToday({
+    storage,
+    script: todayChat((program) => {
+      if (program.args.includes("--resume=sess-old")) return program.say(...noConversationTurn("sess-old"));
+      program.say(...resultOnlyTurn("sess-new", "Tundub valmis. Kas on?"));
+    }),
+  });
+  t.today.event({ kind: "currentChanged", itemID: "x" });
+  await until(() => t.states().at(-1)?.messages.length === 1, "the reply in a new session");
+  expect(t.programs.length).toBe(2);
+  expect(userLines(t.programs[1])).toEqual([CURRENT_PROMPT]);
+  expect(seenOptions.at(-1)!.resume).toBeUndefined();
+  expect(storage.get("today-session:" + DAY)).toBe("sess-new");
 });

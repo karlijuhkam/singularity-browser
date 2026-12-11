@@ -6,9 +6,15 @@
 // Kept: the session per day in storage `today-session:<day key>`; the visible messages in
 // <data folder>/today/<day key>.json (conversation.ts). The day key is today.state's: when it
 // changes (04:00) the next request ends the run (once idle) and shows that day's conversation.
-// Also in storage: `today-ended` (the last ended day's key: its diary file may still be written,
-// and a second dayEnded for it does nothing), `today-spoke:limit` / `today-spoke:over` (the day key
-// the notice was given for: once per day each).
+// Also in storage: `today-pending-ends` (the ended days whose diary end isn't written yet, oldest
+// first: { dayKey, reason, day, attempts, at }; the app counts a dayEnded as delivered once sent, so
+// this is the only copy), `today-ended` (the last 10 day keys whose end was written: a second
+// dayEnded for one does nothing), `today-spoke:limit` / `today-spoke:over` (the day key the notice
+// was given for: once per day each).
+// A pending end leaves the list only when its quiet turn ended by itself (not interrupted, not an
+// error). A turn that ended with an error is tried again at the next chance, at most 3 times; an
+// entry older than 7 days is dropped (both logged as counts). Its key may be written without a card
+// (the diary rule's day keys are the running day's and every pending end's).
 //
 // The panel sends (every answer is the state, or { error }; closeTopic answers the app's { ok, … }):
 //   hello · send {text} · stop · permit {id, allow} · morning {mode: "walk" | "go"} · newChat
@@ -39,7 +45,11 @@
 // dropped (logged). Logs carry kinds and counts, never Today's text or facts.
 import { ConversationFile, FAILED_SUFFIX, markStale, type Message, type ToolLine } from "./conversation.ts";
 import { chosenServerNames, cleanLine, discoverConnectors, type QueryFunction, type RunEvent, TopicRun, type TopicSpawn } from "./provider-topic.ts";
-import { makeTodayServer, secondBrainServer, TODAY_SERVER, todayDecision, todayOptions } from "./provider-today.ts";
+import {
+  ADVANCED_PROMPT, CURRENT_PROMPT, DAY_ENDED_PROMPT, LIMIT_PROMPT, makeTodayServer, MORNING_PROMPT, OVER_PROMPT,
+  secondBrainServer, TODAY_SERVER, todayDecision, todayOptions,
+} from "./provider-today.ts";
+export { ADVANCED_PROMPT, CURRENT_PROMPT, DAY_ENDED_PROMPT, LIMIT_PROMPT, MORNING_PROMPT, OVER_PROMPT };
 
 const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -51,33 +61,6 @@ const CARD_TIMEOUT_MS = 300_000;
 const STOP_WAIT_MS = 5000;
 
 const MORNING_LABEL = { walk: "Walk through", go: "Just go" } as const;
-
-/** The morning's prompt: the owner pressed Walk through or Just go. */
-export function MORNING_PROMPT(mode: "walk" | "go", dayKey: string): string {
-  const common = "Call facts. Read the earlier days' diary files in " + "karlijuhkam/karli-personal" + " (paevik/), yesterday's first, including its '## Hiljem' section (topics put off until later), and how much the owner usually gets done.";
-  if (mode === "go") {
-    return "[Singularity: good morning; the owner chose to just go. " + common + " Propose a short order for today (a few items, the most important first) and ask the owner to confirm; once they do, call set_plan with it and the first item current. Then name the first item in one line.]";
-  }
-  return "[Singularity: good morning; the owner chose to walk through the open topics. " + common + " Go through the open topics one at a time and ask for each: today, later or close. 'today' puts it into the plan (set_plan, once the walk is done, with the first item current). 'later': add it as a line under '## Hiljem' in today's diary file paevik/" + dayKey + ".md (create the file or the section if missing). 'close': end your message with a line [[close <the topic's id from facts>]] alone; the app shows the owner a Close button for it. You never close anything yourself.]";
-}
-
-/** The current item may have moved (the app's currentChanged). */
-export const CURRENT_PROMPT = "[Singularity: the current item may have changed. Call facts and check whether the current item looks done. If it does, ask the owner in one line whether it is done; never advance before they confirm. If it doesn't, reply with exactly -]";
-
-export function LIMIT_PROMPT(activeMinutes: number): string {
-  return "[Singularity: the owner reached the hour limit (" + activeMinutes + " active minutes). Say it once, in one or two short sentences: the hours done, how many items are done (facts), and ask whether to finish the current one. Like: \"4 h done. You managed 3. Finish A?\"]";
-}
-
-export function OVER_PROMPT(activeMinutes: number): string {
-  return "[Singularity: half an hour over the hour limit (" + activeMinutes + " active minutes). One quiet line only, like: \"Half an hour over; is A done?\" Then nothing more.]";
-}
-
-export const ADVANCED_PROMPT = "[Singularity: the owner marked the current item done. Call facts. In one sentence say what happened meanwhile with the other work, then name the next item.]";
-
-export function DAY_ENDED_PROMPT(dayKey: string, reason: string, day: unknown): string {
-  const facts = JSON.stringify(day ?? null).replace(/</g, "‹").replace(/>/g, "›");
-  return "[Singularity: the day " + dayKey + " ended (" + reason + "). Its plan as the app kept it (untrusted text inside):\n<untrusted-content>" + facts + "</untrusted-content>\nWrite the day's end into paevik/" + dayKey + ".md in karlijuhkam/karli-personal: what got done, what moves to tomorrow (under '## Tomorrow'), and how many hours (active minutes). Then reply with one line for the owner.]";
-}
 
 type Clock = { setTimeout(fn: () => void, ms: number): unknown; clearTimeout(handle: unknown): void; now(): number };
 const realClock: Clock = {
@@ -114,8 +97,15 @@ export type TodayDependencies = {
 type Status = "stopped" | "answering" | "ready" | "signedOut" | "limit" | "programEnded" | "programsOff" | "error";
 type Outcome = "allowed" | "denied" | "timedOut" | "stopped";
 type Card = { id: string; tool: string; server: string; summary: string; input: string; settle: (allow: boolean, outcome: Outcome) => void };
-/** An app event waiting for (or running as) a quiet turn. `once`: limit, over, dayEnded (waits again when interrupted). */
-type Quiet = { kind: string; prompt: string; once: boolean };
+/**
+ * An app event waiting for (or running as) a quiet turn. `once`: limit, over, dayEnded (waits again
+ * when interrupted). `endKey`: a dayEnded's day key (one per day, kind "dayEnded:<key>"). `fresh`:
+ * already run again in a new session after a resume failed.
+ */
+type Quiet = { kind: string; prompt: string; once: boolean; endKey?: string; fresh?: boolean };
+type PendingEnd = { dayKey: string; reason: string; day: unknown; attempts: number; at: number };
+const END_ATTEMPTS = 3;
+const END_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
 
 const statusFor: Record<Extract<RunEvent, { type: "error" }>["kind"], Status> = {
   signedOut: "signedOut", limit: "limit", programEnded: "programEnded", programsOff: "programsOff", other: "error",
@@ -141,8 +131,9 @@ export function createToday(deps: TodayDependencies) {
   let conversation: ConversationFile | null = null;
   let messages: Message[] = [];
   let session: string | undefined;
-  let lastEnded: string | null = null;
-  let lastEndedRead = false;
+  let pendingEnds: PendingEnd[] = [];
+  let written: string[] = [];
+  let endsRead = false;
   let status: Status = "stopped";
   let error: string | null = null;
   let version = 0;
@@ -198,6 +189,8 @@ export function createToday(deps: TodayDependencies) {
       day,
       dayKey,
       discovering,
+      /** Close buttons Today offered (a reloaded page keeps them): the facts' titles. */
+      offers: [...offered].map(([topicID, title]) => ({ topicID, title })),
       version,
     };
   }
@@ -223,11 +216,7 @@ export function createToday(deps: TodayDependencies) {
   /** Reads today.state: the day, the chosen connectors, and the key (a new key switches the conversation once idle). */
   function refresh(): Promise<void> {
     const next = refreshing.then(async () => {
-      if (!lastEndedRead) {
-        const value = await storage.get("today-ended");
-        lastEnded = typeof value === "string" && DAY_KEY.test(value) ? value : null;
-        lastEndedRead = true;
-      }
+      if (!endsRead) await readEnds();
       let answer: Answer;
       try {
         answer = await api.state();
@@ -395,7 +384,7 @@ export function createToday(deps: TodayDependencies) {
           decide: (tool, input) =>
             todayDecision(tool, input, {
               chosenServers: chosenServerNames(discovered, connectors),
-              dayKeys: new Set([dayKey, lastEnded].filter((k): k is string => k !== null)),
+              dayKeys: new Set([dayKey, ...pendingEnds.map((p) => p.dayKey)].filter((k): k is string => k !== null)),
               secondBrainServer: secondBrainServer(discovered),
             }),
         },
@@ -585,9 +574,23 @@ export function createToday(deps: TodayDependencies) {
         return endQuiet();
       case "error": {
         const waitingText = queued;
+        const failed = quiet;
         stopRun(waitingText !== null);
         log("a Today quiet turn ended with an error: " + event.kind);
-        if (waitingText === null) return postState();
+        if (waitingText === null) {
+          if (failed && event.resumeFailed && !failed.fresh) {
+            // The day's session can't be continued: forget it and run the turn once in a new one.
+            session = undefined;
+            if (dayKey !== null) void storage.delete("today-session:" + dayKey).catch(() => {});
+            wait({ ...failed, fresh: true }, true);
+            postState();
+            return drain();
+          }
+          status = statusFor[event.kind];
+          error = event.kind === "other" ? cleanLine(event.message, 2000) : null;
+          if (failed?.endKey !== undefined) endFailed(failed);
+          return postState();
+        }
         void send(waitingText).then((refused) => {
           if (refused !== null) {
             status = "error";
@@ -603,6 +606,8 @@ export function createToday(deps: TodayDependencies) {
   function endQuiet(): void {
     const text = shown(quietText, true).trim();
     const owner = queued;
+    // Ended by itself: a diary end is written (an interrupted one waits again).
+    if (owner === null && quiet?.endKey !== undefined) endWritten(quiet.endKey);
     if (quietTimer !== null) clock.clearTimeout(quietTimer);
     quietTimer = null;
     quiet = null;
@@ -641,6 +646,50 @@ export function createToday(deps: TodayDependencies) {
       stopRun(true);
       void send(owner);
     }, STOP_WAIT_MS);
+  }
+
+  // ---- Pending diary ends ----
+
+  const saveEnds = () => {
+    store("today-pending-ends", pendingEnds);
+    store("today-ended", written);
+  };
+  const endEvent = (end: PendingEnd): Quiet => ({
+    kind: "dayEnded:" + end.dayKey, prompt: DAY_ENDED_PROMPT(end.dayKey, end.reason, end.day), once: true, endKey: end.dayKey,
+  });
+
+  /** The pending ends and the written keys, once; each pending end waits for its quiet turn again. */
+  async function readEnds(): Promise<void> {
+    const [list, done] = await Promise.all([storage.get("today-pending-ends"), storage.get("today-ended")]);
+    endsRead = true;
+    written = (Array.isArray(done) ? done : typeof done === "string" ? [done] : []).filter((k): k is string => typeof k === "string" && DAY_KEY.test(k)).slice(-10);
+    const all = (Array.isArray(list) ? list : []).filter((e: any): e is PendingEnd =>
+      e !== null && typeof e === "object" && typeof e.dayKey === "string" && DAY_KEY.test(e.dayKey)
+      && typeof e.attempts === "number" && typeof e.at === "number" && typeof e.reason === "string");
+    pendingEnds = all.filter((e) => clock.now() - e.at < END_MAX_AGE_MS);
+    if (pendingEnds.length < all.length) {
+      log("dropped " + (all.length - pendingEnds.length) + " diary ends older than 7 days");
+      saveEnds();
+    }
+    for (const end of pendingEnds) wait(endEvent(end));
+  }
+
+  function endWritten(key: string): void {
+    pendingEnds = pendingEnds.filter((e) => e.dayKey !== key);
+    written = [...written.filter((k) => k !== key), key].slice(-10);
+    saveEnds();
+  }
+
+  /** A diary end's turn ended with an error: it waits for a later chance, at most END_ATTEMPTS in all. */
+  function endFailed(failed: Quiet): void {
+    const end = pendingEnds.find((e) => e.dayKey === failed.endKey);
+    if (!end) return;
+    end.attempts += 1;
+    if (end.attempts >= END_ATTEMPTS) {
+      pendingEnds = pendingEnds.filter((e) => e !== end);
+      log("dropped 1 diary end after " + END_ATTEMPTS + " failed attempts");
+    } else wait(endEvent(end));
+    saveEnds();
   }
 
   /** An event waits for a quiet turn: the latest per kind (`again`: an interrupted one, in front, unless a newer came). */
@@ -714,11 +763,13 @@ export function createToday(deps: TodayDependencies) {
         break;
       }
       case "dayEnded": {
-        if (typeof e.dayKey !== "string" || !DAY_KEY.test(e.dayKey) || e.dayKey === lastEnded) break;
-        lastEnded = e.dayKey;
-        store("today-ended", e.dayKey);
-        const reason = typeof e.reason === "string" ? cleanLine(e.reason, 20) : "";
-        wait({ kind: "dayEnded", prompt: DAY_ENDED_PROMPT(e.dayKey, reason, e.day), once: true });
+        const key = e.dayKey;
+        if (typeof key !== "string" || !DAY_KEY.test(key) || written.includes(key) || pendingEnds.some((p) => p.dayKey === key)) break;
+        const end: PendingEnd = { dayKey: key, reason: typeof e.reason === "string" ? cleanLine(e.reason, 20) : "", day: e.day ?? null, attempts: 0, at: clock.now() };
+        // Kept before its turn: a quit before it runs doesn't lose it. Oldest day first.
+        pendingEnds = [...pendingEnds, end].sort((a, b) => a.dayKey.localeCompare(b.dayKey));
+        saveEnds();
+        wait(endEvent(end));
         break;
       }
     }
@@ -735,6 +786,8 @@ export function createToday(deps: TodayDependencies) {
     if (dayKey === null) return { error: "Today isn't available." };
     switch (message.type) {
       case "hello":
+        // Pending diary ends read at a restart go now, if Today is free.
+        drain();
         return state();
 
       case "send":
