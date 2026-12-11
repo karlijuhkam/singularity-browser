@@ -282,7 +282,10 @@ the guide's "Today" section (`docs/plugins/AUTHORING.md`) the plugin API.
   minutes after the limit notice, then nothing.
 - **Held pings** (Core `TodayRules`): `done` and level-1 `waiting` entries outside the current
   topic make no banner and no Dock count while a day runs; question, permission, approval and site
-  entries pass; the held ones still in the inbox are posted at the day's end.
+  entries pass. When the owner ends the day (`owner`: End Day, Today's `end_day`) the held ones
+  still in the inbox are posted as banners; a day that ends by itself (`boundary` at 04:00, or
+  `launch`: an old day ended at launch) posts none, and they simply stay in the inbox (owner
+  decision 2026-12-11). Either way the Dock count follows again once the hold is gone.
 - **Facts** (Core `TodayFacts`, `singularity.today.facts`) and the rest of `singularity.today.*`
   (`state`, `setPlan`, `advance`, `endDay`, `reportConnectors`, `closeTopic`, `onEvent`).
 - **The Now line** (`Today/TodayNowLine.swift`): the classic sidebar above the favorites, and the

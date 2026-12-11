@@ -464,6 +464,31 @@ extension AppTests {
         #expect(f.log.ended() == [.object(["dayKey": .string("2027-01-15"), "reason": .string("owner")])])
     }
 
+    /// Owner decision (2026-12-11): a day that ends by itself (04:00, or an old day at launch)
+    /// posts no held banners; the entries stay in the inbox and the Dock count follows.
+    @Test(arguments: ["boundary", "launch"])
+    func heldBannersStayQuietWhenTheDayEndsByItself(reason: String) async throws {
+        let f = try await make()
+        defer { finish(f) }
+        let backend = InboxNotifierTests.FakeBackend()
+        backend.status = .allowed
+        let notifier = InboxNotifier(onOpen: { _ in }, backend: backend)
+        f.state.installNotifier(notifier)
+        f.state.todayStart(plan: [TodayItem(kind: .topic(f.alpha), title: "Alpha topic")], current: 0)
+        f.state.inbox.terminalSignal(record(.done), tabID: f.looseTerm, spaceID: f.workID, foregroundProgram: "claude")
+        await notifier.settle()
+        let entry = try #require(f.state.inbox.inbox.visible.first { $0.tabID == f.looseTerm })
+        #expect(f.state.today?.heldEntryIDs == [entry.id])
+
+        f.state.todayEnd(reason: reason)
+        await notifier.settle()
+        #expect(f.state.today == nil)
+        #expect(backend.posted.isEmpty)
+        #expect(f.state.inbox.inbox.visible.contains { $0.id == entry.id })
+        #expect(backend.badges.last == "1")
+        #expect(f.log.ended() == [.object(["dayKey": .string("2027-01-15"), "reason": .string(reason)])])
+    }
+
     /// The Dock count follows the hold rule as the day starts, moves on and ends.
     @Test func dockCountFollowsTheDay() async throws {
         let f = try await make()

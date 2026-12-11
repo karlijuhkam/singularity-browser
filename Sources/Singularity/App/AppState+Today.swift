@@ -27,7 +27,7 @@ struct TodayCurrentWatch {
 /// The day in the app (spec `2026-12-11-today-design.md`): the app owns the day. It holds the plan
 /// and the current item (Core `TodayDay`, kept in `<root>/today.json`), counts active hours on a
 /// 30 s tick (the leave machine's timer), gives the hour-limit notices, ends the day (by the owner,
-/// at the 04:00 boundary, or at a launch on a later day), releases the banners it held, and answers
+/// at the 04:00 boundary, or at a launch on a later day), posts the banners it held only when the owner ended it, and answers
 /// the plugin's `today.*` requests (`PluginManager.answerTodayRequest` checked `today` first).
 ///
 /// Events go out through `PluginManager.sendTodayEvent`: `dayStarted {dayKey}`, `currentChanged
@@ -92,8 +92,11 @@ extension AppState {
         ]))
     }
 
-    /// Ends the day (`reason`: "owner" or "boundary"): the day goes on the ended list (on disk), the
-    /// banners it held that are still in the inbox are posted now, the Dock count follows again,
+    /// Ends the day (`reason`: "owner", "boundary" or "launch"): the day goes on the ended list (on
+    /// disk); when the owner ended it ("owner": End Day, Today's `end_day`) the banners it held that
+    /// are still in the inbox are posted now, while a day that ends by itself ("boundary", "launch")
+    /// posts none and its entries simply stay in the inbox (owner decision 2026-12-11); either way
+    /// the Dock count follows again,
     /// `today.json` goes (at once, not on the debounce), and `dayEnded` is sent now if a plugin
     /// hears, else later. When the ended day can't be written, nothing ends: the day and
     /// `today.json` stay, and the next tick or click tries again.
@@ -106,7 +109,8 @@ extension AppState {
             return
         }
         let held = Set(day.heldEntryIDs)
-        let release = inbox.inbox.visible.filter { held.contains($0.id) }
+        // Only a day the owner ended posts what it held; one that ended by itself stays quiet.
+        let release = reason == "owner" ? inbox.inbox.visible.filter { held.contains($0.id) } : []
         today = nil
         removeTodayFileNow()
         todayWatch = TodayCurrentWatch()
