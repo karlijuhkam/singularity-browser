@@ -34,7 +34,8 @@ extension AppState {
 /// current item's name (a click goes to its topic), "n / m · h min" below it and a Done button.
 /// With nothing next it says so, and a click opens Today's panel. It is in the classic sidebar
 /// above the favorites, and in the topic header in focus. Titles are untrusted: `Text(verbatim:)`.
-/// Done is an ordinary button, never a default one.
+/// Done is an ordinary button, never a default one. Its context menu has End Day (also a palette
+/// command): the owner ends the day without Today's model (`todayEnd(reason: "owner")`).
 struct TodayNowLine: View {
     @Environment(AppState.self) private var state
 
@@ -66,6 +67,9 @@ struct TodayNowLine: View {
     }
 
     @MainActor static func done(_ state: AppState) { state.todayAdvance(by: .owner) }
+
+    /// End Day: the owner's own end of the day, with no plugin or model involved.
+    @MainActor static func endDay(_ state: AppState) { state.todayEnd(reason: "owner") }
 
     /// The click on the name: the current topic, or Today's panel when nothing is next.
     @MainActor static func go(_ state: AppState) {
@@ -109,6 +113,9 @@ struct TodayNowLine: View {
             .padding(.vertical, 4)
             .frame(minHeight: 40)
             .background(RoundedRectangle(cornerRadius: Chrome.rowRadius).fill(Color.primary.opacity(Chrome.hoverOpacity)))
+            .contextMenu {
+                Button("End Day") { Self.endDay(state) }
+            }
         }
     }
 }

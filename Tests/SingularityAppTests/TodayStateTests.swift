@@ -318,7 +318,11 @@ extension AppTests {
         guard case .object(let oldDay)? = launchEnd.removeValue(forKey: "day") else { Issue.record("no day"); return }
         #expect(launchEnd == ["dayKey": .string("2020-01-01"), "reason": .string("launch")])
         #expect(oldDay["key"] == .string("2020-01-01"))
-        #expect(TodayStore.loadEnded(root: root) == nil)   // told: its file is gone
+        // Told, but kept until the plugin acknowledges them.
+        #expect(TodayStore.loadEnded(root: root)?.count == 2)
+        _ = await state.answerTodayRequest(pluginID: "today", name: "today.endsReceived",
+                                           fields: ["dayKeys": .array([.string("2020-01-01"), .string(freshKey)])])
+        #expect(TodayStore.loadEnded(root: root) == nil)
         TestAppState.shutDown(state)
 
         // Today's day, saved, comes back as it was.
@@ -348,23 +352,74 @@ extension AppTests {
         #expect(TodayStore.loadEnded(root: f.root)?.map(\.reason) == ["owner", "boundary"])
         f.state.todayTick()
         #expect(f.log.events.filter { $0.kind == "dayEnded" }.isEmpty)
-        // A plugin runs: both are told once, oldest first, and the file goes.
+        // A plugin runs: both are told once, oldest first; the file stays until acknowledged.
         f.state.plugins.todayEventSink = { kind, payload in f.log.events.append((kind, payload)) }
         f.state.todayTick()
         f.state.todayTick()
         #expect(f.log.ended().map { $0.objectValue?["reason"] } == [.string("owner"), .string("boundary")])
+        #expect(TodayStore.loadEnded(root: f.root)?.count == 2)
+        let answer = await request(f, "today.endsReceived", ["dayKeys": .array([.string("2027-01-15")])])
+        #expect(answer["ok"] == .bool(true) && answer["removed"] == .number(2))
         #expect(TodayStore.loadEnded(root: f.root) == nil)
+        #expect(f.state.todayPendingEnds.isEmpty)
     }
 
-    /// With a plugin running, an end is told at once and leaves nothing waiting.
+    /// With a plugin running, an end is told at once; it stays on disk until the plugin
+    /// acknowledges it, and is sent again (at most once a minute) until then.
     @Test func endWithAPluginIsToldAtOnce() async throws {
         let f = try await make()
         defer { finish(f) }
         f.state.todayStart(plan: [TodayItem(kind: .line, title: "One")], current: 0)
         f.state.todayEnd(reason: "owner")
         #expect(f.log.ended() == [.object(["dayKey": .string("2027-01-15"), "reason": .string("owner")])])
+        #expect(f.state.todayPendingEnds.count == 1)
+        #expect(TodayStore.loadEnded(root: f.root)?.count == 1)
+        // Any request or tick within the minute sends nothing more (no ping-pong with today.state).
+        _ = await request(f, "today.state")
+        f.state.todayTick()
+        #expect(f.log.ended().count == 1)
+        // Unacknowledged after a minute: sent again.
+        f.log.now = f.log.now.addingTimeInterval(61)
+        f.state.todayTick()
+        #expect(f.log.ended().count == 2)
+        // The acknowledgement itself sends nothing; then nothing is left.
+        f.log.now = f.log.now.addingTimeInterval(61)
+        _ = await request(f, "today.endsReceived", ["dayKeys": .array([.string("2027-01-15"), .string("1999-01-01")])])
+        #expect(f.log.ended().count == 2)
         #expect(f.state.todayPendingEnds.isEmpty)
         #expect(TodayStore.loadEnded(root: f.root) == nil)
+        f.state.todayTick()
+        #expect(f.log.ended().count == 2)
+        #expect(await request(f, "today.endsReceived", ["dayKeys": .string("x")])["ok"] == .bool(false))
+    }
+
+    /// The ended day leaves `today.json` at once (no debounce), so a crash can't bring it back.
+    @Test func endRemovesTodayFileAtOnce() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        f.state.todayStart(plan: [TodayItem(kind: .line, title: "One")], current: 0)
+        f.state.flushSaves()
+        #expect(TodayStore.load(root: f.root) != nil)
+        f.state.todayEnd(reason: "owner")
+        #expect(TodayStore.load(root: f.root) == nil)   // before any flush
+    }
+
+    /// An ended day that can't be written ends nothing: the day and today.json stay.
+    @Test func endThatCantBeKeptKeepsTheDay() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        f.state.todayStart(plan: [TodayItem(kind: .line, title: "One")], current: 0)
+        f.state.flushSaves()
+        // A folder where today-ended.json goes: the atomic write fails.
+        try FileManager.default.createDirectory(at: f.root.appending(path: "today-ended.json"), withIntermediateDirectories: true)
+        f.state.todayEnd(reason: "owner")
+        #expect(f.state.today != nil)
+        #expect(f.state.todayPendingEnds.isEmpty)
+        #expect(TodayStore.load(root: f.root) != nil)
+        #expect(f.log.ended().isEmpty)
+        let answer = await request(f, "today.endDay")
+        #expect(answer["ok"] == .bool(false))
+        #expect(f.state.today != nil)
     }
 
     @Test func unreadableFileIsMovedAside() async throws {
@@ -627,6 +682,33 @@ extension AppTests {
         list.setChecked("https://mcp.slack.com/mcp", true)
         state.setTodayConnectors(list)
         #expect(state.settings.todayConnectors == ["https://mcp.slack.com/mcp", "https://mail.example/mcp", "https://other.example/*"])
+    }
+
+    /// The free-text patterns are saved only once committed: a half-typed `https://*` is never
+    /// live; a checkbox saves at once with the committed text; a rebuilt list keeps the draft.
+    @Test func freeTextPatternsSaveOnCommit() throws {
+        let root = TestAppState.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let state = TestAppState.make(root: root)
+        defer { TestAppState.shutDown(state) }
+        state.todayReportedConnectors = [ReportedConnector(name: "Slack", url: "https://mcp.slack.com/mcp")]
+        state.updateSettings { $0.todayConnectors = ["https://other.example/*"] }
+        var list = state.todayConnectorChecklist()
+        list.freeText = "https://other.example/*\nhttps://*"
+        #expect(list.patterns == ["https://other.example/*"])
+        // A checkbox while the draft is half-typed: saved with the committed text only.
+        list.setChecked("https://mcp.slack.com/mcp", true)
+        state.setTodayConnectors(list)
+        #expect(state.settings.todayConnectors == ["https://mcp.slack.com/mcp", "https://other.example/*"])
+        // Today reports again: the draft stays in the field, still not saved.
+        let rebuilt = state.todayConnectorChecklist(keepingDraftOf: list)
+        #expect(rebuilt.freeText == "https://other.example/*\nhttps://*")
+        #expect(rebuilt.patterns == ["https://mcp.slack.com/mcp", "https://other.example/*"])
+        // Committed (focus left the field): now it is saved.
+        list.freeText = "https://other.example/*\nhttps://mcp.linear.app/*"
+        list.commitFreeText()
+        state.setTodayConnectors(list)
+        #expect(state.settings.todayConnectors == ["https://mcp.slack.com/mcp", "https://other.example/*", "https://mcp.linear.app/*"])
     }
 
     @Test func hourLimitIsSaved() throws {

@@ -59,7 +59,11 @@ extension AppState {
     /// the same title).
     func todayStart(plan: [TodayItem], current: Int?) {
         let now = todayClock()
-        if let day = today, day.isOver(now: now, calendar: todayCalendar) { todayEnd(reason: "boundary") }
+        if let day = today, day.isOver(now: now, calendar: todayCalendar) {
+            todayEnd(reason: "boundary")
+            // The ended day couldn't be kept (its file failed): it isn't overwritten by a new one.
+            guard today == nil else { return }
+        }
         let starting = today == nil
         var day = today ?? TodayDay(dayKey: TodayDay.dayKey(for: now, calendar: todayCalendar), startedAt: now)
         day.setPlan(Self.keepingDone(plan, from: day.items), current: current)
@@ -90,14 +94,21 @@ extension AppState {
 
     /// Ends the day (`reason`: "owner" or "boundary"): the day goes on the ended list (on disk), the
     /// banners it held that are still in the inbox are posted now, the Dock count follows again,
-    /// `today.json` goes, and `dayEnded` is sent now if a plugin hears, else later.
+    /// `today.json` goes (at once, not on the debounce), and `dayEnded` is sent now if a plugin
+    /// hears, else later. When the ended day can't be written, nothing ends: the day and
+    /// `today.json` stay, and the next tick or click tries again.
     func todayEnd(reason: String) {
         guard let day = today else { return }
         // On the waiting list (and on disk) before today.json goes; sent below when a plugin hears.
-        queueTodayEnd(day, reason: reason)
+        guard queueTodayEnd(day, reason: reason) else {
+            todayPendingEnds.removeLast()
+            todayLog.error("The day was not ended: the ended day couldn't be kept")
+            return
+        }
         let held = Set(day.heldEntryIDs)
         let release = inbox.inbox.visible.filter { held.contains($0.id) }
         today = nil
+        removeTodayFileNow()
         todayWatch = TodayCurrentWatch()
         todayCurrentCheck?.cancel()
         todayCurrentCheck = nil
@@ -107,6 +118,17 @@ extension AppState {
         inbox.onChange()
         todayLog.info("Day ended (\(reason, privacy: .public)): \(release.count, privacy: .public) held banners posted")
         deliverPendingTodayEnd()
+    }
+
+    /// `today.json` goes now, not on the debounce: a crash before the save can't bring an ended
+    /// day back (its end is already in `today-ended.json`).
+    private func removeTodayFileNow() {
+        do {
+            try TodayStore.remove(root: paths.root)
+            todayFileDirty = false
+        } catch {
+            todayLog.error("Could not remove today.json: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     /// Puts an ended day on the waiting list and writes `today-ended.json` (atomically) before the
@@ -183,9 +205,8 @@ extension AppState {
                 todayPendingEnds.removeLast()
                 return   // today.json stays; the next launch tries again
             }
-            // Nothing is held in a fresh inbox, so there is nothing to post; only the file goes.
-            todayFileDirty = true
-            scheduleSave()
+            // Nothing is held in a fresh inbox, so there is nothing to post; only the file goes, now.
+            removeTodayFileNow()
             todayLog.info("A day from an earlier launch ended")
         } else {
             today = saved
@@ -193,24 +214,52 @@ extension AppState {
         }
     }
 
+    /// A told `dayEnded` that no plugin acknowledged is sent again after this many seconds.
+    static let todayEndResendSeconds: TimeInterval = 60
+
     /// Sends the `dayEnded` of every waiting ended day, oldest first, once a plugin with `today`
     /// runs (or a test's sink listens): at once from `todayEnd` when one runs, else at a later tick
-    /// or `today.*` request; then their file goes. The plugin dedupes by day key, so a second
-    /// delivery after a crash is harmless.
+    /// or `today.*` request. They stay on the list (and in `today-ended.json`) until the plugin
+    /// acknowledges them (`today.endsReceived`, once it saved them); one not acknowledged is sent
+    /// again at most once a minute (`todayEndResendSeconds`). The plugin dedupes by day key, so a
+    /// second delivery is harmless.
     func deliverPendingTodayEnd() {
         guard !todayPendingEnds.isEmpty,
               plugins.todayEventSink != nil || !plugins.pluginsWithToday().isEmpty else { return }
-        let ended = todayPendingEnds
-        todayPendingEnds = []
-        for item in ended {
+        let now = todayClock()
+        for item in todayPendingEnds {
+            // One ended day (a day key can end twice: a day started again after an End Day).
+            let key = "\(item.day.dayKey) \(item.day.startedAt.timeIntervalSince1970)"
+            if let sent = todayEndSentAt[key], now.timeIntervalSince(sent) < Self.todayEndResendSeconds { continue }
+            todayEndSentAt[key] = now
             plugins.sendTodayEvent(kind: "dayEnded",
                                    payload: Self.todayEndedPayload(item.day, reason: item.reason, limitHours: settings.todayHourLimit))
         }
-        do {
-            try TodayStore.saveEnded([], root: paths.root)
-        } catch {
-            todayLog.error("Could not remove the told ended days: \(error.localizedDescription, privacy: .public)")
+    }
+
+    /// `today.endsReceived {dayKeys}`: the plugin saved these ended days; they leave the list and
+    /// `today-ended.json`. A key that isn't waiting is ignored.
+    private func todayEndsReceived(_ fields: [String: JSONValue]) -> JSONValue {
+        guard case .array(let list)? = fields["dayKeys"] else {
+            return .object(["ok": .bool(false), "error": .string("dayKeys must be a list of day keys")])
         }
+        let keys = Set(list.prefix(100).compactMap { value -> String? in
+            if case .string(let key) = value { return key }
+            return nil
+        })
+        let before = todayPendingEnds.count
+        todayPendingEnds.removeAll { keys.contains($0.day.dayKey) }
+        todayEndSentAt = todayEndSentAt.filter { entry in !keys.contains(String(entry.key.prefix { $0 != " " })) }
+        let removed = before - todayPendingEnds.count
+        if removed > 0 {
+            do {
+                try TodayStore.saveEnded(todayPendingEnds, root: paths.root)
+            } catch {
+                todayLog.error("Could not remove the acknowledged ended days: \(error.localizedDescription, privacy: .public)")
+            }
+            todayLog.info("Ended days acknowledged: \(removed, privacy: .public)")
+        }
+        return .object(["ok": .bool(true), "removed": .number(Double(removed))])
     }
 
     /// Every 30 s (with the leave machine's tick): the 04:00 boundary, active time (only while
@@ -318,7 +367,8 @@ extension AppState {
     /// Everything the plugin sends is checked here; answers are `{ok: true, …}` or `{ok: false, error}`.
     func answerTodayRequest(pluginID: String, name: String, fields: [String: JSONValue]) async -> JSONValue {
         func refuse(_ why: String) -> JSONValue { .object(["ok": .bool(false), "error": .string(why)]) }
-        deliverPendingTodayEnd()
+        // Not from inside the acknowledgement itself.
+        if name != "today.endsReceived" { deliverPendingTodayEnd() }
         switch name {
         case "today.facts":
             guard case .object(var facts) = todayFacts() else { return refuse("no facts") }
@@ -340,7 +390,7 @@ extension AppState {
         case "today.endDay":
             guard today != nil else { return refuse("no day is running") }
             todayEnd(reason: "owner")
-            return .object(["ok": .bool(true)])
+            return today == nil ? .object(["ok": .bool(true)]) : refuse("the day couldn't be ended: its end couldn't be kept")
         case "today.reportConnectors":
             guard case .array(let list)? = fields["connectors"] else { return refuse("connectors must be a list of {name, url}") }
             let given: [(name: String, url: String)] = list.prefix(500).compactMap { entry in
@@ -352,6 +402,8 @@ extension AppState {
             return .object(["ok": .bool(true), "kept": .number(Double(todayReportedConnectors.count))])
         case "today.closeTopic":
             return await todayCloseTopic(fields)
+        case "today.endsReceived":
+            return todayEndsReceived(fields)
         default:
             return refuse("unknown request")
         }
@@ -466,21 +518,43 @@ extension AppState {
 
 /// The checkbox model behind Settings → General → Today → "Connectors": the same rows and patterns
 /// as Edit Space's (`TopicConnectorChecklist`), over what the plugin reported for Today's account.
+/// The free text is a draft until committed (the field loses focus, or Settings closes): a
+/// half-typed pattern such as `https://*` is never live. A checkbox saves at once, with the
+/// committed free text.
 struct TodayConnectorChecklist: Equatable {
     static let hint = "Open Today once to list its connectors."
     var base: TopicConnectorChecklist
+    /// The free text as last committed: what `patterns` stores.
+    var committedFreeText: String
+
+    init(base: TopicConnectorChecklist) {
+        self.base = base
+        committedFreeText = base.freeText
+    }
 
     var showsHint: Bool { base.showsHint }
     var rows: [TopicConnectorChecklist.Row] { get { base.rows } set { base.rows = newValue } }
+    /// The field's text (the draft).
     var freeText: String { get { base.freeText } set { base.freeText = newValue } }
-    var patterns: [String] { base.patterns }
+    /// What is stored: the checked rows' URLs, then the committed free text's patterns.
+    var patterns: [String] {
+        var committed = base
+        committed.freeText = committedFreeText
+        return committed.patterns
+    }
     mutating func setChecked(_ url: String, _ checked: Bool) { base.setChecked(url, checked) }
+    /// The draft becomes what is stored.
+    mutating func commitFreeText() { committedFreeText = base.freeText }
 }
 
 extension AppState {
-    func todayConnectorChecklist() -> TodayConnectorChecklist {
-        TodayConnectorChecklist(base: TopicConnectorChecklist(
+    /// The checklist from what is stored; `keepingDraftOf` keeps an uncommitted draft of the field
+    /// (the list is rebuilt when Today reports its connectors).
+    func todayConnectorChecklist(keepingDraftOf old: TodayConnectorChecklist? = nil) -> TodayConnectorChecklist {
+        var list = TodayConnectorChecklist(base: TopicConnectorChecklist(
             reported: todayReportedConnectors.map { ($0.name, $0.url) }, stored: settings.todayConnectors))
+        if let old, old.freeText != old.committedFreeText { list.freeText = old.freeText }
+        return list
     }
 
     /// The checked URLs, then the free text's patterns, through `updateSettings`.

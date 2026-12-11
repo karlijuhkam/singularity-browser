@@ -69,6 +69,28 @@ extension AppTests {
         #expect(content.title == "Nothing next. Ask Today.")
     }
 
+    /// I-4: the owner ends the day without the model: End Day on the Now line's menu and in the
+    /// palette (only while a day runs). The end waits for a plugin as any other.
+    @Test func ownerEndsTheDay() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        var ended: [JSONValue] = []
+        f.state.plugins.todayEventSink = { kind, payload in if kind == "dayEnded" { ended.append(payload) } }
+        #expect(!PaletteResults.items(for: "", mode: .newTab, state: f.state).contains { $0.id == "cmd-today-end-day" })
+        f.state.todayStart(plan: [TodayItem(kind: .line, title: "A")], current: 0)
+        let item = try #require(PaletteResults.items(for: "", mode: .newTab, state: f.state).first { $0.id == "cmd-today-end-day" })
+        #expect(item.title == "End Day")
+        TodayNowLine.endDay(f.state)
+        #expect(f.state.today == nil)
+        #expect(ended.count == 1)
+        if case .object(let o)? = ended.first { #expect(o["reason"] == .string("owner")) } else { Issue.record("no dayEnded") }
+        // Through the palette's item too.
+        f.state.todayStart(plan: [TodayItem(kind: .line, title: "B")], current: 0)
+        let again = try #require(PaletteResults.items(for: "", mode: .newTab, state: f.state).first { $0.id == "cmd-today-end-day" })
+        PaletteResults.perform(again, mode: .newTab, state: f.state)
+        #expect(f.state.today == nil)
+    }
+
     @Test func clickingTitleGoes() async throws {
         let f = try await make()
         defer { finish(f) }

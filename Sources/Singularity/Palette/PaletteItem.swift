@@ -341,6 +341,10 @@ enum PaletteResults {
         items.append(command("new-window", "New Window", "macwindow.badge.plus") { state.newWindow() })
         items.append(command("private-window", "New Private Window", "eye.slash") { state.openPrivateWindow() })
         items.append(command("today-note", "Today's Note", "calendar") { state.openTodayNote() })
+        if state.today != nil {
+            // The owner ends the day without Today's model (also on the Now line's context menu).
+            items.append(command("today-end-day", "End Day", "moon") { TodayNowLine.endDay(state) })
+        }
         items.append(command("open-file", "Open Markdown File…", "doc.text") { state.openMarkdownFilePanel() })
         for launcher in state.launchers {
             items.append(command("launcher-\(launcher.id)", "New \(launcher.displayName) Terminal", "terminal") {

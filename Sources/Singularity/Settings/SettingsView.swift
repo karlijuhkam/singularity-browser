@@ -163,6 +163,8 @@ private struct ThreadsSettingsSection: View {
 private struct TodaySettingsSection: View {
     @Environment(AppState.self) private var state
     @State private var connectors = TodayConnectorChecklist(base: TopicConnectorChecklist(reported: [], stored: []))
+    /// The free-text field has the keyboard; losing it commits the draft.
+    @FocusState private var editingPatterns: Bool
 
     var body: some View {
         Section("Today") {
@@ -200,14 +202,22 @@ private struct TodaySettingsSection: View {
                     .font(.system(.body, design: .monospaced))
                     .frame(height: 48)
                     .overlay(RoundedRectangle(cornerRadius: 4).stroke(.quaternary))
+                    .focused($editingPatterns)
                 Text("Others: one connector server URL pattern per line, for example https://mcp.slack.com/*")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
         .onAppear { connectors = state.todayConnectorChecklist() }
-        .onChange(of: state.todayReportedConnectors) { _, _ in connectors = state.todayConnectorChecklist() }
-        .onChange(of: connectors) { _, list in state.setTodayConnectors(list) }
+        .onChange(of: state.todayReportedConnectors) { _, _ in connectors = state.todayConnectorChecklist(keepingDraftOf: connectors) }
+        // A checkbox saves at once; the free text only once committed (never per keystroke).
+        .onChange(of: connectors.rows) { _, _ in state.setTodayConnectors(connectors) }
+        .onChange(of: connectors.committedFreeText) { _, _ in state.setTodayConnectors(connectors) }
+        .onChange(of: editingPatterns) { _, editing in if !editing { connectors.commitFreeText() } }
+        .onDisappear {
+            connectors.commitFreeText()
+            state.setTodayConnectors(connectors)
+        }
     }
 }
 
