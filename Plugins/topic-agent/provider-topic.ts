@@ -9,6 +9,8 @@
 //   the app sets CLAUDE_CONFIG_DIR to the Space's account folder (or removes it for the default
 //   account), starts it in the topic folder's project, refuses a 7th, and the door knows every
 //   process under it as that topic's caller. Of the environment only the SDK's own three names go.
+//   Today's run (provider-today.ts) is the same TopicRun with no `topicID`: spawned untagged (the
+//   personal account), with its own options (`sdkOptionsFor`) and decisions (`decide`).
 // - What the program may load (spec "What the topic agent may load"; Task 1's spike, spike-result.md):
 //   - `settingSources: ["user"]`: the account's CLAUDE.md and skills (and its settings);
 //   - `settings.disableAllHooks`: none of the account's hooks run;
@@ -466,8 +468,8 @@ export function toolLine(toolName: string): string {
 /** What `singularity.browser.server()` answers. */
 export type BrowserServer = { command: string; args: string[]; env: Record<string, string> };
 
-/** The connector URL patterns the owner chose for the Space (topic.context's `connectors`); http(s) only. */
-function connectorURLs(connectors: unknown): string[] {
+/** The connector URL patterns the owner chose (topic.context's or today.state's `connectors`); http(s) only. */
+export function connectorURLs(connectors: unknown): string[] {
   if (!Array.isArray(connectors)) return [];
   return connectors.filter((u): u is string => typeof u === "string" && /^https?:\/\/\S+$/.test(u) && u.length <= 2000);
 }
@@ -561,7 +563,8 @@ export type SpawnedProgram = {
   kill(signal?: string): boolean;
   on(event: "exit" | "error", listener: (...args: any[]) => void): unknown;
 };
-export type TopicSpawn = (program: string, args: string[], options: { env: Record<string, string>; topic: string }) => SpawnedProgram;
+/** `topic` tags a topic's program (the app gives it the Space's account); Today's run has none (the personal account). */
+export type TopicSpawn = (program: string, args: string[], options: { env: Record<string, string>; topic?: string }) => SpawnedProgram;
 
 type Query = AsyncIterable<any> & {
   initializationResult(): Promise<any>;
@@ -586,18 +589,21 @@ export type RunDependencies = {
   log?: (...values: unknown[]) => void;
 };
 
+export type ToolVerdict = "allow" | "card" | "deny";
+
 export type RunOptions = {
-  topicID: string;
-  connectors: unknown;
-  cwd?: string;
-  browser: BrowserServer;
+  /** The topic whose program this is: passed as `topic` to spawn. Unset for Today (untagged: the personal account). */
+  topicID?: string;
+  /** The SDK options, without canUseTool and spawnClaudeCodeProcess (the run adds those): `sdkOptions` for a topic, `todayOptions` for Today. */
+  sdkOptionsFor: () => Record<string, any>;
+  /** The session the options resume, if any (how a failed resume is told apart). */
   resume?: string;
-  /** The project's instructions and memory for the system prompt (`projectPrompt`), or "". */
-  projectPrompt?: string;
   /** Puts a card in front of the owner; resolves true only for Allow. Must resolve false on `signal`. */
   askOwner: (card: { tool: string; server: string; summary: string; input: string }, signal: AbortSignal | undefined) => Promise<boolean>;
-  /** What the decision needs now: the chosen connectors' server names and the readable folders. */
-  scope: () => ToolScope;
+  /** What the decision needs now: the chosen connectors' server names and the readable folders (topics: `toolDecision`). */
+  scope?: () => ToolScope;
+  /** Decides a call instead of `toolDecision` (Today: `todayDecision`). */
+  decide?: (toolName: string, input: Record<string, unknown>) => Promise<ToolVerdict>;
 };
 
 function errorText(error: unknown): string {
@@ -738,10 +744,7 @@ export class TopicRun {
   }
 
   #sdkOptions(): Record<string, unknown> {
-    const options = sdkOptions({
-      connectors: this.options.connectors, cwd: this.options.cwd, browser: this.options.browser,
-      resume: this.options.resume, projectPrompt: this.options.projectPrompt,
-    });
+    const options: Record<string, unknown> = { ...this.options.sdkOptionsFor() };
     options.canUseTool = (toolName: string, input: Record<string, unknown>, context: { signal?: AbortSignal }) =>
       this.#canUseTool(toolName, input, context?.signal);
     options.spawnClaudeCodeProcess = (o: { args: string[]; env: Record<string, string | undefined>; signal?: AbortSignal }) => this.#spawn(o);
@@ -752,15 +755,17 @@ export class TopicRun {
     if (typeof toolName !== "string" || input === null || typeof input !== "object") {
       return { behavior: "deny" as const, message: "The topic agent can't use that." };
     }
-    let decision: Awaited<ReturnType<typeof toolDecision>> = "deny";
+    let decision: ToolVerdict = "deny";
     try {
-      decision = await toolDecision(toolName, input, this.options.scope());
+      decision = this.options.decide
+        ? await this.options.decide(toolName, input)
+        : await toolDecision(toolName, input, this.options.scope?.());
     } catch (error) {
       this.deps.log?.("couldn't judge a tool call: " + errorText(error));
     }
     if (decision === "allow") return { behavior: "allow" as const, updatedInput: input };
     if (decision === "deny" || this.#ended) {
-      return { behavior: "deny" as const, message: "The topic agent can't use " + cleanLine(toolName, 100) + "." };
+      return { behavior: "deny" as const, message: "This agent can't use " + cleanLine(toolName, 100) + "." };
     }
     const shown = permissionInput(input);
     if (shown === null) {
@@ -784,7 +789,8 @@ export class TopicRun {
   }
 
   #spawn(o: { args: string[]; env: Record<string, string | undefined>; signal?: AbortSignal }): SpawnedProgram {
-    const program = this.deps.spawn("claude", o.args, { env: programEnvironment(o.env ?? {}), topic: this.options.topicID });
+    const env = programEnvironment(o.env ?? {});
+    const program = this.deps.spawn("claude", o.args, this.options.topicID === undefined ? { env } : { env, topic: this.options.topicID });
     this.#program = program;
     if (this.#ended) program.kill("SIGTERM");
     program.on("error", (error: unknown) => {

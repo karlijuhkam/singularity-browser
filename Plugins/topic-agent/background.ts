@@ -104,6 +104,7 @@ import {
   projectPrompt,
   REFRESH_PROMPT,
   TERMINAL_PROMPT,
+  sdkOptions,
   TopicRun,
   type TopicSpawn,
 } from "./provider-topic.ts";
@@ -591,11 +592,8 @@ export function createTopicAgent(deps: Dependencies) {
       { spawn: deps.spawn, loadQuery: deps.loadQuery, log },
       {
         topicID: topic.id,
-        connectors: context.connectors,
-        cwd,
-        browser: ready.browser,
+        sdkOptionsFor: () => sdkOptions({ connectors: context.connectors, cwd, browser: ready.browser, resume, projectPrompt: project }),
         resume,
-        projectPrompt: project,
         askOwner: (card, signal) => askOwner(topic, current, card, signal),
         // Read when each call is judged: a discovery may finish later (discover{}).
         // `quiet`: a leave note, a refresh or a terminal turn runs with nobody watching; its door tools are narrowed.
