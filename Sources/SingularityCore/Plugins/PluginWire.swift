@@ -75,6 +75,11 @@ public enum PluginWire: Codable, Equatable, Sendable {
     /// `terminal` also carries `terminal` (the tab's id) and `state` (`done` or `needs_you`), from
     /// `terminal`; the other events carry neither key.
     case topicEvent(topic: String, kind: TopicEventKind, lastLook: Date?, terminal: TopicTerminalNote? = nil)
+    /// Something happened in the owner's day, for a plugin with `permissions.today`
+    /// (`singularity.today.onEvent`): `kind` is `dayStarted`, `currentChanged`, `advanced`, `limit`,
+    /// `over` or `dayEnded`; `payload` holds the event's own fields. One-way. On the line:
+    /// `{"kind":"todayEvent","event":"limit","payload":{"activeMinutes":240}}`.
+    case todayEvent(kind: String, payload: JSONValue)
 
     // Plugin to app
     case reply(requestID: Int, payload: JSONValue)
@@ -197,6 +202,9 @@ public enum PluginWire: Codable, Equatable, Sendable {
                                kind: kind,
                                lastLook: try look.map { try Date($0, strategy: .iso8601) },
                                terminal: note)
+        case "todayEvent":
+            self = .todayEvent(kind: try c.decode(String.self, forKey: .event),
+                               payload: try c.decodeIfPresent(JSONValue.self, forKey: .payload) ?? .object([:]))
         case "frontRequest":
             self = .frontRequest(requestID: try c.decode(Int.self, forKey: .requestID))
         case "browserServerRequest":
@@ -310,6 +318,10 @@ public enum PluginWire: Codable, Equatable, Sendable {
                 try c.encode(terminal.tabID, forKey: .terminal)
                 try c.encode(terminal.state, forKey: .state)
             }
+        case let .todayEvent(kind, payload):
+            try c.encode("todayEvent", forKey: .kind)
+            try c.encode(kind, forKey: .event)
+            try c.encode(payload, forKey: .payload)
         case let .frontRequest(requestID):
             try c.encode("frontRequest", forKey: .kind)
             try c.encode(requestID, forKey: .requestID)

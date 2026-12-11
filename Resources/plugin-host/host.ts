@@ -41,6 +41,9 @@
 //                                                                                (needs permissions.topics: the owner left a topic
 //                                                                                 or came back to it, or a topic terminal finished
 //                                                                                 or needs the owner; a hint, no reply)
+//                   {"kind":"todayEvent","event":"dayStarted"|"currentChanged"|"advanced"|"limit"|"over"|"dayEnded",
+//                    "payload":{…}}                                              (needs permissions.today: the owner's day moved on;
+//                                                                                 a hint, no reply)
 //   plugin -> app   {"kind":"reply","requestID":1,"payload":…}
 //                   {"kind":"runCommand","callID":1,"command":"op","arguments":["item","list"]}
 //                   {"kind":"log","level":"info","message":"…"}
@@ -339,6 +342,20 @@ const storage = Object.freeze({
 //                           hint: nothing is answered.
 // All of it comes from pages, terminals and the account: untrusted text, to be drawn as text only.
 //
+// A plugin with permissions.today (which needs topics) may also lead the owner's day with
+// singularity.today (every call resolves with { ok: true, … } or { ok: false, error }; the app
+// answers each with an appRequest named "today.<name>"):
+//   facts()               → { ok, … }: the day's facts (the owner's open topics and threads), by the app.
+//   state()               → { ok, … }: the plan, the current item and the active minutes so far.
+//   setPlan(items, current) → { ok }: items is [{ kind: "topic", topicID } | { kind: "line", title }],
+//                           current the id of the one to take now.
+//   advance()             → { ok }: on to the next item. endDay() → { ok }: the day ends.
+//   reportConnectors([{ name, url }]) → { ok, kept }: the connectors found for Today's account.
+//   closeTopic(topicID)   → { ok }: only from the panel page's Close button (the owner's click).
+//   onEvent(cb)           → cb({ kind, … }) for "dayStarted", "currentChanged" { itemID }, "advanced"
+//                           { itemID, by: "owner" | "today" }, "limit" { activeMinutes }, "over"
+//                           { activeMinutes } and "dayEnded" { dayKey, reason }. A hint: nothing is answered.
+//
 // Backpressure: the app sends at most about 1 MB of output that the plugin hasn't read yet. stdout
 // reports what its reader has taken (in _read), and the app reads the program further only then,
 // so a slow reader slows the program down instead of filling memory. The other way round there is
@@ -617,6 +634,64 @@ const topic = Object.freeze({
   },
 });
 
+const today = Object.freeze({
+  /** The day's facts. */
+  facts(): Promise<any> {
+    if (!reach.today) return Promise.resolve({ ok: false, error: "needs the today permission" });
+    return requestAppData("today.facts", {});
+  },
+
+  /** The plan, the current item and the active minutes. */
+  state(): Promise<any> {
+    if (!reach.today) return Promise.resolve({ ok: false, error: "needs the today permission" });
+    return requestAppData("today.state", {});
+  },
+
+  /** Sets the day's plan: `items` are `{ kind: "topic", topicID }` or `{ kind: "line", title }`. */
+  setPlan(items: unknown[], current?: string): Promise<any> {
+    if (!Array.isArray(items)) return Promise.reject(new TypeError("today.setPlan(items: object[], current?: string)"));
+    if (!reach.today) return Promise.resolve({ ok: false, error: "needs the today permission" });
+    return requestAppData("today.setPlan", { items, current: current ?? null });
+  },
+
+  /** On to the next item. */
+  advance(): Promise<any> {
+    if (!reach.today) return Promise.resolve({ ok: false, error: "needs the today permission" });
+    return requestAppData("today.advance", {});
+  },
+
+  /** Ends the day. */
+  endDay(): Promise<any> {
+    if (!reach.today) return Promise.resolve({ ok: false, error: "needs the today permission" });
+    return requestAppData("today.endDay", {});
+  },
+
+  /** The connectors found for Today's account: `[{ name, url }]`. */
+  reportConnectors(connectors: { name: string; url: string }[]): Promise<any> {
+    if (!Array.isArray(connectors)
+        || !connectors.every((c) => c && typeof c === "object" && typeof c.url === "string"
+          && (c.name === undefined || typeof c.name === "string"))) {
+      return Promise.reject(new TypeError("today.reportConnectors(connectors: { name: string, url: string }[])"));
+    }
+    if (!reach.today) return Promise.resolve({ ok: false, error: "needs the today permission" });
+    return requestAppData("today.reportConnectors", { connectors: connectors.map((c) => ({ name: c.name ?? "", url: c.url })) });
+  },
+
+  /** Closes a topic: only from the panel page's Close button (the owner's click); Today's `claude` has no tool for it. */
+  closeTopic(topicID: string): Promise<any> {
+    if (typeof topicID !== "string") return Promise.reject(new TypeError("today.closeTopic(topicID: string)"));
+    if (!reach.today) return Promise.resolve({ ok: false, error: "needs the today permission" });
+    return requestAppData("today.closeTopic", { topicID });
+  },
+
+  /** Called with `{ kind, … }` when the owner's day moves on. One-way: a hint, nothing is sent back. */
+  onEvent(handler: (event: { kind: string; [key: string]: unknown }) => void): void {
+    if (!reach.today) throw new Error("needs the today permission");
+    if (typeof handler !== "function") throw new TypeError("today.onEvent needs a function");
+    todayEventHandler = handler;
+  },
+});
+
 // ---- The `singularity` API --------------------------------------------------------------------
 
 type PageMessage = { tabID: string; frameHost: string; payload: unknown };
@@ -637,7 +712,7 @@ type FrontTab = {
 type BrowserServer = { command: string; args: string[]; env: Record<string, string> };
 
 // What the manifest grants, passed by the app as our third argument (a JSON object).
-let reach = { frontTab: false, browser: false, openTerminals: false, notifications: false, ask: false, topics: false };
+let reach = { frontTab: false, browser: false, openTerminals: false, notifications: false, ask: false, topics: false, today: false };
 try {
   reach = { ...reach, ...JSON.parse(process.argv[3] ?? "{}") };
 } catch {
@@ -662,6 +737,8 @@ type TopicEvent = {
   terminal?: { tabID: string; state: "done" | "needs_you" };
 };
 let topicEventHandler: ((event: TopicEvent) => void) | null = null;
+/** Something moved in the owner's day (`singularity.today.onEvent`): `kind` plus the event's own fields. */
+let todayEventHandler: ((event: { kind: string; [key: string]: unknown }) => void) | null = null;
 
 /** Asks the app for one of the small things a permission allows; resolves with `{ ok, error? }`. */
 function requestApp(name: "openTerminal" | "notify", payload: unknown): Promise<AppAnswer> {
@@ -766,6 +843,9 @@ const singularity = Object.freeze({
 
   /** A topic's stream page (needs permissions.topics): `singularity.topic.post(topicID, payload)`. */
   topic,
+
+  /** The owner's day (needs permissions.today); undefined for a plugin without it. */
+  today: reach.today ? today : undefined,
 
   /**
    * The tab in front of the main window (needs permissions.frontTab), or null when none may be
@@ -932,6 +1012,17 @@ function handleLine(line: string): void {
         topicEventHandler(event);
       } catch (error) {
         log("error", ["topic.onEvent handler threw: " + describeError(error)]);
+      }
+    });
+  } else if (message.kind === "todayEvent") {
+    // Like frontChanged: wait for the plugin's top-level code, so a handler registered there gets it.
+    void pluginLoaded.then(() => {
+      if (!todayEventHandler || typeof message.event !== "string") return;
+      const extra = message.payload && typeof message.payload === "object" && !Array.isArray(message.payload) ? message.payload : {};
+      try {
+        todayEventHandler({ ...extra, kind: message.event });
+      } catch (error) {
+        log("error", ["today.onEvent handler threw: " + describeError(error)]);
       }
     });
   } else if (message.kind === "ask") {

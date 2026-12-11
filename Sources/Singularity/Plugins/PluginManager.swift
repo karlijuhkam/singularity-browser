@@ -161,6 +161,11 @@ final class PluginManager {
     /// Answers a `topic.*` request once the plugin's `topics` was checked (plugin id, name, the
     /// request's fields). Set by `AppState`.
     @ObservationIgnored var topicRequestHandler: ((String, String, [String: JSONValue]) async -> JSONValue)?
+    /// Answers a `today.*` request once the plugin's `today` was checked (plugin id, name, the
+    /// request's fields). Set by `AppState`; with none set the answer is "Today is not available".
+    @ObservationIgnored var todayRequestHandler: ((String, String, [String: JSONValue]) async -> JSONValue)?
+    /// Tests: receives what `sendTodayEvent` would send, instead of the plugins, when set.
+    @ObservationIgnored var todayEventSink: ((String, JSONValue) -> Void)?
     /// The last card per tab, per plugin: one a second (`singularity.topic.card`). Dropped when the
     /// plugin stops.
     @ObservationIgnored private var topicCardMemos: [String: TopicCards.CardMemo] = [:]
@@ -455,15 +460,17 @@ final class PluginManager {
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, let supervisor, self.supervisors[id] === supervisor else { return }
-                    guard name.hasPrefix("topic.") else {
+                    guard name.hasPrefix("topic.") || name.hasPrefix("today.") else {
                         supervisor.send(.reply(requestID: requestID, payload: self.answerAppRequest(pluginID: id, name: name, payload: payload)))
                         return
                     }
-                    // A topic's card waits for a page's snapshot: answered when that is done,
-                    // and only to the background that asked.
+                    // A topic's card waits for a page's snapshot (Today's facts for the app's
+                    // answer): answered when that is done, and only to the background that asked.
                     Task { @MainActor [weak self, weak supervisor] in
                         guard let self else { return }
-                        let answer = await self.answerTopicRequest(pluginID: id, name: name, payload: payload)
+                        let answer = name.hasPrefix("today.")
+                            ? await self.answerTodayRequest(pluginID: id, name: name, payload: payload)
+                            : await self.answerTopicRequest(pluginID: id, name: name, payload: payload)
                         guard let supervisor, self.supervisors[id] === supervisor else { return }
                         supervisor.send(.reply(requestID: requestID, payload: answer))
                     }
@@ -612,6 +619,39 @@ final class PluginManager {
         // Checked again after any wait: a plugin that stopped or lost `topics` meanwhile gets nothing.
         guard self.plugin(id)?.status == .approved, topicsApproved(id) else { return refuse("needs the topics permission") }
         return answer
+    }
+
+    /// Answers `singularity.today.*` (`name` "today.facts", "today.state", "today.setPlan",
+    /// "today.advance", "today.endDay", "today.reportConnectors", "today.closeTopic") for the running
+    /// plugin `id`. Refused unless the plugin is approved with `today` (manifest and approval, read
+    /// here whatever host.ts thought); the rest is the app's (`todayRequestHandler`).
+    func answerTodayRequest(pluginID id: String, name: String, payload: JSONValue) async -> JSONValue {
+        func refuse(_ why: String) -> JSONValue { .object(["ok": .bool(false), "error": .string(why)]) }
+        guard let plugin = plugin(id), plugin.status == .approved, plugin.validManifest != nil,
+              case .object(let fields) = payload else { return refuse("not allowed") }
+        guard todayApproved(id) else { return refuse("needs the today permission") }
+        guard let handler = todayRequestHandler else { return refuse("Today is not available") }
+        let answer = await handler(id, name, fields)
+        // Checked again after any wait: a plugin that stopped or lost `today` meanwhile gets nothing.
+        guard self.plugin(id)?.status == .approved, todayApproved(id) else { return refuse("needs the today permission") }
+        return answer
+    }
+
+    /// Plugins that get Today's events: approved with `today` and running.
+    func pluginsWithToday() -> [String] {
+        plugins.map(\.id).filter { todayApproved($0) && plugin($0)?.status == .approved && supervisors[$0]?.state == .running }
+    }
+
+    /// `singularity.today.onEvent`: to every running, approved plugin with `today`; one-way.
+    func sendTodayEvent(kind: String, payload: JSONValue) {
+        if let todayEventSink {
+            todayEventSink(kind, payload)
+            return
+        }
+        let message = PluginWire.todayEvent(kind: kind, payload: payload)
+        for id in pluginsWithToday() {
+            supervisors[id]?.send(message)
+        }
     }
 
     /// The page the plugin shows for `topic` (`onTopicPost`'s rule: an existing host only; this
