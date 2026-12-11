@@ -32,7 +32,7 @@ struct TodayCurrentWatch {
 ///
 /// Events go out through `PluginManager.sendTodayEvent`: `dayStarted {dayKey}`, `currentChanged
 /// {itemID}`, `advanced {itemID, nextItemID, by}`, `limit` / `over {activeMinutes}`, `dayEnded
-/// {dayKey, reason}`. With no plugin running they go nowhere: the Now line still works.
+/// {dayKey, reason, day}`. With no plugin running they go nowhere: the Now line still works.
 /// Logs carry kinds, ids and counts, never titles or facts.
 extension AppState {
     static let todayTickSeconds: TimeInterval = 30
@@ -103,7 +103,7 @@ extension AppState {
         }
         inbox.onChange()
         todayLog.info("Day ended (\(reason, privacy: .public)): \(release.count, privacy: .public) held banners posted")
-        plugins.sendTodayEvent(kind: "dayEnded", payload: .object(["dayKey": .string(day.dayKey), "reason": .string(reason)]))
+        plugins.sendTodayEvent(kind: "dayEnded", payload: Self.todayEndedPayload(day, reason: reason, limitHours: settings.todayHourLimit))
     }
 
     /// The owner's click on the Now line's name: shows the current topic in the front window (the
@@ -112,6 +112,13 @@ extension AppState {
         guard case .topic(let id)? = todayCurrentItem?.kind, topicProgramContext(id) != nil else { return }
         closeWelcome()
         enterTopic(id, in: nil)
+    }
+
+    /// `dayEnded`'s payload: the key, why, and the ended day itself (as `today.state` gave it), since
+    /// `today` is nil by the time the plugin writes the diary's end.
+    private static func todayEndedPayload(_ day: TodayDay, reason: String, limitHours: Double) -> JSONValue {
+        .object(["dayKey": .string(day.dayKey), "reason": .string(reason),
+                 "day": TodayFacts.dayJSON(day, limitHours: limitHours)])
     }
 
     /// The new plan with the ids and done marks of the old items it repeats.
@@ -152,7 +159,7 @@ extension AppState {
             // Nothing is held in a fresh inbox, so there is nothing to post; only the file goes.
             todayFileDirty = true
             scheduleSave()
-            todayPendingEnd = .object(["dayKey": .string(saved.dayKey), "reason": .string("launch")])
+            todayPendingEnd = Self.todayEndedPayload(saved, reason: "launch", limitHours: settings.todayHourLimit)
             todayLog.info("A day from an earlier launch ended")
         } else {
             today = saved

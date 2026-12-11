@@ -31,6 +31,14 @@ extension AppTests {
         var events: [(kind: String, payload: JSONValue)] = []
         func kinds() -> [String] { events.map(\.kind) }
         func of(_ kind: String) -> [JSONValue] { events.filter { $0.kind == kind }.map(\.payload) }
+        /// `dayEnded`'s key and reason (its `day` is checked on its own).
+        func ended() -> [JSONValue] {
+            of("dayEnded").map { payload in
+                guard case .object(var o) = payload else { return payload }
+                o["day"] = nil
+                return .object(o)
+            }
+        }
     }
 
     struct Fixture {
@@ -176,9 +184,15 @@ extension AppTests {
         defer { finish(f) }
         f.state.plugins.todayEventSink = nil   // no plugin runs: events go nowhere
         f.state.todayStart(plan: [TodayItem(kind: .line, title: "One"), TodayItem(kind: .line, title: "Two")], current: 0)
+        // A running day is kept in today.json (across a quit).
+        f.state.flushSaves()
+        #expect(TodayStore.load(root: f.root) == f.state.today)
         let first = try #require(f.state.today?.items.first?.id)
         f.state.todayAdvance(by: .owner)
         #expect(f.state.today?.items.first(where: { $0.id == first })?.doneAt != nil)
+        f.state.flushSaves()
+        #expect(TodayStore.load(root: f.root)?.items.first?.doneAt != nil)
+        #expect(TodayStore.load(root: f.root)?.current == 1)
         #expect(f.state.todayCurrentItem?.title == "Two")
         f.state.todayAdvance(by: .owner)
         #expect(f.state.todayCurrentItem == nil)
@@ -240,10 +254,18 @@ extension AppTests {
         f.log.now = Self.utc.date(from: DateComponents(year: 2027, month: 1, day: 16, hour: 3, minute: 59))!
         f.state.todayTick()
         #expect(f.state.today != nil)
+        f.state.flushSaves()
+        #expect(TodayStore.load(root: f.root) == f.state.today)
         f.log.now = f.log.now.addingTimeInterval(90)
         f.state.todayTick()
         #expect(f.state.today == nil)
-        #expect(f.log.of("dayEnded") == [.object(["dayKey": .string("2027-01-15"), "reason": .string("boundary")])])
+        #expect(f.log.ended() == [.object(["dayKey": .string("2027-01-15"), "reason": .string("boundary")])])
+        // The ended day goes with the event: the plugin writes the diary's end from it.
+        guard case .object(let ended)? = f.log.of("dayEnded").first, case .object(let day)? = ended["day"] else {
+            Issue.record("no day in dayEnded"); return
+        }
+        #expect(day["key"] == .string("2027-01-15"))
+        #expect(day["current"] == .number(0))
         f.state.flushSaves()
         #expect(TodayStore.load(root: f.root) == nil)
     }
@@ -266,7 +288,10 @@ extension AppTests {
         state.todayTick()
         #expect(events.count == 1)
         #expect(events.first?.0 == "dayEnded")
-        #expect(events.first?.1 == .object(["dayKey": .string("2020-01-01"), "reason": .string("launch")]))
+        guard case .object(var launchEnd)? = events.first?.1 else { Issue.record("no payload"); return }
+        guard case .object(let oldDay)? = launchEnd.removeValue(forKey: "day") else { Issue.record("no day"); return }
+        #expect(launchEnd == ["dayKey": .string("2020-01-01"), "reason": .string("launch")])
+        #expect(oldDay["key"] == .string("2020-01-01"))
         TestAppState.shutDown(state)
 
         // Today's day, saved, comes back as it was.
@@ -300,7 +325,26 @@ extension AppTests {
         await notifier.settle()
         #expect(backend.posted.map(\.id) == [entry.id.uuidString])
         #expect(backend.badges.last == "1")
-        #expect(f.log.of("dayEnded") == [.object(["dayKey": .string("2027-01-15"), "reason": .string("owner")])])
+        #expect(f.log.ended() == [.object(["dayKey": .string("2027-01-15"), "reason": .string("owner")])])
+    }
+
+    /// The Dock count follows the hold rule as the day starts, moves on and ends.
+    @Test func dockCountFollowsTheDay() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        let backend = InboxNotifierTests.FakeBackend()
+        backend.status = .allowed
+        let notifier = InboxNotifier(onOpen: { _ in }, backend: backend)
+        f.state.installNotifier(notifier)
+        f.state.inbox.terminalSignal(record(.done), tabID: f.looseTerm, spaceID: f.workID, foregroundProgram: "claude")
+        await notifier.settle()
+        #expect(backend.badges.last == "1")
+        f.state.todayStart(plan: [TodayItem(kind: .topic(f.alpha), title: "Alpha topic")], current: 0)
+        await notifier.settle()
+        #expect((backend.badges.last ?? nil) == nil)
+        f.state.todayEnd(reason: "owner")
+        await notifier.settle()
+        #expect(backend.badges.last == "1")
     }
 
     // MARK: - The current item
@@ -407,7 +451,7 @@ extension AppTests {
         let ended = await request(f, "today.endDay")
         #expect(ended["ok"] == .bool(true))
         #expect(f.state.today == nil)
-        #expect(f.log.of("dayEnded").first == .object(["dayKey": .string("2027-01-15"), "reason": .string("owner")]))
+        #expect(f.log.ended().first == .object(["dayKey": .string("2027-01-15"), "reason": .string("owner")]))
         #expect(await request(f, "today.nope")["ok"] == .bool(false))
     }
 

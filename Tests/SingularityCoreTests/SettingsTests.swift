@@ -31,6 +31,24 @@ import Testing
         #expect(unknown.searchEngine == .duckDuckGo)
     }
 
+    @Test func todaySettings() throws {
+        func decode(_ json: String) throws -> AppSettings { try JSONDecoder().decode(AppSettings.self, from: Data(json.utf8)) }
+        #expect(try decode("{}").todayHourLimit == 4)
+        #expect(try decode("{}").todayConnectors == [])
+        #expect(try decode(#"{"todayHourLimit": 6.5, "todayConnectors": ["https://a.example/mcp"]}"#).todayHourLimit == 6.5)
+        #expect(try decode(#"{"todayConnectors": ["https://a.example/mcp"]}"#).todayConnectors == ["https://a.example/mcp"])
+        // A wrong type falls back; a limit out of range is held to 1…12.
+        #expect(try decode(#"{"todayHourLimit": "four", "todayConnectors": "x"}"#).todayHourLimit == 4)
+        #expect(try decode(#"{"todayConnectors": "x"}"#).todayConnectors == [])
+        #expect(try decode(#"{"todayHourLimit": 0}"#).todayHourLimit == 1)
+        #expect(try decode(#"{"todayHourLimit": 40}"#).todayHourLimit == 12)
+        var settings = AppSettings()
+        settings.todayHourLimit = 5
+        settings.todayConnectors = ["https://b.example/*"]
+        let back = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
+        #expect(back.todayHourLimit == 5 && back.todayConnectors == ["https://b.example/*"])
+    }
+
     @Test func checksForUpdatesSetting() throws {
         func decode(_ json: String) throws -> AppSettings { try JSONDecoder().decode(AppSettings.self, from: Data(json.utf8)) }
         #expect(try decode("{}").checksForUpdates)
