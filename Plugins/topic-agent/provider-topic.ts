@@ -512,14 +512,17 @@ function doorServer(browser: BrowserServer) {
 /**
  * The options of the connector discovery (R-32): the account's settings, every https connector
  * allowed, the door (so the allow-list works at all), no tools, no hooks, and every call denied.
+ * Today's discovery passes its own in-process server as `mcpServers` instead of the door (Today has
+ * no door); no turn is ever sent, so none of its tools runs.
  */
-export function discoveryOptions(topic: { cwd?: string; browser: BrowserServer }): Record<string, any> {
+export function discoveryOptions(topic: { cwd?: string; browser?: BrowserServer; mcpServers?: Record<string, unknown> }): Record<string, any> {
+  const servers: Record<string, unknown> = topic.mcpServers ?? (topic.browser ? { singularity: doorServer(topic.browser) } : {});
   const options: Record<string, any> = {
     pathToClaudeCodeExecutable: "claude",
     settingSources: ["user"],
     tools: [],
-    mcpServers: { singularity: doorServer(topic.browser) },
-    settings: { disableAllHooks: true, allowedMcpServers: [{ serverName: "singularity" }, { serverUrl: "https://*" }] },
+    mcpServers: servers,
+    settings: { disableAllHooks: true, allowedMcpServers: [...Object.keys(servers).map((name) => ({ serverName: name })), { serverUrl: "https://*" }] },
     permissionMode: "default",
     canUseTool: async () => ({ behavior: "deny", message: "Nothing runs here." }),
   };
@@ -990,7 +993,7 @@ const DISCOVERY_LIMIT_MS = 30_000;
  */
 export async function discoverConnectors(
   deps: RunDependencies,
-  topic: { topicID: string; cwd?: string; browser: BrowserServer },
+  topic: { topicID?: string; cwd?: string; browser?: BrowserServer; mcpServers?: Record<string, unknown> },
 ): Promise<{ connectors: { name: string; url: string }[] | null; exited: Promise<void> }> {
   let program: SpawnedProgram | null = null;
   let exited: Promise<void> = Promise.resolve();
@@ -1001,7 +1004,9 @@ export async function discoverConnectors(
     const run = await deps.loadQuery();
     const options = discoveryOptions(topic);
     options.spawnClaudeCodeProcess = (o: { args: string[]; env: Record<string, string | undefined>; signal?: AbortSignal }) => {
-      const started = deps.spawn("claude", o.args, { env: programEnvironment(o.env ?? {}), topic: topic.topicID });
+      // Untagged without a topic (Today's: the personal account).
+      const env = programEnvironment(o.env ?? {});
+      const started = deps.spawn("claude", o.args, topic.topicID === undefined ? { env } : { env, topic: topic.topicID });
       program = started;
       exited = new Promise((resolve) => started.on("exit", () => resolve()));
       started.on("error", () => {});

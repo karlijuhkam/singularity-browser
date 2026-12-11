@@ -3,8 +3,10 @@
 //   Vendor/bun/bun test Tests/plugins/topic-agent-today.test.ts
 // The real `claude` is never run: the SDK's query() is a small fake that starts the "program"
 // through the options' spawnClaudeCodeProcess and asks canUseTool, as the real SDK would.
-import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { plugin } from "bun";
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   TODAY_SYSTEM_PROMPT,
@@ -292,4 +294,308 @@ test("the server is singularity_today: a server named today gets nothing", async
   expect(await todayDecision("mcp__today__facts", {}, scope())).toBe("card");
   expect(await todayDecision("mcp__today__set_plan", {}, scope())).toBe("card");
   expect(await todayDecision("mcp__today__end_day", {}, scope())).toBe("card");
+});
+
+
+// ==== Today's conversation (today.ts, Task 10) ==========================================================
+
+// background.ts imports the API as the module "singularity", which only the plugin host defines.
+plugin({
+  name: "singularity",
+  setup(build) {
+    build.module("singularity", () => ({
+      exports: {
+        singularity: {
+          onPageMessage() {},
+          spawn() {
+            throw new Error("not in tests");
+          },
+          panel: { post() {} },
+          storage: { get: async () => undefined, set: async () => {}, delete: async () => false },
+          log() {},
+        },
+      },
+      loader: "object",
+    }));
+  },
+});
+const { routePageMessage } = await import("../../Plugins/topic-agent/background.ts");
+const { createToday, MORNING_PROMPT, CURRENT_PROMPT, LIMIT_PROMPT } = await import("../../Plugins/topic-agent/today.ts");
+const { FakeProgram } = await import("./assistant/fake-claude.ts");
+const { helloTurn, initializeResponse, result, resultOnlyTurn } = await import("./assistant/recording.ts");
+const { fakeQuery: sdkQuery, seenOptions } = await import("./topic-agent/fake-sdk.ts");
+
+type TLine = Record<string, any>;
+type TScript = (program: InstanceType<typeof FakeProgram>, line: TLine) => void;
+const SB_CONNECTOR = { name: "claude.ai Second Brain", status: "connected", scope: "claudeai", config: { type: "claudeai-proxy", url: "https://sb.example/mcp" } };
+const TOPIC_X = "33333333-3333-4333-8333-333333333333";
+const sleepMs = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const isQuietLine = (program: InstanceType<typeof FakeProgram>) => {
+  const last = program.received.filter((l) => l.type === "user").at(-1);
+  return typeof last?.message?.content === "string" && last.message.content.startsWith("[Singularity:");
+};
+const userLines = (program: InstanceType<typeof FakeProgram>) =>
+  program.received.filter((l) => l.type === "user").map((l) => l.message.content);
+
+/** A program that answers initialize, mcp_status and interrupt, and plays `turn` per user message. */
+function todayChat(turn?: (program: InstanceType<typeof FakeProgram>, n: number) => void): TScript {
+  return (program, line) => {
+    if (line.type === "control_request") {
+      const subtype = line.request?.subtype;
+      if (subtype === "initialize") program.answer(line, initializeResponse);
+      else if (subtype === "mcp_status") program.answer(line, { mcpServers: [SB_CONNECTOR] });
+      else if (subtype === "interrupt") {
+        program.answer(line);
+        program.say(result("sess-today", { subtype: "error_during_execution", is_error: false }));
+      } else program.answer(line);
+    } else if (line.type === "user") {
+      const n = program.received.filter((l) => l.type === "user").length;
+      if (turn) turn(program, n);
+      else program.say(...helloTurn("sess-today"));
+    }
+  };
+}
+
+const todayFolders: string[] = [];
+afterEach(async () => {
+  await sleepMs(60);
+  for (const dir of todayFolders.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/** A fake app for Today: one untagged program at a time (a second is refused), as the real app. */
+function makeToday(options: { script?: TScript; storage?: Map<string, unknown>; dayKey?: string } = {}) {
+  const dataFolder = mkdtempSync(join(tmpdir(), "today-"));
+  todayFolders.push(dataFolder);
+  const storage = options.storage ?? new Map<string, unknown>();
+  const posts: any[] = [];
+  const reported: unknown[] = [];
+  const closed: string[] = [];
+  const all: InstanceType<typeof FakeProgram>[] = [];
+  // A discovery is the program asked for mcp_status; a run is any other.
+  const isDiscovery = (p: InstanceType<typeof FakeProgram>) => p.received.some((l) => l.request?.subtype === "mcp_status");
+  const refused: string[] = [];
+  const app = { dayKey: options.dayKey ?? DAY, day: null as unknown };
+  const spawn = (program: string, args: string[], spawnOptions: { env: Record<string, string>; topic?: string }) => {
+    const fake = new FakeProgram(program, args, spawnOptions.env, options.script ?? todayChat()) as any;
+    fake.topic = spawnOptions.topic;
+    if (all.some((p) => !p.ended) || spawnOptions.topic !== undefined) {
+      refused.push("a program is already running");
+      setTimeout(() => fake.refuse("a program is already running"), 1);
+    } else all.push(fake);
+    return fake;
+  };
+  const singularity = {
+    storage: {
+      get: async (key: string) => storage.get(key),
+      set: async (key: string, value: unknown) => void storage.set(key, value),
+      delete: async (key: string) => storage.delete(key),
+    },
+    log: () => {},
+    panel: { post: (payload: unknown) => void posts.push(payload) },
+    today: {
+      facts: async () => ({ ok: true, topics: [{ id: TOPIC_X.toUpperCase(), title: "PLAT-9 review", closed: false }] }),
+      state: async () => ({ ok: true, dayKey: app.dayKey, connectors: ["https://sb.example/*"], day: app.day }),
+      setPlan: async () => ({ ok: true }),
+      advance: async () => ({ ok: true }),
+      endDay: async () => ({ ok: true }),
+      reportConnectors: async (list: unknown) => (reported.push(list), { ok: true, kept: 1 }),
+      closeTopic: async (id: string) => (closed.push(id), { ok: true }),
+    },
+  };
+  const today = createToday({
+    singularity,
+    spawn,
+    loadQuery: async () => sdkQuery,
+    loadKit: async () => ({ createSdkMcpServer: (o: any) => ({ type: "sdk", name: o.name, instance: {} }), z: fakeZ }),
+    dataFolder,
+    conversationDelayMs: 5,
+  });
+  const states = () => posts.filter((p) => p?.type === "state");
+  return {
+    today, posts, states, reported, closed, refused, storage, app, dataFolder,
+    get programs() { return all.filter((p) => !isDiscovery(p)); },
+    get discoveries() { return all.filter(isDiscovery); },
+  };
+}
+
+async function until(check: () => boolean, what: string) {
+  for (let i = 0; i < 800; i++) {
+    if (check()) return;
+    await sleepMs(5);
+  }
+  throw new Error("timed out waiting for " + what);
+}
+
+test("panelHelloGivesState: the day, no messages, nothing started", async () => {
+  const t = makeToday();
+  t.app.day = { key: DAY, items: [], current: null, activeMinutes: 0 };
+  const hello = await t.today.handle({ type: "hello" });
+  expect(hello.messages).toEqual([]);
+  expect(hello.status).toBe("stopped");
+  expect(hello.permissions).toEqual([]);
+  expect(hello.queue).toEqual([]);
+  expect(hello.error).toBeNull();
+  expect(hello.day).toEqual({ key: DAY, items: [], current: null, activeMinutes: 0 });
+  expect(hello.dayKey).toBe(DAY);
+  await sleepMs(20);
+  expect(t.programs.length + t.discoveries.length).toBe(0);
+  expect(await t.today.handle({ type: "nope" })).toEqual({ error: "unknown request" });
+});
+
+test("morningWalkSendsPrompt: connectors found and reported first, then the walk prompt, untagged", async () => {
+  const t = makeToday();
+  const reply = await t.today.handle({ type: "morning", mode: "walk" });
+  expect(reply.status).toBe("answering");
+  await until(() => t.states().at(-1)?.status === "ready", "the morning answer");
+  expect(t.discoveries.length).toBe(1);
+  expect((t.discoveries[0] as any).topic).toBeUndefined();
+  expect(t.reported).toEqual([[{ name: "claude.ai Second Brain", url: "https://sb.example/mcp" }]]);
+  expect(t.programs.length).toBe(1);
+  expect((t.programs[0] as any).topic).toBeUndefined();
+  expect(userLines(t.programs[0])).toEqual([MORNING_PROMPT("walk", DAY)]);
+  expect(MORNING_PROMPT("walk", DAY)).toContain("## Hiljem");
+  expect(MORNING_PROMPT("walk", DAY)).toContain("paevik/" + DAY + ".md");
+  expect(MORNING_PROMPT("walk", DAY)).toContain("[[close ");
+  expect(MORNING_PROMPT("go", DAY)).not.toContain("[[close ");
+  const state = t.states().at(-1);
+  expect(state.messages.map((m: any) => [m.role, m.text])).toEqual([["user", "Walk through"], ["assistant", "Hello there."]]);
+  expect(t.storage.get("today-session:" + DAY)).toBe("sess-today");
+  expect(Object.keys(seenOptions.at(-1)!.mcpServers)).toEqual(["singularity_today"]);
+  expect(await t.today.handle({ type: "morning", mode: "other" })).toEqual({ error: "unknown request" });
+});
+
+test("closeOffer: a marker becomes a Close button with the facts' title; only an offered topic closes", async () => {
+  const reply = "Kas PLAT-9 sulgeda?\n[[close " + TOPIC_X + "]]\n[[close 44444444-4444-4444-8444-444444444444]]";
+  const t = makeToday({ script: todayChat((program) => program.say(...resultOnlyTurn("sess-today", reply))) });
+  await t.today.handle({ type: "morning", mode: "walk" });
+  await until(() => t.posts.some((p) => p?.type === "offerClose"), "the offer");
+  expect(t.posts.filter((p) => p?.type === "offerClose")).toEqual([{ type: "offerClose", topicID: TOPIC_X, title: "PLAT-9 review" }]);
+  const state = await t.today.handle({ type: "hello" });
+  expect(state.messages.at(-1).text).toBe("Kas PLAT-9 sulgeda?");
+  expect(await t.today.handle({ type: "closeTopic", topicID: "44444444-4444-4444-8444-444444444444" })).toEqual({ ok: false, error: "That topic wasn't offered for closing." });
+  expect((await t.today.handle({ type: "closeTopic", topicID: TOPIC_X })).ok).toBe(true);
+  expect(t.closed).toEqual([TOPIC_X]);
+});
+
+test("currentChangedRunsQuietTurn: the prompt is hidden, the reply is Today's message; '-' adds nothing", async () => {
+  const replies = ["Tundub, et PLAT-9 on valmis. Kas on?", "-"];
+  let quiet = 0;
+  const t = makeToday({ script: todayChat((program) => program.say(...resultOnlyTurn("sess-today", isQuietLine(program) ? replies[quiet++] : "Tere."))) });
+  t.today.event({ kind: "currentChanged", itemID: "x" });
+  await until(() => t.programs.length === 1 && userLines(t.programs[0]).length === 1, "the quiet prompt");
+  expect(userLines(t.programs[0])).toEqual([CURRENT_PROMPT]);
+  await until(() => t.states().at(-1)?.messages.length === 1, "the reply");
+  expect(t.states().at(-1).messages).toEqual([{ role: "assistant", text: "Tundub, et PLAT-9 on valmis. Kas on?" }]);
+  t.today.event({ kind: "currentChanged", itemID: "x" });
+  await until(() => userLines(t.programs[0]).length === 2, "the second prompt");
+  await sleepMs(60);
+  expect((await t.today.handle({ type: "hello" })).messages.length).toBe(1);
+  expect(JSON.stringify(t.posts)).not.toContain("[Singularity:");
+});
+
+test("ownerInterruptsQuietTurn: interrupted, then the owner's text goes; a once-only turn goes again after", async () => {
+  let limitTurns = 0;
+  const t = makeToday({
+    script: todayChat((program) => {
+      const last = userLines(program).at(-1);
+      if (last === LIMIT_PROMPT(240) && limitTurns++ === 0) return; // the first never ends by itself
+      program.say(...resultOnlyTurn("sess-today", last === LIMIT_PROMPT(240) ? "4 h tehtud." : "Selge."));
+    }),
+  });
+  t.today.event({ kind: "limit", activeMinutes: 240 });
+  await until(() => t.programs.length === 1 && userLines(t.programs[0]).length === 1, "the limit prompt");
+  const reply = await t.today.handle({ type: "send", text: "Veel üks asi" });
+  expect(reply.status).toBe("answering");
+  expect(reply.messages).toEqual([{ role: "user", text: "Veel üks asi" }]);
+  await until(() => userLines(t.programs[0]).length === 3, "the owner's text and the limit again");
+  const received = t.programs[0].received;
+  const interrupt = received.findIndex((l) => l.type === "control_request" && l.request?.subtype === "interrupt");
+  const owner = received.findIndex((l) => l.type === "user" && l.message?.content === "Veel üks asi");
+  expect(interrupt).toBeGreaterThan(-1);
+  expect(owner).toBeGreaterThan(interrupt);
+  expect(userLines(t.programs[0])).toEqual([LIMIT_PROMPT(240), "Veel üks asi", LIMIT_PROMPT(240)]);
+  await until(() => t.states().at(-1)?.messages.length === 3, "the limit line");
+  expect(t.states().at(-1).messages.map((m: any) => m.text)).toEqual(["Veel üks asi", "Selge.", "4 h tehtud."]);
+});
+
+test("limitEventSpeaksOnce: a second limit for the same day does nothing, also after a restart", async () => {
+  const t = makeToday({ script: todayChat((program) => program.say(...resultOnlyTurn("sess-today", "4 h tehtud."))) });
+  t.today.event({ kind: "limit", activeMinutes: 240 });
+  await until(() => t.states().at(-1)?.messages.length === 1, "the limit line");
+  t.today.event({ kind: "limit", activeMinutes: 241 });
+  await sleepMs(80);
+  expect(userLines(t.programs[0])).toEqual([LIMIT_PROMPT(240)]);
+  const again = makeToday({ storage: t.storage });
+  again.today.event({ kind: "limit", activeMinutes: 242 });
+  await sleepMs(80);
+  expect(again.programs.length + again.discoveries.length).toBe(0);
+  // A new day may speak again.
+  t.app.dayKey = "2026-12-12";
+  t.today.event({ kind: "limit", activeMinutes: 240 });
+  await until(() => t.programs.some((p) => userLines(p).includes(LIMIT_PROMPT(240)) && userLines(p).length === 1 && p !== t.programs[0]), "the new day's limit");
+});
+
+test("dayEndedWritesDiary: the ended day's file is written without a card; another file asks", async () => {
+  const ENDED = "2026-12-10";
+  const asks = [
+    { vault: VAULT, path: "paevik/" + ENDED + ".md", text: "## Tehtud\n- x" },
+    { vault: VAULT, path: "paevik/2026-12-09.md", text: "- y" },
+  ];
+  const t = makeToday({
+    script: todayChat((program, n) => {
+      if (n === 1) program.say({ type: "control_request", request_id: "perm-1", request: { subtype: "can_use_tool", tool_name: append, input: asks[0], tool_use_id: "tu-1" } });
+    }),
+  });
+  t.app.day = null;
+  t.today.event({ kind: "dayEnded", dayKey: ENDED, reason: "launch", day: { key: ENDED, items: [{ id: "i1", title: "PLAT-9", done: true, kind: "line" }], activeMinutes: 200 } });
+  await until(() => t.programs.length === 1 && t.programs[0].received.some((l) => l.type === "control_response" && l.response?.request_id === "perm-1"), "the diary write's answer");
+  const answer = t.programs[0].received.find((l) => l.type === "control_response" && l.response?.request_id === "perm-1")!.response.response;
+  expect(answer.behavior).toBe("allow");
+  expect(t.posts.some((p) => p?.type === "permission")).toBe(false);
+  expect(userLines(t.programs[0])[0]).toContain("paevik/" + ENDED + ".md");
+  expect(userLines(t.programs[0])[0]).toContain("200");
+  // The same ended day again (the app may say it twice): nothing.
+  t.today.event({ kind: "dayEnded", dayKey: ENDED, reason: "launch", day: null });
+  await sleepMs(60);
+  expect(userLines(t.programs[0]).length).toBe(1);
+  // Another day's file asks the owner.
+  t.programs[0].say({ type: "control_request", request_id: "perm-2", request: { subtype: "can_use_tool", tool_name: append, input: asks[1], tool_use_id: "tu-2" } });
+  await until(() => t.posts.some((p) => p?.type === "permission"), "the card");
+});
+
+test("sessionPerDay: each day key has its own session and conversation file", async () => {
+  const t = makeToday({ script: todayChat((program) => program.say(...resultOnlyTurn("sess-" + userLines(program).at(-1), "Ok."))) });
+  await t.today.handle({ type: "send", text: "one" });
+  await until(() => t.states().at(-1)?.status === "ready", "the first answer");
+  expect(t.storage.get("today-session:" + DAY)).toBe("sess-one");
+  t.app.dayKey = "2026-12-12";
+  const fresh = await t.today.handle({ type: "hello" });
+  expect(fresh.messages).toEqual([]);
+  expect(fresh.dayKey).toBe("2026-12-12");
+  await t.today.handle({ type: "send", text: "two" });
+  await until(() => t.states().at(-1)?.status === "ready" && t.states().at(-1)?.messages.length === 2, "the second day's answer");
+  expect(t.storage.get("today-session:2026-12-12")).toBe("sess-two");
+  expect(seenOptions.at(-1)!.resume).toBeUndefined();
+  expect(t.programs.length).toBe(2);
+  await sleepMs(40);
+  const saved = (key: string) => JSON.parse(readFileSync(join(t.dataFolder, "today", key + ".json"), "utf8")).messages.map((m: any) => m.text);
+  expect(saved(DAY)).toEqual(["one", "Ok."]);
+  expect(saved("2026-12-12")).toEqual(["two", "Ok."]);
+  // Back on the first day, its conversation resumes by its session.
+  t.app.dayKey = DAY;
+  expect((await t.today.handle({ type: "hello" })).messages.map((m: any) => m.text)).toEqual(["one", "Ok."]);
+  await t.today.handle({ type: "send", text: "three" });
+  await until(() => t.programs.length === 3, "a run for the first day");
+  expect(seenOptions.at(-1)!.resume).toBe("sess-one");
+});
+
+test("topicPagesUntouched: a topic:<id> message goes to the topic agent, the panel's to Today", async () => {
+  const calls: unknown[][] = [];
+  const topicAgent = { handle: async (tabID: unknown, payload: unknown) => (calls.push(["topic", tabID, payload]), { from: "topic" }) };
+  const today = { handle: async (payload: unknown) => (calls.push(["today", payload]), { from: "today" }) };
+  expect(await routePageMessage("topic:" + TOPIC_X, { type: "hello" }, topicAgent, today)).toEqual({ from: "topic" });
+  expect(await routePageMessage("panel", { type: "hello" }, topicAgent, today)).toEqual({ from: "today" });
+  // Without Today (no permission), the panel goes where it always went.
+  expect(await routePageMessage("panel", { type: "hello" }, topicAgent, null)).toEqual({ from: "topic" });
+  expect(calls).toEqual([["topic", "topic:" + TOPIC_X, { type: "hello" }], ["today", { type: "hello" }], ["topic", "panel", { type: "hello" }]]);
 });

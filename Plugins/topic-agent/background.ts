@@ -108,6 +108,7 @@ import {
   TopicRun,
   type TopicSpawn,
 } from "./provider-topic.ts";
+import { createToday, type TodayDependencies } from "./today.ts";
 
 /** The largest state a page is sent; older messages are left out beyond it (a post may be 256 KB). */
 const STATE_BUDGET_BYTES = 200 * 1024;
@@ -1449,16 +1450,46 @@ export function createTopicAgent(deps: Dependencies) {
 
 // ---- Wiring (the real thing) ------------------------------------------------------------------
 
+/**
+ * Where a page's message goes: the panel's ("panel") to Today (today.ts) when the plugin has the
+ * `today` permission, every other one (each topic's page) to the topic agent, as before.
+ */
+export function routePageMessage(
+  tabID: unknown,
+  payload: unknown,
+  topics: { handle(tabID: unknown, payload: unknown): Promise<unknown> },
+  today: { handle(payload: unknown): Promise<unknown> } | null,
+): Promise<unknown> {
+  return tabID === "panel" && today !== null ? today.handle(payload) : topics.handle(tabID, payload);
+}
+
 // Only in Singularity's plugin host does the API have `topic` (a test's stand-in may not).
 if ((singularity as any).topic) {
+  // Loaded at the first run, so the plugin itself starts quickly.
+  const loadQuery = async () => (await import("@anthropic-ai/claude-agent-sdk")).query as unknown as QueryFunction;
+  // HOME is the plugin's data folder.
+  const dataFolder = process.env.HOME ?? ".";
   const agent = createTopicAgent({
     singularity: singularity as unknown as Dependencies["singularity"],
     spawn: singularity.spawn as unknown as TopicSpawn,
-    // Loaded at the first run, so the plugin itself starts quickly.
-    loadQuery: async () => (await import("@anthropic-ai/claude-agent-sdk")).query as unknown as QueryFunction,
-    // HOME is the plugin's data folder.
-    dataFolder: process.env.HOME ?? ".",
+    loadQuery,
+    dataFolder,
     sdkVersion: claudeSDKVersion,
   });
-  singularity.onPageMessage(({ tabID, payload }: { tabID: string; payload: unknown }) => agent.handle(tabID, payload));
+  // Today: only with the `today` permission (host.ts leaves `singularity.today` undefined without it).
+  const today = (singularity as any).today
+    ? createToday({
+        singularity: singularity as unknown as TodayDependencies["singularity"],
+        spawn: singularity.spawn as unknown as TopicSpawn,
+        loadQuery,
+        // The SDK's in-process server maker and zod, loaded with the SDK at Today's first start.
+        loadKit: async () => ({
+          createSdkMcpServer: (await import("@anthropic-ai/claude-agent-sdk")).createSdkMcpServer as (options: any) => unknown,
+          z: await import("zod"),
+        }),
+        dataFolder,
+      })
+    : null;
+  singularity.onPageMessage(({ tabID, payload }: { tabID: string; payload: unknown }) => routePageMessage(tabID, payload, agent, today));
+  if (today) (singularity as any).today.onEvent((event: unknown) => void today.event(event));
 }

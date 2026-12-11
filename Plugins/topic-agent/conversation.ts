@@ -104,10 +104,13 @@ export class ConversationFile {
   /** Writes and deletes happen one after another, in order. */
   #queue: Promise<void> = Promise.resolve();
 
-  /** `folder`: the topic's folder, <data folder>/topics/<topic id> (made at the first write). */
-  constructor(folder: string, options: { delayMs?: number } = {}) {
+  /**
+   * `folder`: the topic's folder, <data folder>/topics/<topic id> (made at the first write).
+   * `fileName`: Today's is one file per day, <data folder>/today/<day key>.json; else conversation.json.
+   */
+  constructor(folder: string, options: { delayMs?: number; fileName?: string } = {}) {
     this.#folder = folder;
-    this.#path = folder + "/conversation.json";
+    this.#path = folder + "/" + (options.fileName ?? "conversation.json");
     this.#delayMs = options.delayMs ?? 1000;
   }
 
