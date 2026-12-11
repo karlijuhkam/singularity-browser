@@ -113,4 +113,29 @@ import Testing
         guard case .array(let terms)? = t["terminals"], case .object(let t0) = terms[0] else { Issue.record("terms"); return }
         #expect(Set(t0.keys) == ["state", "sinceMinutes"])
     }
+
+    @Test func nestedTopicTerminalsStayWithTheInnerTopic() {
+        let outerF = Folder(name: "Outer")
+        let innerF = Folder(name: "Inner", parentID: outerF.id)
+        var s = Space(name: "A", slug: "a", colorHex: "#000000", folders: [outerF, innerF])
+        s.topicsEnabled = true
+        let outerTab = BrowserTab(kind: .terminal(workingDirectory: "/"), folderID: outerF.id)
+        let innerTab = BrowserTab(kind: .terminal(workingDirectory: "/"), folderID: innerF.id)
+        s.tabs = [outerTab, innerTab]
+        let outer = topic("outer", in: s, outerF), inner = topic("inner", in: s, innerF)
+        let out = topics(make([s], [outer, inner], board: { _ in ("working", self.now) }, waiting: { $0 == innerTab.id ? ["question"] : [] }))
+        let o = out.first { $0["title"] == .string("outer") }!, i = out.first { $0["title"] == .string("inner") }!
+        guard case .array(let ot)? = o["terminals"], case .array(let it)? = i["terminals"] else { Issue.record("shape"); return }
+        #expect(ot.count == 1 && it.count == 1)
+        #expect(o["waiting"] == .array([]))
+        #expect(i["waiting"] == .array([.string("question")]))
+    }
+
+    @Test func duplicateClosedItemsListedOnce() {
+        let (a, fa) = space("A")
+        _ = fa
+        let gone = UUID()
+        let day = TodayDay(dayKey: "k", items: [TodayItem(kind: .topic(gone), title: "x"), TodayItem(kind: .topic(gone), title: "x")], startedAt: now)
+        #expect(topics(make([a], [], day: day)).count == 1)
+    }
 }

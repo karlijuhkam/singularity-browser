@@ -18,12 +18,16 @@ public enum TodayFacts {
         var topics: [JSONValue] = []
         var openIDs: Set<UUID> = []
         for space in spaces where space.topicsEnabled {
-            for t in TopicRules.topics(in: space, threads: threads) {
+            let spaceTopics = TopicRules.topics(in: space, threads: threads)
+            let topicFolders: Set<UUID> = Set(spaceTopics.compactMap {
+                if case .resolved(_, let f) = $0.pointer { return f } else { return nil }
+            })
+            for t in spaceTopics {
                 openIDs.insert(t.id)
                 var terminals: [JSONValue] = []
                 var waits: [JSONValue] = []
                 if case .resolved(_, let folderID) = t.pointer {
-                    let tabs = ThreadRules.tabs(inFolder: folderID, of: space)
+                    let tabs = TopicScope.tabIDs(topicFolder: folderID, space: space, otherTopicFolders: topicFolders)
                     for tab in space.tabs where tabs.contains(tab.id) {
                         waits += waiting(tab.id).map { str($0, 40) }
                         guard case .terminal = tab.kind, let row = board(tab.id) else { continue }
@@ -50,8 +54,9 @@ public enum TodayFacts {
 
         // A day item whose topic is no longer open: listed as closed, title from the item.
         var closed: [JSONValue] = []
+        var seenClosed: Set<UUID> = []
         for item in day?.items ?? [] {
-            guard case .topic(let id) = item.kind, !openIDs.contains(id) else { continue }
+            guard case .topic(let id) = item.kind, !openIDs.contains(id), seenClosed.insert(id).inserted else { continue }
             closed.append(.object([
                 "id": .string(id.uuidString), "title": str(item.title),
                 "space": .null, "next": .string(""), "holder": .string(""), "waitingOn": .string(""), "leftOff": .string(""),
