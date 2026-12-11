@@ -622,7 +622,8 @@ final class PluginManager {
     }
 
     /// Answers `singularity.today.*` (`name` "today.facts", "today.state", "today.setPlan",
-    /// "today.advance", "today.endDay", "today.reportConnectors", "today.closeTopic") for the running
+    /// "today.advance", "today.endDay", "today.reportConnectors", "today.closeTopic",
+    /// "today.endsReceived") for the running
     /// plugin `id`. Refused unless the plugin is approved with `today` (manifest and approval, read
     /// here whatever host.ts thought); the rest is the app's (`todayRequestHandler`).
     func answerTodayRequest(pluginID id: String, name: String, payload: JSONValue) async -> JSONValue {
@@ -927,6 +928,12 @@ final class PluginManager {
     /// `program` is the program's pid: the connection is the plugin's only while that program is
     /// still the plugin's running one (`programPID(of:)`), checked at every call.
     ///
+    /// A plugin with `topics` (in its manifest or its approval) never has an own-program caller:
+    /// its untagged program is Today's `claude` (or the connector discovery), which has no door, so
+    /// a descendant of it is an outside agent (only Spaces with `agentsEnabled`, under their
+    /// policy), never the plugin's own browser connection. The no-door rule is the app's, not
+    /// only the plugin's.
+    ///
     /// A plugin with `topics` (approved) runs one program per topic too: a descendant of one of
     /// those is that topic's caller (`topic` set, `program` that topic's program), checked against
     /// `programPID(of:topic:)` at every call. The plugin's own program comes first; programs are
@@ -938,8 +945,11 @@ final class PluginManager {
     func pluginOwning(pid: pid_t) -> (id: String, title: String, program: pid_t, topic: UUID?)? {
         let candidates = supervisors.sorted(by: { $0.key < $1.key }).map { id, supervisor in
             let manifest = browserManifest(id)
+            // Fail closed: `topics` anywhere (the folder's manifest or the approval) keeps the own program out.
+            let hasTopics = plugin(id)?.validManifest?.permissions.topics == true
+                || plugin(id)?.approval?.permissions.topics == true
             return ConnectionCandidate(id: id, title: manifest.map(AgentCaller.title(of:)), program: supervisor.programPID,
-                                       topicPrograms: supervisor.topicProgramPIDs)
+                                       topicPrograms: supervisor.topicProgramPIDs, ownProgramIsCaller: !hasTopics)
         }
         return Self.ownerOfConnection(pid: pid, candidates: candidates) { ProcessInspector.isDescendant($0, of: $1) }
     }
@@ -951,16 +961,20 @@ final class PluginManager {
         let title: String?
         let program: pid_t?
         let topicPrograms: [UUID: pid_t]
+        /// False for a plugin with `topics`: its untagged program (Today's) is never a caller.
+        var ownProgramIsCaller = true
     }
 
     /// The rule `pluginOwning` applies, kept pure for its tests. A descendant of a plugin's own
-    /// program is that plugin's caller only while it is approved with `browser`; a descendant of
+    /// program is that plugin's caller only while it is approved with `browser` and has no
+    /// `topics` (`ownProgramIsCaller`); a descendant of
     /// a topic's program is always that topic's caller (titled with the plugin's id when its
     /// manifest can't be read), whatever its approval says now.
     static func ownerOfConnection(pid: pid_t, candidates: [ConnectionCandidate],
                                   isDescendant: (pid_t, pid_t) -> Bool) -> (id: String, title: String, program: pid_t, topic: UUID?)? {
         for candidate in candidates {
-            if let title = candidate.title, let program = candidate.program, isDescendant(pid, program) {
+            if candidate.ownProgramIsCaller, let title = candidate.title, let program = candidate.program,
+               isDescendant(pid, program) {
                 return (candidate.id, title, program, nil)
             }
             for (topic, program) in candidate.topicPrograms.sorted(by: { $0.value < $1.value }) where isDescendant(pid, program) {

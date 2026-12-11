@@ -281,11 +281,12 @@ struct TopicDoorTests {
         #expect(rig.callers == [rig.caller(rig.alpha)])
         #expect(rig.caller(rig.alpha).topicID == rig.alpha)
         #expect(rig.caller(rig.alpha).pluginID == id)
-        // The plugin's own program, alongside: the Assistant's caller, with no topic.
+        // The plugin's own (untagged) program, alongside: a plugin with `topics` has no own caller
+        // (it is Today's `claude`, which has no door): an outside agent.
         _ = try await rig.session("own")
         #expect(Set(rig.callers.map(\.topicID)) == [rig.alpha, nil])
-        #expect(rig.callers.contains(rig.caller(nil)))
-        #expect(rig.caller(nil) == .plugin(id: id, title: TopicDoorWorkspace.title))
+        #expect(rig.callers.contains(.outside))
+        #expect(!rig.callers.contains(rig.caller(nil)))
     }
 
     @Test(.timeLimit(.minutes(1))) func topicCallerSeesOnlyItsSpace() async throws {
@@ -367,22 +368,29 @@ struct TopicDoorTests {
         try await waitUntil("both connections") { rig.callers.count == 2 }
         rig.state.setTopicSettings(spaceID: rig.workID, enabled: false, claudeFolder: "", connectors: "")
         try await waitUntil("the topic's connection to close") { !rig.callers.contains(rig.caller(rig.alpha)) }
-        // The plugin's own connection is not a topic's: it stays and still sees Other.
-        #expect(rig.callers == [rig.caller(nil)])
-        #expect(try await own.toolNames().contains("other.list_tabs"))
+        // The plugin's own program's connection is an outside agent's, not a topic's: it stays.
+        #expect(rig.callers == [.outside])
+        #expect(try await own.toolNames() == [AgentToolName.listSpaces])
     }
 
-    @Test(.timeLimit(.minutes(1))) func assistantCallerUnchanged() async throws {
+    /// I-3: the no-door rule is the app's. The untagged program of a plugin with `topics` (Today's
+    /// `claude`) is never the plugin's own browser caller, though the plugin is approved with
+    /// `browser` and switched on for Other (with Terminals): what it starts is an outside agent,
+    /// which sees only Spaces with "agents" on, under their policy.
+    @Test(.timeLimit(.minutes(1))) func topicsPluginOwnProgramIsAnOutsideAgent() async throws {
         let rig = try await makeRig()
         defer { finish(rig) }
         let own = try await rig.session("own")
+        #expect(rig.callers == [.outside])
         let names = try await own.toolNames()
-        #expect(names.contains("other.list_tabs") && !names.contains("work.list_tabs"), "got \(names)")
-        #expect(names.contains(AgentToolName.terminals))
-        let refused = try await own.call("work.list_tabs")
-        #expect(refused.isError && refused.text == "Unknown tool work.list_tabs. Call list_spaces to see what is available.")
-        let spaces = try await own.call(AgentToolName.listSpaces)
-        #expect(spaces.text.contains("\"slug\" : \"other\"") && !spaces.text.contains("\"work\""), "got \(spaces.text)")
+        #expect(names == [AgentToolName.listSpaces], "got \(names)")
+        // The outside agents' answer for a Space with "agents" off, not a plugin's "Unknown tool".
+        let refused = try await own.call("other.list_tabs")
+        #expect(refused.isError && refused.text == "Agents are not allowed in the “Other” Space.", "got \(refused)")
+        // Only the outside agents' switch opens a Space to it.
+        rig.state.setAgentsEnabled(true, spaceID: rig.otherID)
+        let opened = try await own.toolNames()
+        #expect(opened.contains("other.list_tabs") && !opened.contains(AgentToolName.terminals), "got \(opened)")
     }
 
     /// R-14: a connection ends with its own program only.
@@ -391,16 +399,10 @@ struct TopicDoorTests {
         defer { finish(rig) }
         _ = try await rig.session(rig.alpha.uuidString)
         let beta = try await rig.session(rig.beta.uuidString)
-        _ = try await rig.session("own")
-        try await waitUntil("three connections") { rig.callers.count == 3 }
+        try await waitUntil("two connections") { rig.callers.count == 2 }
 
         try await rig.kill(rig.alpha.uuidString)
         try await waitUntil("alpha's connection to close") { !rig.callers.contains(rig.caller(rig.alpha)) }
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(Set(rig.callers) == [rig.caller(rig.beta), rig.caller(nil)])
-
-        try await rig.kill("own")
-        try await waitUntil("the own connection to close") { !rig.callers.contains(rig.caller(nil)) }
         try await Task.sleep(for: .milliseconds(300))
         #expect(rig.callers == [rig.caller(rig.beta)])
         #expect(try await beta.toolNames().contains("work.list_tabs"))
@@ -415,7 +417,7 @@ struct TopicDoorTests {
         rig.state.deleteSpace(rig.workID)
         try await waitUntil("the topic programs to stop") { rig.manager.topicPrograms(of: id).isEmpty }
         try await waitUntil("the topic's connection to close") { !rig.callers.contains(rig.caller(rig.alpha)) }
-        #expect(rig.callers == [rig.caller(nil)])
+        #expect(rig.callers == [.outside])
     }
 
     // MARK: - The topic's tabs (Task 4)
@@ -633,10 +635,16 @@ struct TopicDoorTests {
         let owner = PluginManager.ownerOfConnection(pid: 502, candidates: [unreadable], isDescendant: descends)
         #expect(owner?.id == "topicdoor" && owner?.topic == topic && owner?.program == 500)
         #expect(PluginManager.ownerOfConnection(pid: 601, candidates: [unreadable], isDescendant: descends) == nil)
-        // Approved: the own program's child is the plugin's caller with no topic.
-        let approved = PluginManager.ConnectionCandidate(id: "topicdoor", title: "Topic Door", program: 600, topicPrograms: [topic: 500])
+        // A plugin with `topics`, approved with `browser`: its own (untagged) program's child is
+        // still an outside agent (I-3: Today's `claude` has no door), its topic's child the topic's.
+        let topics = PluginManager.ConnectionCandidate(id: "topicdoor", title: "Topic Door", program: 600,
+                                                       topicPrograms: [topic: 500], ownProgramIsCaller: false)
+        #expect(PluginManager.ownerOfConnection(pid: 601, candidates: [topics], isDescendant: descends) == nil)
+        #expect(PluginManager.ownerOfConnection(pid: 502, candidates: [topics], isDescendant: descends)?.topic == topic)
+        // A plugin without `topics` (the Assistant), approved: the own program's child is its caller with no topic.
+        let approved = PluginManager.ConnectionCandidate(id: "assistant", title: "Assistant", program: 600, topicPrograms: [:])
         let own = PluginManager.ownerOfConnection(pid: 601, candidates: [approved], isDescendant: descends)
-        #expect(own?.title == "Topic Door" && own?.topic == nil && own?.program == 600)
+        #expect(own?.title == "Assistant" && own?.topic == nil && own?.program == 600)
         // A process descending from no program has no owner (an outside agent).
         #expect(PluginManager.ownerOfConnection(pid: 777, candidates: [approved], isDescendant: descends) == nil)
     }
