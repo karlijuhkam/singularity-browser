@@ -27,7 +27,8 @@ private let topicAgentFolder = URL(filePath: #filePath)
     @Test func packagesPassTheCheck() throws {
         let summary = try PluginPackages.check(folder: topicAgentFolder)
         #expect(summary.packages == [PluginPackage(name: "@anthropic-ai/claude-agent-sdk", version: "0.3.323"),
-                                     PluginPackage(name: "preact", version: "11.2.0")])
+                                     PluginPackage(name: "preact", version: "11.2.0"),
+                                     PluginPackage(name: "zod", version: "4.6.7")])
         #expect(summary.lockedCount == 105)
     }
 

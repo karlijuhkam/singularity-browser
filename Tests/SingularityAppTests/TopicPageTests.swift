@@ -689,6 +689,13 @@ struct TopicPageTests {
         #expect(state.settings.pluginPanel == nil)
         state.updateSettings { $0.pluginPanel = id }
         #expect(state.shownPanelPlugin == nil)
+        // A tab saved earlier says why it isn't running, not "is in your topics".
+        guard case .notRunning(let title, let reason) = state.pluginPageContent(id) else {
+            Issue.record("a page without the today approval")
+            return
+        }
+        #expect(title == "Topic Agent isn't running")
+        #expect(reason == rig.manager.notRunningReason(id))
     }
 
     @Test(.timeLimit(.minutes(2))) func topicApprovalCardReachesTopicPage() async throws {

@@ -7,7 +7,8 @@
 // It is the day's chat: the owner's messages on the right, Today's answers (markdown.ts: DOM nodes,
 // never HTML) and its tool lines, its connector cards (cards.tsx's PermissionCard, answered with
 // `permit`), and Close buttons for the topics Today offered to close. With no day running and an
-// empty chat it shows two buttons, Walk through and Just go (`morning{mode}`), above the input.
+// empty chat it shows two buttons, Walk through and Just go (`morning{mode}`), above the input;
+// after one press both are disabled until the next state comes (a refusal brings none).
 // Above the input there is one line about the day: "2 / 3 · 1 h 40 min of 4 h" (stream-view.ts's
 // daySummary). There is no list of the day's items unless Today writes one.
 //
@@ -83,6 +84,9 @@ export function TodayView({ bridge, first }: { bridge: TodayBridge; first: Today
   const resyncing = useRef(false);
   const current = useRef<TodayState>(first);
   const pressedNow = useRef(new Set<string>());
+  /** A morning button was pressed: both stay disabled until the next state comes. */
+  const [morningPressed, setMorningPressed] = useState(false);
+  const morningNow = useRef(false);
 
   const lockAnswers = () => (lockedUntil.current = Date.now() + ANSWER_LOCKOUT_MS);
 
@@ -110,6 +114,8 @@ export function TodayView({ bridge, first }: { bridge: TodayBridge; first: Today
       return stale ? entries.map((e) => (e.outcome === undefined && !e.gone && !open.has(e.permission.id) ? { ...e, gone: true } : e)) : entries;
     });
     setOffers(offersOf(next.offers));
+    morningNow.current = false;
+    setMorningPressed(false);
   }
 
   /** Takes a state unless a newer one is shown; `whole` (a hello's) is taken whatever its version. */
@@ -215,6 +221,9 @@ export function TodayView({ bridge, first }: { bridge: TodayBridge; first: Today
   }
 
   async function morning(mode: "walk" | "go") {
+    if (morningNow.current) return;
+    morningNow.current = true;
+    setMorningPressed(true);
     const reply = await request({ type: "morning", mode });
     if (isTodayState(reply)) say(null);
     else say(errorOf(reply) ?? NOT_ANSWERED);
@@ -238,7 +247,7 @@ export function TodayView({ bridge, first }: { bridge: TodayBridge; first: Today
   return (
     <div class="app today">
       <Chat state={state} permissions={permissions} answer={(id, allow) => void answer(id, allow)}
-        offers={offers} pressed={pressed} close={(id) => void close(id)} morning={(mode) => void morning(mode)} />
+        offers={offers} pressed={pressed} close={(id) => void close(id)} morning={(mode) => void morning(mode)} morningPressed={morningPressed} />
       <Footer state={state} draft={draft} edit={setDraft} send={() => void send()} problem={problem}
         stop={() => void request({ type: "stop" })} newChat={() => void newChat()} />
     </div>
@@ -253,6 +262,7 @@ function Chat(props: {
   pressed: string[];
   close: (topicID: string) => void;
   morning: (mode: "walk" | "go") => void;
+  morningPressed: boolean;
 }) {
   const { state, permissions, offers } = props;
   const messages = state.messages;
@@ -282,7 +292,7 @@ function Chat(props: {
           <p>{MORNING_QUESTION}</p>
           <div class="morning-buttons">
             {MORNING_BUTTONS.map((b) => (
-              <button key={b.mode} type="button" disabled={state.status === "answering"} onClick={() => props.morning(b.mode)}>{b.label}</button>
+              <button key={b.mode} type="button" disabled={props.morningPressed || state.status === "answering"} onClick={() => props.morning(b.mode)}>{b.label}</button>
             ))}
           </div>
         </div>

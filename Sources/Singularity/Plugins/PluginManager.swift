@@ -855,15 +855,12 @@ final class PluginManager {
     }
 
     /// Whether plugin `id` has a page of its own (tabID "panel"), shown as the right-hand panel or a
-    /// plugin tab: every plugin but one with `topics` (R-23), and such a plugin too when `today` is
-    /// in its manifest and its approval: that page is Today's. Its topics' stream pages are
-    /// unchanged. The panel, the tab, ⌃⌘J and the page host all ask this one question. The status
-    /// isn't asked here (a paused plugin's panel says "<Title> isn't running"); `pageHost(for:)`
-    /// makes a page only while the plugin is approved and running.
+    /// plugin tab: every plugin but one with `topics` (R-23), and such a plugin too while it is
+    /// approved with `today` (`todayApproved`, the same gate as `pageHost(for:)`): that page is
+    /// Today's. Its topics' stream pages are unchanged. The panel, the tab, ⌃⌘J and the page host
+    /// all ask this one question.
     func hasOwnPage(_ id: String) -> Bool {
-        guard hasTopics(id) else { return true }
-        guard let plugin = plugin(id), plugin.validManifest?.permissions.today == true else { return false }
-        return plugin.approval?.permissions.today == true
+        !hasTopics(id) || todayApproved(id)
     }
 
     /// The plugin whose page fills a topic's stream column: the first one (approved first, then by

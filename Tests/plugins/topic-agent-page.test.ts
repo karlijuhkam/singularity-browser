@@ -751,9 +751,16 @@ test("morningButtons: with no day and no messages, Walk through and Just go plus
   }) as any;
   await mount(busy as any);
   button("Walk through")!.click();
+  button("Just go")!.click();
   await settle();
   expect(text(".problem")).toBe("Today is answering; try again when it's done.");
-  expect(button("Walk through")).not.toBeUndefined();
+  // One press: both disabled until the next state, and the second click sent nothing.
+  expect(busy.sent.filter((p) => p.type === "morning")).toEqual([{ type: "morning", mode: "walk" }]);
+  expect(button("Walk through")!.disabled).toBe(true);
+  expect(button("Just go")!.disabled).toBe(true);
+  busy.post({ type: "state", ...busy.state, version: 2 });
+  await settle();
+  expect(button("Walk through")!.disabled).toBe(false);
 });
 
 test("cardsAnswerable: Today's permission cards answer with permit, after the click lock", async () => {
