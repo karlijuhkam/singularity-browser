@@ -87,6 +87,7 @@ private struct GeneralSettings: View {
                 defaultBrowser.refresh()
             }
             ThreadsSettingsSection()
+            TodaySettingsSection()
             CaptureShortcutSection()
             Section("Updates") {
                 let canUpdate = state.updates.hasUpdater
@@ -153,6 +154,60 @@ private struct ThreadsSettingsSection: View {
         }
         .onAppear { draft = state.settings.threadsFolder ?? "" }
         .onChange(of: state.settings.threadsFolder) { _, value in draft = value ?? "" }
+    }
+}
+
+/// Settings → General → "Today": the hours a day it holds you to, and which connectors of the
+/// default Claude account it may read without asking. Names and addresses come from the account:
+/// drawn as plain text.
+private struct TodaySettingsSection: View {
+    @Environment(AppState.self) private var state
+    @State private var connectors = TodayConnectorChecklist(base: TopicConnectorChecklist(reported: [], stored: []))
+
+    var body: some View {
+        Section("Today") {
+            Stepper(value: Binding(get: { state.settings.todayHourLimit },
+                                   set: { state.setTodayHourLimit($0) }),
+                    in: AppSettings.todayHourLimitRange, step: 0.5) {
+                Text("Hours a day: \(state.settings.todayHourLimit.formatted())")
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Connectors")
+                if connectors.showsHint {
+                    Text(TodayConnectorChecklist.hint)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach($connectors.base.rows) { $row in
+                                Toggle(isOn: $row.checked) {
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        Text(verbatim: row.name.isEmpty ? row.url : row.name)
+                                        Text(verbatim: row.url)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .toggleStyle(.checkbox)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: min(CGFloat(connectors.rows.count) * 36, 150))
+                }
+                TextEditor(text: $connectors.base.freeText)
+                    .font(.system(.body, design: .monospaced))
+                    .frame(height: 48)
+                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(.quaternary))
+                Text("Others: one connector server URL pattern per line, for example https://mcp.slack.com/*")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .onAppear { connectors = state.todayConnectorChecklist() }
+        .onChange(of: state.todayReportedConnectors) { _, _ in connectors = state.todayConnectorChecklist() }
+        .onChange(of: connectors) { _, list in state.setTodayConnectors(list) }
     }
 }
 

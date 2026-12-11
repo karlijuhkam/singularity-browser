@@ -444,3 +444,38 @@ extension AppState {
         return .object(["ok": .bool(true)])
     }
 }
+
+// MARK: - Settings → General → Today
+
+/// The checkbox model behind Settings → General → Today → "Connectors": the same rows and patterns
+/// as Edit Space's (`TopicConnectorChecklist`), over what the plugin reported for Today's account.
+struct TodayConnectorChecklist: Equatable {
+    static let hint = "Open Today once to list its connectors."
+    var base: TopicConnectorChecklist
+
+    var showsHint: Bool { base.showsHint }
+    var rows: [TopicConnectorChecklist.Row] { get { base.rows } set { base.rows = newValue } }
+    var freeText: String { get { base.freeText } set { base.freeText = newValue } }
+    var patterns: [String] { base.patterns }
+    mutating func setChecked(_ url: String, _ checked: Bool) { base.setChecked(url, checked) }
+}
+
+extension AppState {
+    func todayConnectorChecklist() -> TodayConnectorChecklist {
+        TodayConnectorChecklist(base: TopicConnectorChecklist(
+            reported: todayReportedConnectors.map { ($0.name, $0.url) }, stored: settings.todayConnectors))
+    }
+
+    /// The checked URLs, then the free text's patterns, through `updateSettings`.
+    func setTodayConnectors(_ list: TodayConnectorChecklist) {
+        let patterns = list.patterns
+        updateSettings { $0.todayConnectors = patterns }
+    }
+
+    /// "Hours a day", held to the limits the settings decode with.
+    func setTodayHourLimit(_ hours: Double) {
+        let range = AppSettings.todayHourLimitRange
+        let value = min(max(hours, range.lowerBound), range.upperBound)
+        updateSettings { $0.todayHourLimit = value }
+    }
+}

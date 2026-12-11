@@ -565,5 +565,40 @@ extension AppTests {
         #expect(output.contains("CLAUDE_AGENT_SDK_CLIENT_APP="))   // the environment was printed
         #expect(!output.contains("CLAUDE_CONFIG_DIR"))
     }
+
+    // MARK: settings (Settings → General → Today)
+
+    @Test func reportedConnectorsShowAsCheckboxes() throws {
+        let root = TestAppState.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let state = TestAppState.make(root: root)
+        defer { TestAppState.shutDown(state) }
+        #expect(state.todayConnectorChecklist().showsHint)
+        #expect(TodayConnectorChecklist.hint == "Open Today once to list its connectors.")
+        state.todayReportedConnectors = [ReportedConnector(name: "Slack", url: "https://mcp.slack.com/mcp"),
+                                         ReportedConnector(name: "Mail", url: "https://mail.example/mcp")]
+        state.updateSettings { $0.todayConnectors = ["https://mail.example/mcp", "https://other.example/*"] }
+        var list = state.todayConnectorChecklist()
+        #expect(!list.showsHint)
+        #expect(list.rows.map(\.checked) == [false, true])
+        #expect(list.freeText == "https://other.example/*")
+        list.setChecked("https://mcp.slack.com/mcp", true)
+        state.setTodayConnectors(list)
+        #expect(state.settings.todayConnectors == ["https://mcp.slack.com/mcp", "https://mail.example/mcp", "https://other.example/*"])
+    }
+
+    @Test func hourLimitIsSaved() throws {
+        let root = TestAppState.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let state = TestAppState.make(root: root)
+        defer { TestAppState.shutDown(state) }
+        #expect(state.settings.todayHourLimit == 4)
+        state.setTodayHourLimit(5.5)
+        #expect(state.settings.todayHourLimit == 5.5)
+        state.setTodayHourLimit(40)
+        #expect(state.settings.todayHourLimit == 12)
+        state.setTodayHourLimit(0)
+        #expect(state.settings.todayHourLimit == 1)
+    }
 }
 }
