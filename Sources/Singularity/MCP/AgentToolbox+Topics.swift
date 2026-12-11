@@ -12,6 +12,11 @@ import SingularityCore
 ///   freely in the topic's terminals"), but never while the terminal holds a question or waits on
 ///   a permission (it never answers one), always into the same program that was checked, and
 ///   refused in a read-only Space (`AgentActionKind.topicTerminal`).
+/// - `topic_close_terminal` (owner decision 2026-12-11): closes one of the topic's own terminal tabs,
+///   without a card, but never while the terminal holds a question or waits on a permission, never
+///   while a program runs in it or herdr terminals hang under it (it is not killed silently: the
+///   agent is told to send Ctrl-C first), never in a read-only Space and never in a quiet turn
+///   (the plugin's `quietMayUse`). Outside agents and the Assistant still can't close a terminal.
 /// - `topic_show`: a tab of the topic on the topic's stage (see `AppState.showTopicTab`).
 /// - `topic_update`: the topic's own file (title, next, holder, waiting-on, where I left off, stage,
 ///   sources), cleaned, at most one write per 10 s (`TopicToolRules`); a title also renames the
@@ -23,6 +28,7 @@ import SingularityCore
 /// switches never count for it. Everything from a terminal is untrusted and goes out wrapped.
 extension AgentToolbox {
     static let topicWaitsOnQuestion = "This terminal is waiting on a question for the owner."
+    static let topicTerminalBusy = "This terminal is still running a program. Send Ctrl-C with topic_key first, then close it."
     static let keyChoices = "key must be \"escape\" or \"ctrl-c\"."
     static let tooManyStarts = "At most \(TopicToolRules.startsPerMinute) terminals a minute per topic. Try again in a minute."
     static let accountUnusable = "The Space's Claude account folder can't be used, so no terminal was started."
@@ -89,6 +95,13 @@ extension AgentToolbox {
                      "project": text("A project of this Space, by name. Default: the topic folder's project."),
                  ], required: ["command"]),
                  annotations: acting),
+            Tool(name: "topic_close_terminal",
+                 description: "Close one of your topic's own terminal tabs. Refused while the terminal holds a question or "
+                    + "waits on a permission (the owner's to answer), while a program still runs in it or terminals hang "
+                    + "under it (press Ctrl-C with topic_key first, then close it), and in a Space that is read-only. "
+                    + "Pages are closed with the Space's close tool.",
+                 inputSchema: Self.schema(["tab_id": tabID], required: ["tab_id"]),
+                 annotations: acting),
             Tool(name: "topic_show",
                  description: "Put one of your topic's tabs on the topic's stage, where the owner sees it.",
                  inputSchema: Self.schema(["tab_id": tabID], required: ["tab_id"]),
@@ -150,6 +163,8 @@ extension AgentToolbox {
             return try await topicKey(space, tab: tab, key: key, record: record)
         case "topic_start_terminal":
             return try await topicStartTerminal(space, topic: topic, arguments: arguments, record: record)
+        case "topic_close_terminal":
+            return try await topicCloseTerminal(space, args, record: record)
         case "topic_show":
             let tabID = try args.tabID()
             try refuseOutsideTopicTab(tabID, space, record)
@@ -176,15 +191,21 @@ extension AgentToolbox {
         }
     }
 
-    /// A terminal of the topic (as the Space is now), marked as "agent at work" for the call.
-    private func topicTerminal(_ space: Space, _ args: Arguments, _ record: CallRecord) throws -> BrowserTab {
+    /// A terminal of the topic (as the Space is now), not yet marked: the tab check alone.
+    private func topicTerminalTab(_ space: Space, _ args: Arguments, _ record: CallRecord) throws -> BrowserTab {
         let tabID = try args.tabID()
         try refuseOutsideTopicTab(tabID, space, record)
         guard let state, let tab = state.space(space.id)?.tab(tabID), tab.isTerminal else {
             throw ToolError("Tab \(tabID.uuidString.lowercased()) is not a terminal.")
         }
         record.tabID = tabID
-        state.beginAgentWork(on: tabID)
+        return tab
+    }
+
+    /// A terminal of the topic (as the Space is now), marked as "agent at work" for the call.
+    private func topicTerminal(_ space: Space, _ args: Arguments, _ record: CallRecord) throws -> BrowserTab {
+        let tab = try topicTerminalTab(space, args, record)
+        state?.beginAgentWork(on: tab.id)
         return tab
     }
 
@@ -403,6 +424,43 @@ extension AgentToolbox {
         }
         record.tabID = tabID
         return "Started a terminal in your topic: tab_id \(tabID.uuidString.lowercased()). It is not shown to the owner by itself."
+    }
+
+    /// Whether closing would stop something: a program in front of the shell, or herdr terminals
+    /// hanging under the tab (`HerdrChildren.closeWarning`, the owner's own close question).
+    /// No session yet (a tab never shown) is an idle shell.
+    private func topicTerminalIsBusy(_ tabID: UUID) -> Bool {
+        guard let state else { return true }
+        let program = state.terminalHandle(tabID)?.foregroundProgram
+        return state.herdr.children(of: tabID).closeWarning(program: program) != nil
+    }
+
+    /// The refusals that don't depend on the Space: a held question or a permission (the agent
+    /// never touches those), a running program. Read now, never cached.
+    private func topicCloseRefusal(_ tabID: UUID) -> String? {
+        guard let state else { return "Browser is shutting down." }
+        if state.inbox.waitsOnPermission(tabID: tabID) { return Self.waitsOnPermission }
+        if state.inbox.heldQuestion(forTab: tabID) != nil { return Self.topicWaitsOnQuestion }
+        if topicTerminalIsBusy(tabID) { return Self.topicTerminalBusy }
+        return nil
+    }
+
+    /// Owner decision 2026-12-11: no card, but refused while a question or permission waits, while
+    /// something runs in it (told to send Ctrl-C first; never killed silently, so the owner is
+    /// never asked either), in a read-only Space, and (plugin side) in a quiet turn. Checked again
+    /// after the Space's check, with nothing awaited between that and the close. Closes like the
+    /// agent's own `close` of a page: `byAgent`, so the stage moves as it does there.
+    private func topicCloseTerminal(_ space: Space, _ args: Arguments, record: CallRecord) async throws -> String {
+        let tab = try topicTerminalTab(space, args, record)
+        let tabID = tab.id
+        try await authorizeTopicAction(space, record)
+        if let refusal = topicCloseRefusal(tabID) { throw ToolError(refusal) }
+        guard let state, topicStillHolds(space, tabID, record), state.space(space.id)?.tab(tabID)?.isTerminal == true else {
+            record.decision = "changed"
+            throw ToolError(Self.notInTopic)
+        }
+        state.closeTab(tabID, in: space.id, confirmIfBusy: false, byAgent: true)
+        return "Closed terminal tab_id \(tabID.uuidString.lowercased())."
     }
 
     // MARK: - The topic's file

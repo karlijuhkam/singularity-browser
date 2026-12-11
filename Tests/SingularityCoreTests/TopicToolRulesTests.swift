@@ -208,7 +208,7 @@ import Testing
 
     @Test func topicToolNamesHaveNoSpacePrefix() {
         #expect(AgentToolName.topicTools == ["topic_info", "topic_terminals", "topic_read_terminal", "topic_send", "topic_key",
-                                             "topic_start_terminal", "topic_show", "topic_update"])
+                                             "topic_start_terminal", "topic_close_terminal", "topic_show", "topic_update"])
         for name in AgentToolName.topicTools { #expect(AgentToolName.parse(name) == nil) }
     }
 

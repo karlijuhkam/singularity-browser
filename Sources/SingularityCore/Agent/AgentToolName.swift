@@ -20,7 +20,7 @@ public enum AgentToolName {
     /// A topic's agent's own tools (plan 2), on a topic's connection only. No Space prefix: a
     /// topic's connection has exactly one Space.
     public static let topicTools = ["topic_info", "topic_terminals", "topic_read_terminal", "topic_send", "topic_key",
-                                    "topic_start_terminal", "topic_show", "topic_update"]
+                                    "topic_start_terminal", "topic_close_terminal", "topic_show", "topic_update"]
 
     public static func make(slug: String, tool: String) -> String {
         slug + separator + tool
