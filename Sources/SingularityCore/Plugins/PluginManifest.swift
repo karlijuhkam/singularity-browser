@@ -51,6 +51,10 @@ public struct PluginManifest: Codable, Equatable, Sendable {
         /// its topic's Space account (`CLAUDE_CONFIG_DIR` set by the app). Needs `programs`, `browser`
         /// and a `panel`. Plan 2 of the topic workspace.
         public var topics: Bool
+        /// The topic agent also leads the owner's day ("Today"): reads every topic's facts across the
+        /// Spaces with Topics on, on the default Claude account, and keeps a diary in the owner's vault.
+        /// Needs `topics`. Owner decision 2026-12-11 (spec 2026-12-11-today-design.md).
+        public var today: Bool
 
         /// Every program name whose path is pinned at approval.
         public var pinnedNames: Set<String> {
@@ -62,7 +66,8 @@ public struct PluginManifest: Codable, Equatable, Sendable {
                     programs: [String] = [], programEnv: [String] = [],
                     frontTab: Bool = false, browser: Bool = false, terminals: Bool = false,
                     openTerminals: [String] = [], notifications: Bool = false, ask: Bool = false,
-                    topics: Bool = false) {
+                    topics: Bool = false, today: Bool = false) {
+            self.today = today
             self.ask = ask
             self.topics = topics
             self.openTerminals = openTerminals
@@ -89,7 +94,7 @@ public struct PluginManifest: Codable, Equatable, Sendable {
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: Key.self)
             let known: Set<String> = ["pageAdditions", "fillForms", "commands", "network", "programs", "programEnv", "frontTab", "browser", "terminals",
-                                      "openTerminals", "notifications", "ask", "topics"]
+                                      "openTerminals", "notifications", "ask", "topics", "today"]
             for key in c.allKeys where !known.contains(key.stringValue) {
                 throw PluginError.unknownPermission(key.stringValue)
             }
@@ -109,6 +114,7 @@ public struct PluginManifest: Codable, Equatable, Sendable {
             notifications = try field("notifications", false)
             ask = try field("ask", false)
             topics = try field("topics", false)
+            today = try field("today", false)
         }
     }
 
@@ -192,6 +198,7 @@ public struct PluginManifest: Codable, Equatable, Sendable {
         try validatePanel()
         try validateAsk()
         try validateTopics()
+        if permissions.today, !permissions.topics { throw .todayNeedsTopics }
 
         for path in [background, page?.script, panel?.page].compactMap({ $0 }) {
             guard Self.isRegularFile(path, inside: folder) else { throw .missingFile(path) }

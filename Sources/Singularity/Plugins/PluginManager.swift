@@ -926,6 +926,13 @@ final class PluginManager {
         return plugin(id)?.approval?.permissions.topics == true
     }
 
+    /// Whether plugin `id` may lead the owner's day: `topics` approved (see `topicsApproved`) and
+    /// `today` in both its manifest and its approval.
+    func todayApproved(_ id: String) -> Bool {
+        guard topicsApproved(id), let manifest = browserManifest(id), manifest.permissions.today else { return false }
+        return plugin(id)?.approval?.permissions.today == true
+    }
+
     /// Whether a plugin's connection may use `space` now: the plugin is approved with `browser`
     /// (in its manifest and its approval) and the Space is switched on for it. Checked when its
     /// tools are listed and again at every call.

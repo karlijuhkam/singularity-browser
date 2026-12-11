@@ -1,15 +1,16 @@
 {
   "id": "topic-agent",
   "name": "Topic Agent",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "An agent for each topic, running on the topic's Space Claude account.",
   "author": "Karli Juhkam",
   "background": "background.ts",
-  "panel": { "page": "stream.tsx", "title": "Topic" },
+  "panel": { "page": "stream.tsx", "title": "Today" },
   "permissions": {
     "programs": ["claude"],
     "programEnv": ["CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SDK_READS_SESSION_STATE"],
     "browser": true,
-    "topics": true
+    "topics": true,
+    "today": true
   }
 }

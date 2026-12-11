@@ -32,6 +32,8 @@ public enum PluginError: Error, Equatable, Sendable {
     case topicsNeedProgram
     case topicsNeedBrowser
     case topicsNeedPanel
+    /// `today` without `topics`: Today is the topic agent's extra duty.
+    case todayNeedsTopics
     case missingLockfile
     case pageSiteNotPermitted(String)
     /// A symlink inside a plugin folder (it could point outside the plugin); the path is relative.

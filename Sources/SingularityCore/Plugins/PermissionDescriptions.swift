@@ -56,6 +56,10 @@ public enum PermissionDescriptions {
             out.append("Runs an agent for each topic in Spaces with Topics on, under that Space's Claude account; "
                        + "it acts in the topic's terminals without asking")
         }
+        if permissions.today {
+            out.append("Leads your day as Today: reads the facts of every topic in every Space with Topics on, "
+                       + "on your default Claude account, and writes its diary to your vault")
+        }
         if let packages, !packages.packages.isEmpty {
             let n = packages.packages.count
             var line = "Installs \(n) \(n == 1 ? "package" : "packages") from the npm registry"

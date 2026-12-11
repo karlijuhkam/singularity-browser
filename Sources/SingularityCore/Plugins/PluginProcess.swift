@@ -688,7 +688,7 @@ public final class PluginProcess: @unchecked Sendable {
     static func permissionFlags(_ permissions: PluginManifest.Permissions) -> String {
         #"{"frontTab":\#(permissions.frontTab),"browser":\#(permissions.browser),"terminals":\#(permissions.terminals),"#
             + #""openTerminals":\#(!permissions.openTerminals.isEmpty),"notifications":\#(permissions.notifications),"ask":\#(permissions.ask),"#
-            + #""topics":\#(permissions.topics)}"#
+            + #""topics":\#(permissions.topics),"today":\#(permissions.today)}"#
     }
 
     /// Exactly what Bun gets; nothing is inherited from the app (whose environment may hold tokens,

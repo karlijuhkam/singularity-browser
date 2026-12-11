@@ -29,6 +29,7 @@ extension PluginError {
         case .topicsNeedProgram: return "it asks for topics but has no program"
         case .topicsNeedBrowser: return "it asks for topics but doesn't use the browser"
         case .topicsNeedPanel: return "it asks for topics but has no panel"
+        case .todayNeedsTopics: return "it asks for today but not for topics"
         case .networkNotAvailable: return "it asks for internet access, which plugins can't have yet"
         case .missingLockfile: return "it uses packages but has no bun.lock"
         case .pageSiteNotPermitted(let site): return "its page script runs on \(site) without permission"

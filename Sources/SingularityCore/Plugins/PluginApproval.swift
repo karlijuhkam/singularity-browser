@@ -289,6 +289,7 @@ extension PluginManifest.Permissions {
         if notifications && !approved.notifications { return true }
         if ask && !approved.ask { return true }
         if topics && !approved.topics { return true }
+        if today && !approved.today { return true }
         return false
     }
 }

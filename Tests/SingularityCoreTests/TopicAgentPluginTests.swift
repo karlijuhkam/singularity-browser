@@ -13,12 +13,12 @@ private let topicAgentFolder = URL(filePath: #filePath)
         let manifest = try PluginManifest.load(from: topicAgentFolder)
         #expect(manifest.id == "topic-agent")
         #expect(manifest.background == "background.ts")
-        #expect(manifest.panel == .init(page: "stream.tsx", title: "Topic"))
+        #expect(manifest.panel == .init(page: "stream.tsx", title: "Today"))
         #expect(manifest.permissions.programs == ["claude"])
         // No CLAUDE_CONFIG_DIR: the app sets each topic program's account itself.
         #expect(manifest.permissions.programEnv == ["CLAUDE_AGENT_SDK_VERSION", "CLAUDE_CODE_ENTRYPOINT",
                                                     "CLAUDE_CODE_SDK_READS_SESSION_STATE"])
-        #expect(manifest.permissions.browser && manifest.permissions.topics)
+        #expect(manifest.permissions.browser && manifest.permissions.topics && manifest.permissions.today)
         #expect(!manifest.permissions.frontTab && !manifest.permissions.terminals && !manifest.permissions.ask)
         #expect(manifest.permissions.commands.isEmpty && manifest.permissions.network.isEmpty)
     }

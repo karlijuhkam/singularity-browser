@@ -42,6 +42,35 @@ import Testing
         #expect(!old.widens(new))
     }
 
+    @Test func todayNeedsTopics() throws {
+        #expect(throws: PluginError.todayNeedsTopics) {
+            _ = try manifest(#""today":true,"browser":true,"programs":["claude"]"#)
+        }
+        #expect(PluginError.todayNeedsTopics.userMessage == "it asks for today but not for topics")
+    }
+
+    @Test func todayDecodes() throws {
+        let m = try manifest(#""today":true,"topics":true,"browser":true,"programs":["claude"]"#)
+        #expect(m.permissions.today)
+        #expect(try !manifest("").permissions.today)
+    }
+
+    @Test func todayIsAWidening() {
+        let old = PluginManifest.Permissions(programs: ["claude"], browser: true, topics: true)
+        let new = PluginManifest.Permissions(programs: ["claude"], browser: true, topics: true, today: true)
+        #expect(new.widens(old))
+        #expect(!new.widens(new))
+        #expect(!old.widens(new))
+    }
+
+    @Test func todayHasASheetLine() {
+        let line = "Leads your day as Today: reads the facts of every topic in every Space with Topics on, "
+            + "on your default Claude account, and writes its diary to your vault"
+        let with = PermissionDescriptions.lines(for: .init(programs: ["claude"], browser: true, topics: true, today: true), commandPaths: [:])
+        #expect(with.contains(line))
+        #expect(!PermissionDescriptions.lines(for: .init(programs: ["claude"], browser: true, topics: true), commandPaths: [:]).contains(line))
+    }
+
     @Test func topicsHasASheetLine() {
         let line = "Runs an agent for each topic in Spaces with Topics on, under that Space's Claude account; "
             + "it acts in the topic's terminals without asking"
