@@ -983,6 +983,19 @@ extension AppState {
         selectedTopic(in: windowID).flatMap(topicItems)?.items ?? []
     }
 
+    /// A pill dragged on the strip, dropped in front of `target` (nil: after the last kept pill).
+    /// It goes through `Space.moveTab(_:to:atRow:)`, so the sidebar's order changes with the strip's
+    /// and no second order is kept (`TopicRules.stripMove`).
+    func moveStripItem(_ dragged: UUID, before target: UUID?, in windowID: UUID?) {
+        guard let topic = selectedTopic(in: windowID), let (space, items) = topicItems(topic),
+              case .resolved(_, let folderID) = topic.pointer,
+              let move = TopicRules.stripMove(dragged, before: target, items: items, topicFolder: folderID, space: space)
+        else { return }
+        let hidden = classicHiddenFolderIDs(in: space)
+        mutateSpace(space.id) { $0.moveTab(dragged, to: move.section, atRow: move.row, hiding: hidden) }
+        followClassicTopics()
+    }
+
     /// The window's topic's folder (where the strip's "+" puts new tabs).
     func topicFolderID(in windowID: UUID?) -> UUID? {
         guard case .resolved(_, let folderID) = selectedTopic(in: windowID)?.pointer else { return nil }

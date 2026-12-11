@@ -3,11 +3,15 @@ import SwiftUI
 
 /// The strip under the topic's header: one pill per item (`AppState.topicStrip(in:)`: kept items in
 /// sidebar order, one-off pages last), then "+". A pill puts its item on the stage; "+" opens the
-/// palette, whose new tabs land in the topic's folder (`showTopicPalette`).
+/// palette, whose new tabs land in the topic's folder (`showTopicPalette`). A kept pill can be
+/// dragged in front of another (or to the end of the kept ones): that moves the tab in the sidebar
+/// (`AppState.moveStripItem`), so the strip and the sidebar share one order.
 struct TopicStrip: View {
     @Environment(AppState.self) private var state
     @Environment(\.browserWindowID) private var windowID
     let space: Space
+    /// The end of the kept pills (the gap before "+") is a drop target while a pill hovers over it.
+    @State private var endIsTargeted = false
 
     /// A pill's title is cut to this many characters.
     static let titleLimit = 40
@@ -20,6 +24,15 @@ struct TopicStrip: View {
                 ForEach(items, id: \.tabID) { item in
                     TopicPill(item: item, space: space, isOnStage: item.tabID == onStage)
                 }
+                // Dropped here, a pill goes after the last kept one (one-off pages stay behind it).
+                Color.clear
+                    .frame(width: 8, height: 24)
+                    .overlay(alignment: .leading) { DropBar(isTargeted: endIsTargeted) }
+                    .onDrop(of: TabDrop.types, isTargeted: $endIsTargeted) { providers in
+                        TabDrop.handle(providers) { dragged in
+                            if case .tab(let id) = dragged { state.moveStripItem(id, before: nil, in: windowID) }
+                        }
+                    }
                 Button {
                     state.showTopicPalette(in: windowID)
                 } label: {
@@ -49,9 +62,9 @@ struct TopicStrip: View {
         return "\(title), \(badge) new"
     }
 
-    /// A pill's context menu: Close, and Keep for a one-off page.
+    /// A pill's context menu: Rename…, Close, and Keep for a one-off page.
     static func pillMenuTitles(isOneOff: Bool) -> [String] {
-        isOneOff ? ["Close", "Keep"] : ["Close"]
+        isOneOff ? ["Rename…", "Close", "Keep"] : ["Rename…", "Close"]
     }
 
     /// The terminal's state dot (as in the inbox's Running list): accent while working, orange
@@ -70,6 +83,17 @@ struct TopicStrip: View {
     }
 }
 
+/// The thin accent bar that shows where a dragged pill will land.
+private struct DropBar: View {
+    let isTargeted: Bool
+    var body: some View {
+        Capsule()
+            .fill(Color.accentColor)
+            .frame(width: 2, height: 20)
+            .opacity(isTargeted ? 1 : 0)
+    }
+}
+
 /// One pill. A page: its favicon and title. A terminal: its state dot and title. Then the badge
 /// its topic's agent set, if any (a small accent capsule with the count). A one-off page has a
 /// dashed border and, while the pointer is over it, a "Keep" button.
@@ -80,6 +104,7 @@ private struct TopicPill: View {
     let space: Space
     let isOnStage: Bool
     @State private var hovering = false
+    @State private var isDropTarget = false
 
     var body: some View {
         HStack(spacing: 4) {
@@ -138,8 +163,19 @@ private struct TopicPill: View {
                 Capsule().strokeBorder(.secondary, style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
             }
         }
+        .overlay(alignment: .leading) { DropBar(isTargeted: isDropTarget).offset(x: -5) }
         .onHover { hovering = $0 }
+        // A kept pill is dragged in front of another; a one-off page stays at the end, so it is
+        // neither dragged nor dropped on.
+        .onDrag { TabDrag.stripProvider(for: item.tabID) } preview: { Text(verbatim: TopicStrip.pillTitle(item.title)).padding(4) }
+        .onDrop(of: TabDrop.types, isTargeted: $isDropTarget) { providers in
+            guard !item.isOneOff else { return false }
+            return TabDrop.handle(providers) { dragged in
+                if case .tab(let id) = dragged { state.moveStripItem(id, before: item.tabID, in: windowID) }
+            }
+        }
         .contextMenu {
+            Button("Rename…") { state.promptRenameTab(item.tabID, in: space.id) }
             Button("Close") { state.closeTab(item.tabID, in: space.id) }
             if item.isOneOff { Button("Keep") { state.keepOneOff(item.tabID) } }
         }

@@ -113,6 +113,27 @@ public enum TopicRules {
         return items.filter { !$0.isOneOff } + items.filter(\.isOneOff)
     }
 
+    /// Where a pill dragged on the strip goes in the sidebar: the section and row to hand to
+    /// `Space.moveTab(_:to:atRow:)`, so the sidebar's order is the only order there is.
+    /// `target` is the pill the dragged one was dropped in front of (nil: after the last kept pill).
+    /// The row counts `sidebarItems(in:)` of the folder the target is in (the topic's folder or one
+    /// inside it), so a drop in front of a pill from a subfolder puts the tab into that subfolder.
+    /// One-off pages stay at the end of the strip: they are neither dragged nor dropped in front of
+    /// (nil), and a drop after the last kept pill lands at the end of the topic's own folder, which
+    /// is still in front of them. Also nil for a drop onto the pill itself or onto a pill of its own
+    /// split (nothing moves), and for tabs that are not in `items`.
+    public static func stripMove(_ dragged: UUID, before target: UUID?, items: [TopicItem], topicFolder: UUID,
+                                 space: Space) -> (section: SidebarSection, row: Int)? {
+        guard let item = items.first(where: { $0.tabID == dragged }), !item.isOneOff else { return nil }
+        guard let target else { return (.folder(topicFolder), .max) }
+        guard target != dragged, let targetItem = items.first(where: { $0.tabID == target }), !targetItem.isOneOff,
+              let folderID = space.tab(target)?.folderID else { return nil }
+        if let group = space.splitGroup(containing: dragged), group.root.tabIDs.contains(target) { return nil }
+        let section = SidebarSection.folder(folderID)
+        guard let row = space.sidebarItems(in: section).firstIndex(where: { $0.tabIDs.contains(target) }) else { return nil }
+        return (section, row)
+    }
+
     /// The one-off pages leaving the topic drops: web tabs marked `isOneOff` in the topic's folder
     /// or a folder inside it (the walk of `TopicScope.tabIDs`, less any other topic's folder inside
     /// it), never one in `onScreen`. A terminal, note or other kind is never dropped, even if

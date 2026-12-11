@@ -28,6 +28,10 @@ public struct BrowserTab: Codable, Hashable, Identifiable, Sendable {
     public var id: UUID
     public var kind: TabKind
     public var title: String
+    /// A name the owner gave the tab ("Rename…"). Shown everywhere instead of `title`; a page load
+    /// or a terminal's title change writes `title` only, so it never overwrites this. nil: none
+    /// (an empty name is stored as nil, see `rename(to:)`).
+    public var customTitle: String?
     public var isPinned: Bool
     /// When set, the tab is shown inside that folder (regardless of `isPinned`).
     public var folderID: UUID?
@@ -60,6 +64,9 @@ public struct BrowserTab: Codable, Hashable, Identifiable, Sendable {
         id = try container.decode(UUID.self, forKey: .id)
         kind = try container.decode(TabKind.self, forKey: .kind)
         title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
+        // Files written before the field existed have none; an empty or unreadable value reads as none.
+        customTitle = ((try? container.decodeIfPresent(String.self, forKey: .customTitle)) ?? nil)
+            .flatMap(BrowserTab.cleanCustomTitle)
         isPinned = try container.decodeIfPresent(Bool.self, forKey: .isPinned) ?? false
         folderID = try container.decodeIfPresent(UUID.self, forKey: .folderID)
         openedByAgent = try container.decodeIfPresent(Bool.self, forKey: .openedByAgent) ?? false
@@ -148,8 +155,21 @@ public struct BrowserTab: Codable, Hashable, Identifiable, Sendable {
     /// Space's home. `front` never names the first two; a home it names by kind only.
     public var isHiddenFromAgents: Bool { isPlugin || isNote || isHome }
 
-    /// Title to show in the UI: the page title, else the host, else the raw URL.
+    /// The owner's name for the tab: whitespace trimmed, nil when nothing is left (which restores
+    /// the page's own title).
+    public static func cleanCustomTitle(_ name: String) -> String? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Gives the tab the owner's name; an empty one removes it, so the page's title shows again.
+    public mutating func rename(to name: String) {
+        customTitle = BrowserTab.cleanCustomTitle(name)
+    }
+
+    /// Title to show in the UI: the owner's name, else the page title, else the host, else the raw URL.
     public var displayTitle: String {
+        if let customTitle, !customTitle.isEmpty { return customTitle }
         if !title.isEmpty { return title }
         return untitledDisplayTitle
     }

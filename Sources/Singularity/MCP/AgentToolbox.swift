@@ -366,7 +366,7 @@ final class AgentToolbox {
             // While its page loads another address, the stored title may still be the old page's.
             let titleIsCurrent = state?.web.existingController(tab.id)?.titleIsCurrent ?? true
             var entry: [String: Any] = ["tab_id": tab.id.uuidString.lowercased(),
-                                        "title": titleIsCurrent ? tab.displayTitle : tab.untitledDisplayTitle]
+                                        "title": titleIsCurrent || tab.customTitle != nil ? tab.displayTitle : tab.untitledDisplayTitle]
             switch tab.kind {
             case .web(let url): entry["kind"] = "web"; entry["url"] = url.absoluteString
             case .terminal(let directory): entry["kind"] = "terminal"; entry["directory"] = directory

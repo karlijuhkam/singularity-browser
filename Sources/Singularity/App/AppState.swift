@@ -1669,6 +1669,29 @@ final class AppState {
         }
     }
 
+    /// Gives a tab the owner's name; an empty `name` restores the page's own title. Page loads write
+    /// `title` only, so the name stays.
+    func renameTab(_ tabID: UUID, in spaceID: UUID, to name: String) {
+        mutateSpace(spaceID) { $0.updateTab(tabID) { $0.rename(to: name) } }
+    }
+
+    /// The tab menu's "Rename…": asks for a name, the tab's shown title to start with. Empty = back
+    /// to the page's title.
+    func promptRenameTab(_ tabID: UUID, in spaceID: UUID) {
+        guard let tab = space(spaceID)?.tab(tabID) else { return }
+        let alert = NSAlert()
+        alert.messageText = "Rename Tab"
+        alert.informativeText = "Leave it empty to use the page's own title again."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.stringValue = tab.customTitle ?? tab.displayTitle
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        renameTab(tabID, in: spaceID, to: field.stringValue)
+    }
+
     /// A click on a folder's row in the sidebar: folds it, or unfolds it.
     func toggleFolder(_ folderID: UUID) {
         guard let folder = selectedSpace?.folders.first(where: { $0.id == folderID }) else { return }

@@ -236,8 +236,8 @@ extension AppTests {
     }
 
     @Test func aPillsMenuOffersClose() {
-        #expect(TopicStrip.pillMenuTitles(isOneOff: false) == ["Close"])
-        #expect(TopicStrip.pillMenuTitles(isOneOff: true) == ["Close", "Keep"])
+        #expect(TopicStrip.pillMenuTitles(isOneOff: false) == ["Rename…", "Close"])
+        #expect(TopicStrip.pillMenuTitles(isOneOff: true) == ["Rename…", "Close", "Keep"])
     }
 
     @Test func pillClickPutsOnStage() async throws {

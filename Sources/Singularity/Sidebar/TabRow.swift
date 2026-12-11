@@ -121,6 +121,12 @@ enum TabDrag {
         return payload(.split(groupID: groupID))
     }
 
+    /// A topic strip's pill dragged along the strip: the same payload, but no drag session, so the
+    /// panes' drop layers stay down (the pill can't be dropped on the page to build a split).
+    static func stripProvider(for tabID: UUID) -> NSItemProvider {
+        payload(.tab(tabID))
+    }
+
     private static func payload(_ payload: TabDragPayload) -> NSItemProvider {
         let text = payload.string
         let provider = NSItemProvider()
@@ -298,6 +304,10 @@ struct TabContextMenu: View {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(url.absoluteString, forType: .string)
             }
+        }
+
+        if !tab.isHome {
+            Button("Rename…") { state.promptRenameTab(tab.id, in: space.id) }
         }
 
         if offers.close {
