@@ -605,8 +605,8 @@ export type RunOptions = {
   askOwner: (card: { tool: string; server: string; summary: string; input: string }, signal: AbortSignal | undefined) => Promise<boolean>;
   /** What the decision needs now: the chosen connectors' server names and the readable folders (topics: `toolDecision`). */
   scope?: () => ToolScope;
-  /** Decides a call instead of `toolDecision` (Today: `todayDecision`). */
-  decide?: (toolName: string, input: Record<string, unknown>) => Promise<ToolVerdict>;
+  /** Decides a call instead of `toolDecision` (Today: `todayDecision`). `toolUseID`: the SDK's id of the call, as the tool events carry it. */
+  decide?: (toolName: string, input: Record<string, unknown>, toolUseID?: string) => Promise<ToolVerdict>;
 };
 
 function errorText(error: unknown): string {
@@ -748,20 +748,20 @@ export class TopicRun {
 
   #sdkOptions(): Record<string, unknown> {
     const options: Record<string, unknown> = { ...this.options.sdkOptionsFor() };
-    options.canUseTool = (toolName: string, input: Record<string, unknown>, context: { signal?: AbortSignal }) =>
-      this.#canUseTool(toolName, input, context?.signal);
+    options.canUseTool = (toolName: string, input: Record<string, unknown>, context: { signal?: AbortSignal; toolUseID?: string }) =>
+      this.#canUseTool(toolName, input, context?.signal, typeof context?.toolUseID === "string" ? context.toolUseID : undefined);
     options.spawnClaudeCodeProcess = (o: { args: string[]; env: Record<string, string | undefined>; signal?: AbortSignal }) => this.#spawn(o);
     return options;
   }
 
-  async #canUseTool(toolName: string, input: Record<string, unknown>, signal: AbortSignal | undefined) {
+  async #canUseTool(toolName: string, input: Record<string, unknown>, signal: AbortSignal | undefined, toolUseID?: string) {
     if (typeof toolName !== "string" || input === null || typeof input !== "object") {
       return { behavior: "deny" as const, message: "This agent can't use that." };
     }
     let decision: ToolVerdict = "deny";
     try {
       // Fails closed: a run given neither `decide` nor `scope` denies everything.
-      if (this.options.decide) decision = await this.options.decide(toolName, input);
+      if (this.options.decide) decision = await this.options.decide(toolName, input, toolUseID);
       else if (this.options.scope) decision = await toolDecision(toolName, input, this.options.scope());
     } catch (error) {
       this.deps.log?.("couldn't judge a tool call: " + errorText(error));

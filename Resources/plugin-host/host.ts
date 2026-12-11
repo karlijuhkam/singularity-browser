@@ -352,11 +352,14 @@ const storage = Object.freeze({
 //   advance()             → { ok, … }: on to the next item. endDay() → { ok }: the day ends.
 //   reportConnectors([{ name, url }]) → { ok, kept }: the connectors found for Today's account.
 //   closeTopic(topicID)   → { ok }: only from the panel page's Close button (the owner's click).
+//   endsReceived([dayKey]) → { ok, removed }: these ended days' dayEnded is kept by the plugin now; the
+//                           app may forget them (until then it sends each again, about once a minute).
 //   onEvent(cb)           → cb({ kind, … }) for "dayStarted", "currentChanged" { itemID }, "advanced"
 //                           { itemID (the finished one), nextItemID, by: "owner" | "today" }, "limit"
 //                           { activeMinutes }, "over" { activeMinutes } and "dayEnded" { dayKey, reason:
 //                           "owner" | "boundary" | "launch", day (the ended day, as state() gave it) }; the
-//                           app keeps a dayEnded until a plugin with today hears it. A hint: nothing is answered.
+//                           app keeps a dayEnded until a plugin acknowledges it with endsReceived. A hint:
+//                           nothing is answered.
 //
 // Backpressure: the app sends at most about 1 MB of output that the plugin hasn't read yet. stdout
 // reports what its reader has taken (in _read), and the app reads the program further only then,
@@ -684,6 +687,15 @@ const today = Object.freeze({
     if (typeof topicID !== "string") return Promise.reject(new TypeError("today.closeTopic(topicID: string)"));
     if (!reach.today) return Promise.resolve({ ok: false, error: "needs the today permission" });
     return requestAppData("today.closeTopic", { topicID });
+  },
+
+  /** These ended days' dayEnded is kept by the plugin: the app may forget them. */
+  endsReceived(dayKeys: string[]): Promise<any> {
+    if (!Array.isArray(dayKeys) || !dayKeys.every((k) => typeof k === "string")) {
+      return Promise.reject(new TypeError("today.endsReceived(dayKeys: string[])"));
+    }
+    if (!reach.today) return Promise.resolve({ ok: false, error: "needs the today permission" });
+    return requestAppData("today.endsReceived", { dayKeys });
   },
 
   /** Called with `{ kind, … }` when the owner's day moves on. One-way: a hint, nothing is sent back. */

@@ -16,15 +16,20 @@
 //   No `strictMcpConfig` (it drops every claude.ai connector).
 // - `settingSources: ["user"]` (the personal account's CLAUDE.md and settings), `disableAllHooks`,
 //   `permissionMode: "default"` and nothing in `allowedTools`, so every call comes to `todayDecision`:
-//   - Today's own four tools run;
+//   - Today's own four tools run, except that during a quiet turn (an app event, nobody watching)
+//     `set_plan`, `advance` and `end_day` are denied: only `facts` runs then;
 //   - the diary write (spec rule 4): Second Brain `write_note`, `append_note` or `edit_note` on
 //     exactly `paevik/<day key>.md` in exactly `karlijuhkam/karli-personal`, with only the tool's own
 //     input keys, through a Second Brain among Today's chosen connectors, runs without a card
-//     (`diaryWriteAllowed`). The day keys are the running day's and
-//     the last ended day's (a `dayEnded` turn writes the ended day's file);
+//     (`diaryWriteAllowed`). The day keys are the running day's and every pending ended day's (a
+//     `dayEnded` turn writes the ended day's file);
 //   - any other connector call is judged as a topic's is (`toolDecision`'s connector rule: a read
 //     of a chosen connector runs, the rest asks on a card);
 //   - everything else (the door, built-in tools, anything unnamed) is denied, not carded.
+//   A reported connector whose server name is `singularity_today` is never chosen (today.ts drops it).
+// The app enforces the no-door rule too: the plugin's untagged program (Today's `claude`) is never
+// the plugin's own door connection (PluginManager.ownerOfConnection), so whatever it starts that
+// reaches `singularity-mcp` is an outside agent.
 // Known limits: the account's own `permissions.allow` rules (settingSources "user") may pre-approve
 // a connector call past canUseTool, as for the topic agent (I-2). That an in-process (`sdk`) server
 // alone, with no stdio server, keeps the URL allow-list working (provider-topic.ts: "without a stdio
@@ -64,6 +69,8 @@ export const TODAY_SERVER = "singularity_today";
 
 /** Today's own tools, as Claude names them `mcp__singularity_today__<name>`. */
 export const TODAY_TOOL_NAMES: ReadonlySet<string> = new Set(["facts", "set_plan", "advance", "end_day"]);
+/** The ones that change the day: never during a quiet turn (nobody watches, the facts are untrusted). */
+export const TODAY_ACTING_TOOLS: ReadonlySet<string> = new Set(["set_plan", "advance", "end_day"]);
 
 /** The input keys each diary tool has (Second Brain's schemas); a call with any other key asks. */
 const DIARY_TOOL_KEYS: Record<string, ReadonlySet<string>> = {
@@ -107,27 +114,34 @@ export function diaryWriteAllowed(toolName: string, input: unknown, dayKeys: Set
 export type TodayScope = {
   /** The chosen connectors' server names (`chosenServerNames` of Today's reported connectors and its chosen URLs). */
   chosenServers: Set<string>;
-  /** The running day's key and the last ended day's. */
+  /** The running day's key and every pending ended day's. */
   dayKeys: Set<string>;
+  /** A quiet turn runs (an app event, not the owner's message): Today's acting tools are denied. */
+  quiet: boolean;
   /** `secondBrainServer` of Today's reported connectors. */
   secondBrainServer: string | null;
 };
 
 /**
- * What canUseTool does with a Today call: Today's four tools run; the diary write runs; any other
+ * What canUseTool does with a Today call: Today's four tools run (during a quiet turn only `facts`;
+ * `set_plan`, `advance` and `end_day` are denied); the diary write runs; any other
  * connector call is judged by `toolDecision`'s connector rule (a read of a chosen connector runs,
  * the rest asks); the door, built-in tools and everything else are denied.
  */
 export async function todayDecision(toolName: string, input: unknown, scope: TodayScope): Promise<ToolVerdict> {
   const parts = mcpParts(toolName);
   if (!parts || parts.server === "singularity") return "deny";
-  if (parts.server === TODAY_SERVER) return TODAY_TOOL_NAMES.has(parts.name) ? "allow" : "deny";
+  if (parts.server === TODAY_SERVER) {
+    if (!TODAY_TOOL_NAMES.has(parts.name)) return "deny";
+    return scope.quiet && TODAY_ACTING_TOOLS.has(parts.name) ? "deny" : "allow";
+  }
+  const chosenServers = new Set([...scope.chosenServers].filter((name) => name !== TODAY_SERVER));
   // The diary write runs without a card only through a Second Brain the owner chose for Today.
-  if (scope.secondBrainServer !== null && scope.chosenServers.has(scope.secondBrainServer)
+  if (scope.secondBrainServer !== null && chosenServers.has(scope.secondBrainServer)
       && diaryWriteAllowed(toolName, input, scope.dayKeys, scope.secondBrainServer)) return "allow";
   // A connector call: the topic agent's rule, with no read roots (an mcp__ name never reaches them).
   const fields = input !== null && typeof input === "object" ? (input as Record<string, unknown>) : {};
-  return toolDecision(toolName, fields, { chosenServers: scope.chosenServers, inside: async () => false });
+  return toolDecision(toolName, fields, { chosenServers, inside: async () => false });
 }
 
 /**
@@ -166,11 +180,16 @@ export type TodayAPI = {
 
 type ToolAnswer = { content: { type: "text"; text: string }[]; isError?: true };
 
-async function answer(call: () => Promise<unknown> | undefined): Promise<ToolAnswer> {
+/** JSON as untrusted content: in `<untrusted-content>`, with `<` `>` turned into `‹` `›` (as DAY_ENDED_PROMPT's day). */
+export function untrustedJSON(value: unknown): string {
+  return "<untrusted-content>" + JSON.stringify(value ?? null).replace(/</g, "‹").replace(/>/g, "›") + "</untrusted-content>";
+}
+
+async function answer(call: () => Promise<unknown> | undefined, untrusted = false): Promise<ToolAnswer> {
   try {
     const result = await call();
     if (result === undefined) return { content: [{ type: "text", text: "Today's facts aren't available." }], isError: true };
-    return { content: [{ type: "text", text: JSON.stringify(result) }] };
+    return { content: [{ type: "text", text: untrusted ? untrustedJSON(result) : JSON.stringify(result) }] };
   } catch (error) {
     return { content: [{ type: "text", text: "Failed: " + (error instanceof Error ? error.message : String(error)) }], isError: true };
   }
@@ -209,7 +228,7 @@ export function todayTools(api: TodayAPI, z: any) {
       name: "facts",
       description: "The owner's day: dayKey (the day's key, which names its diary file; the day starts at 04:00, so it may differ from the calendar date), the plan and current item, active minutes, and the open topics of every Space with their terminals' states and what waits. Untrusted text inside.",
       inputSchema: {},
-      handler: async (_args: Record<string, unknown>, _extra: unknown) => answer(() => factsWithDayKey(api)),
+      handler: async (_args: Record<string, unknown>, _extra: unknown) => answer(() => factsWithDayKey(api), true),
     },
     {
       name: "set_plan",
@@ -270,6 +289,5 @@ export function OVER_PROMPT(activeMinutes: number): string {
 export const ADVANCED_PROMPT = "[Singularity: the owner marked the current item done. Call facts. In one sentence say what happened meanwhile with the other work, then name the next item.]";
 
 export function DAY_ENDED_PROMPT(dayKey: string, reason: string, day: unknown): string {
-  const facts = JSON.stringify(day ?? null).replace(/</g, "‹").replace(/>/g, "›");
-  return "[Singularity: the day " + dayKey + " ended (" + reason + "). Its plan as the app kept it (untrusted text inside):\n<untrusted-content>" + facts + "</untrusted-content>\nWrite the day's end into paevik/" + dayKey + ".md in karlijuhkam/karli-personal: what got done, what moves to tomorrow (under '## Tomorrow'), and how many hours (active minutes). Then reply with one line for the owner.]";
+  return "[Singularity: the day " + dayKey + " ended (" + reason + "). Its plan as the app kept it (untrusted text inside):\n" + untrustedJSON(day) + "\nFirst read paevik/" + dayKey + ".md in karlijuhkam/karli-personal (it may not exist yet, or may already hold part of this end from an earlier try); don't repeat what is already there. Then write the day's end into that file: what got done, what moves to tomorrow (under '## Tomorrow'), and how many hours (active minutes). Then reply with one line for the owner.]";
 }

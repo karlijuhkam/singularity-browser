@@ -52,6 +52,7 @@ private struct TodayWorkspace {
               if (p.call === "endDay") return await singularity.today.endDay();
               if (p.call === "reportConnectors") return await singularity.today.reportConnectors(p.connectors);
               if (p.call === "closeTopic") return await singularity.today.closeTopic(p.topicID);
+              if (p.call === "endsReceived") return await singularity.today.endsReceived(p.dayKeys);
               return { unknown: true };
             });
             """)
@@ -141,8 +142,10 @@ struct TodayPluginTests {
         let list: JSONValue = .array([.object(["name": .string("Linear"), "url": .string("https://x.test/mcp")])])
         _ = await ask(manager, "todayplug", ["call": .string("reportConnectors"), "connectors": list])
         _ = await ask(manager, "todayplug", ["call": .string("closeTopic"), "topicID": .string("t1")])
+        _ = await ask(manager, "todayplug", ["call": .string("endsReceived"), "dayKeys": .array([.string("2027-01-14")])])
         #expect(seen.map(\.1) == ["today.facts", "today.state", "today.setPlan", "today.advance", "today.endDay",
-                                  "today.reportConnectors", "today.closeTopic"])
+                                  "today.reportConnectors", "today.closeTopic", "today.endsReceived"])
+        #expect(seen[7].2["dayKeys"] == .array([.string("2027-01-14")]))
         #expect(seen.allSatisfy { $0.0 == "todayplug" })
         #expect(seen[2].2["items"] == items && seen[2].2["current"] == .string("t1"))
         #expect(seen[5].2["connectors"] == list)
