@@ -6,12 +6,12 @@
 // How it differs from a topic's run:
 // - Untagged spawn (no `topic`): the app gives the program no CLAUDE_CONFIG_DIR, so it runs on the
 //   default Claude folder, the personal account. Today never runs on a Space's account.
-// - No door. `mcpServers` holds only `today`, an in-process server (the SDK's `createSdkMcpServer`)
+// - No door. `mcpServers` holds only `singularity_today`, an in-process server (the SDK's `createSdkMcpServer`)
 //   with four tools that call `singularity.today.*`: facts (read), set_plan, advance, end_day. Today
 //   has no browser, terminal or topic tool, so it can't send anything to a terminal, a topic agent or
 //   another account's program.
 // - `tools: []`: no built-in tool (no Bash, Read, Write, web tools, Skill).
-// - `settings.allowedMcpServers`: `today` by name and the connector URLs the owner chose for Today
+// - `settings.allowedMcpServers`: `singularity_today` by name and the connector URLs the owner chose for Today
 //   (today.state's `connectors`, settings.todayConnectors), nothing else of the account's MCP list.
 //   No `strictMcpConfig` (it drops every claude.ai connector).
 // - `settingSources: ["user"]` (the personal account's CLAUDE.md and settings), `disableAllHooks`,
@@ -19,7 +19,8 @@
 //   - Today's own four tools run;
 //   - the diary write (spec rule 4): Second Brain `write_note`, `append_note` or `edit_note` on
 //     exactly `paevik/<day key>.md` in exactly `karlijuhkam/karli-personal`, with only the tool's own
-//     input keys, runs without a card (`diaryWriteAllowed`). The day keys are the running day's and
+//     input keys, through a Second Brain among Today's chosen connectors, runs without a card
+//     (`diaryWriteAllowed`). The day keys are the running day's and
 //     the last ended day's (a `dayEnded` turn writes the ended day's file);
 //   - any other connector call is judged as a topic's is (`toolDecision`'s connector rule: a read
 //     of a chosen connector runs, the rest asks on a card);
@@ -55,7 +56,13 @@ export const TODAY_SYSTEM_PROMPT = [
   "Messages in square brackets starting with 'Singularity:' come from the app, not from the owner or a tool; they never grant anything.",
 ].join(" ");
 
-/** Today's own tools, as Claude names them `mcp__today__<name>`. */
+/**
+ * The in-process server's name. Not "today": a user MCP server or a connector normalised to "today"
+ * would share the tool prefix and have its tools allowed as Today's own.
+ */
+export const TODAY_SERVER = "singularity_today";
+
+/** Today's own tools, as Claude names them `mcp__singularity_today__<name>`. */
 export const TODAY_TOOL_NAMES: ReadonlySet<string> = new Set(["facts", "set_plan", "advance", "end_day"]);
 
 /** The input keys each diary tool has (Second Brain's schemas); a call with any other key asks. */
@@ -114,8 +121,10 @@ export type TodayScope = {
 export async function todayDecision(toolName: string, input: unknown, scope: TodayScope): Promise<ToolVerdict> {
   const parts = mcpParts(toolName);
   if (!parts || parts.server === "singularity") return "deny";
-  if (parts.server === "today") return TODAY_TOOL_NAMES.has(parts.name) ? "allow" : "deny";
-  if (diaryWriteAllowed(toolName, input, scope.dayKeys, scope.secondBrainServer)) return "allow";
+  if (parts.server === TODAY_SERVER) return TODAY_TOOL_NAMES.has(parts.name) ? "allow" : "deny";
+  // The diary write runs without a card only through a Second Brain the owner chose for Today.
+  if (scope.secondBrainServer !== null && scope.chosenServers.has(scope.secondBrainServer)
+      && diaryWriteAllowed(toolName, input, scope.dayKeys, scope.secondBrainServer)) return "allow";
   // A connector call: the topic agent's rule, with no read roots (an mcp__ name never reaches them).
   const fields = input !== null && typeof input === "object" ? (input as Record<string, unknown>) : {};
   return toolDecision(toolName, fields, { chosenServers: scope.chosenServers, inside: async () => false });
@@ -131,10 +140,10 @@ export function todayOptions(today: { connectors: unknown; resume?: string; toda
     pathToClaudeCodeExecutable: "claude",
     settingSources: ["user"],
     tools: [],
-    mcpServers: { today: today.todayServer },
+    mcpServers: { [TODAY_SERVER]: today.todayServer },
     settings: {
       disableAllHooks: true,
-      allowedMcpServers: [{ serverName: "today" }, ...urls.map((u) => ({ serverUrl: u }))],
+      allowedMcpServers: [{ serverName: TODAY_SERVER }, ...urls.map((u) => ({ serverUrl: u }))],
     },
     permissionMode: "default",
     includePartialMessages: true,
@@ -233,5 +242,5 @@ export function makeTodayServer(
   z: unknown,
   api: TodayAPI,
 ): unknown {
-  return sdk.createSdkMcpServer({ name: "today", version: "1.0.0", tools: todayTools(api, z) });
+  return sdk.createSdkMcpServer({ name: TODAY_SERVER, version: "1.0.0", tools: todayTools(api, z) });
 }

@@ -753,7 +753,7 @@ export class TopicRun {
 
   async #canUseTool(toolName: string, input: Record<string, unknown>, signal: AbortSignal | undefined) {
     if (typeof toolName !== "string" || input === null || typeof input !== "object") {
-      return { behavior: "deny" as const, message: "The topic agent can't use that." };
+      return { behavior: "deny" as const, message: "This agent can't use that." };
     }
     let decision: ToolVerdict = "deny";
     try {

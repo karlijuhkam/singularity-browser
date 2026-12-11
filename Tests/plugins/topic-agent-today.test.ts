@@ -16,7 +16,7 @@ import {
   todayTools,
   makeTodayServer,
 } from "../../Plugins/topic-agent/provider-today.ts";
-import { TopicRun, type QueryFunction, type SpawnedProgram } from "../../Plugins/topic-agent/provider-topic.ts";
+import { TopicRun, mcpParts, type QueryFunction, type SpawnedProgram } from "../../Plugins/topic-agent/provider-topic.ts";
 
 /** A stand-in for zod where the plugin's packages aren't installed: every call and member is itself. */
 const fakeZ: any = new Proxy(function () {}, { get: () => fakeZ, apply: () => fakeZ });
@@ -30,7 +30,7 @@ const append = "mcp__" + SB + "__append_note";
 const edit = "mcp__" + SB + "__edit_note";
 
 function scope(extra: Partial<{ chosenServers: Set<string>; dayKeys: Set<string>; secondBrainServer: string | null }> = {}) {
-  return { chosenServers: new Set<string>(), dayKeys: new Set([DAY]), secondBrainServer: SB, ...extra };
+  return { chosenServers: new Set<string>([SB]), dayKeys: new Set([DAY]), secondBrainServer: SB, ...extra };
 }
 
 // ---- diaryRule --------------------------------------------------------------------------------------
@@ -81,7 +81,7 @@ test("diaryRule: read_note follows the chosen-server rule, not the diary rule", 
   const read = "mcp__" + SB + "__read_note";
   const input = { vault: VAULT, path: "paevik/" + DAY + ".md" };
   expect(diaryWriteAllowed(read, input, new Set([DAY]), SB)).toBe(false);
-  expect(await todayDecision(read, input, scope())).toBe("card");
+  expect(await todayDecision(read, input, scope({ chosenServers: new Set() }))).toBe("card");
   expect(await todayDecision(read, input, scope({ chosenServers: new Set([SB]) }))).toBe("allow");
   // A write to a chosen server still asks.
   expect(await todayDecision("mcp__claude_ai_Slack__slack_send_message", {}, scope({ chosenServers: new Set(["claude_ai_Slack"]) }))).toBe("card");
@@ -107,9 +107,9 @@ test("doorIsDenied: no door tool runs or asks", async () => {
 
 test("todayToolsAllowed: its own four tools run, nothing else on its server", async () => {
   expect([...TODAY_TOOL_NAMES].sort()).toEqual(["advance", "end_day", "facts", "set_plan"]);
-  for (const name of TODAY_TOOL_NAMES) expect(await todayDecision("mcp__today__" + name, {}, scope())).toBe("allow");
-  expect(await todayDecision("mcp__today__send", {}, scope())).toBe("deny");
-  expect(await todayDecision("mcp__today__", {}, scope())).toBe("deny");
+  for (const name of TODAY_TOOL_NAMES) expect(await todayDecision("mcp__singularity_today__" + name, {}, scope())).toBe("allow");
+  expect(await todayDecision("mcp__singularity_today__send", {}, scope())).toBe("deny");
+  expect(await todayDecision("mcp__singularity_today__", {}, scope())).toBe("deny");
 });
 
 test("bashDenied: built-in tools are denied, not carded", async () => {
@@ -121,15 +121,17 @@ test("bashDenied: built-in tools are denied, not carded", async () => {
 // ---- optionsHaveNoDoor ----------------------------------------------------------------------------
 
 test("optionsHaveNoDoor: today's server and the chosen connectors only", () => {
-  const todayServer = { type: "sdk", name: "today", instance: {} };
+  const todayServer = { type: "sdk", name: "singularity_today", instance: {} };
   const options = todayOptions({ connectors: ["https://mcp.slack.com/*", 5, "file:///x"], resume: "sess-1", todayServer });
-  expect(Object.keys(options.mcpServers)).toEqual(["today"]);
-  expect(options.mcpServers.today).toBe(todayServer);
+  expect(Object.keys(options.mcpServers)).toEqual(["singularity_today"]);
+  expect(options.mcpServers.singularity_today).toBe(todayServer);
   expect(options.settings).toEqual({
     disableAllHooks: true,
-    allowedMcpServers: [{ serverName: "today" }, { serverUrl: "https://mcp.slack.com/*" }],
+    allowedMcpServers: [{ serverName: "singularity_today" }, { serverUrl: "https://mcp.slack.com/*" }],
   });
-  expect(JSON.stringify(options.settings)).not.toContain("singularity");
+  // No door: nothing named exactly "singularity" in either list.
+  expect(options.mcpServers.singularity).toBeUndefined();
+  expect(options.settings.allowedMcpServers.some((e: any) => e.serverName === "singularity")).toBe(false);
   expect(options.tools).toEqual([]);
   expect(options.settingSources).toEqual(["user"]);
   expect(options.permissionMode).toBe("default");
@@ -199,12 +201,12 @@ test("spawnWithoutTopic: Today's program is started untagged, with Today's optio
   const program: SpawnedProgram = { stdin: null, stdout: null, killed: false, exitCode: null, kill: () => true, on: () => program };
   const answers: Record<string, unknown>[] = [];
   let seenOptions: any = null;
-  const todayServer = { type: "sdk", name: "today", instance: {} };
+  const todayServer = { type: "sdk", name: "singularity_today", instance: {} };
   const run = new TopicRun(
     {
       spawn: (p, args, options) => (spawned.push({ program: p, args, options }), program),
       loadQuery: async () => {
-        const q = fakeQuery(["mcp__singularity__list_spaces", "mcp__today__facts", "Bash"], answers);
+        const q = fakeQuery(["mcp__singularity__list_spaces", "mcp__singularity_today__facts", "Bash"], answers);
         return (params) => ((seenOptions = params.options), q(params));
       },
     },
@@ -223,7 +225,7 @@ test("spawnWithoutTopic: Today's program is started untagged, with Today's optio
   expect(spawned[0].program).toBe("claude");
   expect("topic" in spawned[0].options).toBe(false);
   expect(spawned[0].options.env).toEqual({ CLAUDE_CODE_ENTRYPOINT: "sdk-ts" });
-  expect(Object.keys(seenOptions.mcpServers)).toEqual(["today"]);
+  expect(Object.keys(seenOptions.mcpServers)).toEqual(["singularity_today"]);
   expect(answers.map((a) => a.behavior)).toEqual(["deny", "allow", "deny"]);
 });
 
@@ -244,7 +246,7 @@ test.skipIf(!existsSync(join(PACKAGES, "zod")))("todayTools: the real SDK's crea
     },
   });
   expect(server.type).toBe("sdk");
-  expect(server.name).toBe("today");
+  expect(server.name).toBe("singularity_today");
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.instance.connect(a);
   const client = new Client({ name: "test", version: "1" });
@@ -274,4 +276,20 @@ test("a run with neither decide nor scope fails closed", async () => {
   while (answers.length < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
   run.end();
   expect(answers.map((a) => a.behavior)).toEqual(["deny", "deny"]);
+});
+
+test("diaryRule: a Second Brain not chosen for Today asks, even for today's file", async () => {
+  const input = { vault: VAULT, path: "paevik/" + DAY + ".md", content: "x" };
+  expect(await todayDecision(write, input, scope())).toBe("allow");
+  expect(await todayDecision(write, input, scope({ chosenServers: new Set() }))).toBe("card");
+  expect(await todayDecision(write, input, scope({ chosenServers: new Set(["claude_ai_Slack"]) }))).toBe("card");
+});
+
+test("the server is singularity_today: a server named today gets nothing", async () => {
+  expect(mcpParts("mcp__singularity_today__facts")).toEqual({ server: "singularity_today", name: "facts" });
+  expect(await todayDecision("mcp__singularity_today__facts", {}, scope())).toBe("allow");
+  // `today` is just another server: a read verb would need it chosen, the rest asks.
+  expect(await todayDecision("mcp__today__facts", {}, scope())).toBe("card");
+  expect(await todayDecision("mcp__today__set_plan", {}, scope())).toBe("card");
+  expect(await todayDecision("mcp__today__end_day", {}, scope())).toBe("card");
 });
