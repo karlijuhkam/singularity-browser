@@ -100,6 +100,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// The topic sidebar's folded groups (`TopicGroupKind` raw values), the same in every window.
     /// Only "waiting on you" is open by default; an empty list stays empty (all open).
     public var collapsedTopicGroups: [String] = [TopicGroupKind.waitingOnOthers.rawValue, TopicGroupKind.agentWorking.rawValue]
+    /// Today's hour limit: active hours a day before its one notice (and one more 30 minutes later).
+    public var todayHourLimit: Double = 4
+    /// The connector URLs (or URL patterns) Today may use, chosen in Settings.
+    public var todayConnectors: [String] = []
+    /// The limits of `todayHourLimit` (Settings' stepper uses the same).
+    public static let todayHourLimitRange: ClosedRange<Double> = 1...12
 
     public init() {}
 
@@ -126,6 +132,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         threadsFolder = (try? container.decodeIfPresent(String.self, forKey: .threadsFolder)) ?? nil
         captureHotKey = (try? container.decodeIfPresent(String.self, forKey: .captureHotKey)) ?? defaults.captureHotKey
         collapsedTopicGroups = (try? container.decodeIfPresent([String].self, forKey: .collapsedTopicGroups)) ?? defaults.collapsedTopicGroups
+        let hours = (try? container.decodeIfPresent(Double.self, forKey: .todayHourLimit)) ?? defaults.todayHourLimit
+        todayHourLimit = hours.isFinite ? min(max(hours, Self.todayHourLimitRange.lowerBound), Self.todayHourLimitRange.upperBound)
+            : defaults.todayHourLimit
+        todayConnectors = (try? container.decodeIfPresent([String].self, forKey: .todayConnectors)) ?? defaults.todayConnectors
     }
 
     /// The search template in effect. A custom template that isn't an http(s) URL containing `%s`

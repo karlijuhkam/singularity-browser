@@ -1,0 +1,486 @@
+import Foundation
+import Testing
+@testable import Singularity
+import SingularityCore
+
+private let repoRoot = URL(filePath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+private let bunPath = repoRoot.appending(path: "Vendor/bun/bun")
+private let hostScript = repoRoot.appending(path: "Resources/plugin-host/host.ts")
+private let hasBun = FileManager.default.isExecutableFile(atPath: bunPath.path)
+private let echoProgram = repoRoot.appending(path: "Tests/SingularityCoreTests/Fixtures/echo-program.sh")
+
+extension AppTests {
+/// The day in the app (`AppState+Today`): the plan and the current item, active hours and the two
+/// notices, the 04:00 boundary, a day left from an earlier launch, held banners, the current
+/// topic's change events, and the plugin's `today.*` requests. A real `AppState` on a temporary
+/// root; terminals are fakes (no shell); no window is made key. Events are read through
+/// `plugins.todayEventSink`; the clock is `todayClock` and input is `secondsSinceInput`.
+@MainActor
+@Suite(.serialized) struct TodayStateTests {
+    /// 2027-01-15 08:00 UTC.
+    static let clock = Date(timeIntervalSince1970: 1_800_000_000)
+    static let utc: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "UTC")!
+        return c
+    }()
+
+    @MainActor final class Log {
+        var now = TodayStateTests.clock
+        var events: [(kind: String, payload: JSONValue)] = []
+        func kinds() -> [String] { events.map(\.kind) }
+        func of(_ kind: String) -> [JSONValue] { events.filter { $0.kind == kind }.map(\.payload) }
+    }
+
+    struct Fixture {
+        let root: URL
+        let state: AppState
+        let log: Log
+        let workID: UUID
+        let alphaFolder: UUID
+        let alphaTerm: UUID
+        let looseTerm: UUID
+        let alpha: UUID
+        let beta: UUID
+    }
+
+    func make() async throws -> Fixture {
+        MainRunLoopGuard.start
+        let root = TestAppState.makeRoot()
+        let store = SpaceStore(paths: Paths(root: root))
+        var work = Space(name: "Work", slug: "work", colorHex: "#5E81F4", workingDirectory: "~")
+        work.topicsEnabled = true
+        let alphaFolder = Folder(name: "Alpha")
+        let betaFolder = Folder(name: "Beta")
+        work.folders = [alphaFolder, betaFolder]
+        let a1 = BrowserTab.web(URL(string: "about:blank")!, title: "a1")
+        let alphaTerm = BrowserTab.terminal(workingDirectory: "~")
+        let b1 = BrowserTab.web(URL(string: "about:blank")!, title: "b1")
+        let looseTerm = BrowserTab.terminal(workingDirectory: "~")
+        let loose = BrowserTab.web(URL(string: "about:blank")!, title: "Loose")
+        for tab in [a1, alphaTerm, b1, looseTerm, loose] { work.append(tab) }
+        for tab in [a1, alphaTerm] { work.moveTab(tab.id, to: .folder(alphaFolder.id)) }
+        work.moveTab(b1.id, to: .folder(betaFolder.id))
+        work.selectedTabID = loose.id
+        try store.save(work)
+        try store.save(AppStateFile(spaceOrder: [work.id], selectedSpaceID: work.id))
+
+        let threads = root.appending(path: "threads", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: threads, withIntermediateDirectories: true)
+        func topic(_ name: String, title: String, folder: Folder) throws -> UUID {
+            let id = UUID()
+            let fields: [ThreadKey: String] = [.id: id.uuidString, .status: "open", .space: work.name,
+                                               .spaceID: work.id.uuidString, .folder: folder.name,
+                                               .folderID: folder.id.uuidString, .topic: "true",
+                                               .moved: OverviewModel.stamp(Self.clock), .created: OverviewModel.stamp(Self.clock)]
+            let text = try #require(ThreadFile.apply(ThreadPatch(set: fields), to: ""))
+            try Data((text + "\n# \(title)\n").utf8).write(to: threads.appending(path: "\(name).md"))
+            return id
+        }
+        let alpha = try topic("alpha", title: "Alpha topic", folder: alphaFolder)
+        let beta = try topic("beta", title: "Beta topic", folder: betaFolder)
+
+        let state = TestAppState.make(root: root)
+        state.closeWelcome()
+        state.terminalHandleOverride = { _ in nil }
+        let log = Log()
+        state.threads.now = { log.now }
+        state.inbox.now = { log.now }
+        state.inbox.appIsActive = { false }
+        state.inbox.windowIsKey = { false }
+        state.askToCloseTerminals = { _, _ in Issue.record("asked unexpectedly"); return false }
+        state.todayClock = { log.now }
+        state.todayCalendar = Self.utc
+        state.secondsSinceInput = { 1 }
+        state.plugins.todayEventSink = { kind, payload in log.events.append((kind, payload)) }
+        await state.threads.rescan()
+        #expect(state.threads.threads.count == 2)
+        return Fixture(root: root, state: state, log: log, workID: work.id, alphaFolder: alphaFolder.id,
+                       alphaTerm: alphaTerm.id, looseTerm: looseTerm.id, alpha: alpha, beta: beta)
+    }
+
+    func finish(_ f: Fixture) {
+        TestAppState.shutDown(f.state)
+        try? FileManager.default.removeItem(at: f.root)
+    }
+
+    private func request(_ f: Fixture, _ name: String, _ fields: [String: JSONValue] = [:]) async -> [String: JSONValue] {
+        guard case .object(let answer) = await f.state.answerTodayRequest(pluginID: "today", name: name, fields: fields) else {
+            Issue.record("no object for \(name)")
+            return [:]
+        }
+        return answer
+    }
+
+    private func topicItem(_ id: UUID) -> JSONValue { .object(["kind": .string("topic"), "topicID": .string(id.uuidString)]) }
+    private func lineItem(_ title: String) -> JSONValue { .object(["kind": .string("line"), "title": .string(title)]) }
+
+    /// Moves the clock on by `seconds` in 30 s ticks, as the timer would.
+    private func tick(_ f: Fixture, for seconds: TimeInterval) {
+        var left = seconds
+        while left > 0 {
+            f.log.now = f.log.now.addingTimeInterval(30)
+            f.state.todayTick()
+            left -= 30
+        }
+    }
+
+    private func record(_ state: ProgramState) -> TerminalSignal {
+        .status([StatusRecord(id: "", state: state, kind: nil, app: "claude-code", message: "m")])
+    }
+
+    // MARK: - Starting and the plan
+
+    @Test func setPlanStartsADay() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        #expect(f.state.today == nil)
+        let a = await request(f, "today.setPlan", ["items": .array([topicItem(f.alpha), lineItem("Call Pavel")]),
+                                                   "current": .number(0)])
+        #expect(a["ok"] == .bool(true))
+        let day = try #require(f.state.today)
+        #expect(day.dayKey == "2027-01-15")
+        #expect(day.items.map(\.title) == ["Alpha topic", "Call Pavel"])   // a topic's title is the thread's
+        #expect(day.items.first?.kind == .topic(f.alpha))
+        #expect(f.state.todayCurrentItem?.title == "Alpha topic")
+        #expect(f.state.todayCurrentClosed == false)
+        #expect(f.log.of("dayStarted") == [.object(["dayKey": .string("2027-01-15")])])
+
+        // A second plan the same day is not a second start, and keeps a done item done.
+        f.state.todayAdvance(by: .owner)
+        let doneID = try #require(f.state.today?.items.first?.id)
+        _ = await request(f, "today.setPlan", ["items": .array([lineItem("New"), topicItem(f.alpha)]), "current": .number(0)])
+        #expect(f.log.of("dayStarted").count == 1)
+        #expect(f.state.today?.items.last?.id == doneID)
+        #expect(f.state.today?.items.last?.doneAt != nil)
+
+        // Refusals change nothing.
+        let before = f.state.today
+        for bad: [String: JSONValue] in [
+            ["items": .array([topicItem(UUID())]), "current": .null],                       // not an open topic
+            ["items": .array(Array(repeating: lineItem("x"), count: 13)), "current": .null],  // too many
+            ["items": .array([lineItem("x")]), "current": .number(3)],                       // out of range
+            ["items": .array([lineItem("x")]), "current": .string("t1")],                    // not an index
+            ["items": .array([.object(["kind": .string("folder")])]), "current": .null],     // unknown kind
+            ["items": .array([lineItem("   ")]), "current": .null],                          // empty line
+        ] {
+            let r = await request(f, "today.setPlan", bad)
+            #expect(r["ok"] == .bool(false))
+        }
+        #expect(f.state.today == before)
+    }
+
+    @Test func advanceWorksWithoutPlugin() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        f.state.plugins.todayEventSink = nil   // no plugin runs: events go nowhere
+        f.state.todayStart(plan: [TodayItem(kind: .line, title: "One"), TodayItem(kind: .line, title: "Two")], current: 0)
+        let first = try #require(f.state.today?.items.first?.id)
+        f.state.todayAdvance(by: .owner)
+        #expect(f.state.today?.items.first(where: { $0.id == first })?.doneAt != nil)
+        #expect(f.state.todayCurrentItem?.title == "Two")
+        f.state.todayAdvance(by: .owner)
+        #expect(f.state.todayCurrentItem == nil)
+        #expect(f.state.today != nil)   // the day runs on with nothing next
+
+        // With the sink back: the event names the finished item and who advanced.
+        f.state.plugins.todayEventSink = { kind, payload in f.log.events.append((kind, payload)) }
+        f.state.todayStart(plan: [TodayItem(kind: .line, title: "Three"), TodayItem(kind: .line, title: "Four")], current: 0)
+        let three = try #require(f.state.today?.items.first?.id)
+        let four = try #require(f.state.today?.items.last?.id)
+        let answer = await request(f, "today.advance")
+        #expect(answer["ok"] == .bool(true))
+        #expect(f.log.of("advanced") == [.object(["itemID": .string(three.uuidString), "nextItemID": .string(four.uuidString),
+                                                 "by": .string("today")])])
+    }
+
+    // MARK: - Hours
+
+    @Test func noLimitNoticeWhileIdle() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        f.state.todayStart(plan: [TodayItem(kind: .line, title: "One")], current: 0)
+        f.state.secondsSinceInput = { 120 }
+        tick(f, for: 6 * 3600)
+        #expect(f.state.today?.activeSeconds == 0)
+        #expect(!f.log.kinds().contains("limit"))
+        // A tick long after the last (the Mac slept) counts at most one interval.
+        f.state.secondsSinceInput = { 1 }
+        f.log.now = f.log.now.addingTimeInterval(3 * 3600)
+        f.state.todayTick()
+        #expect((f.state.today?.activeSeconds ?? 0) <= 30)
+    }
+
+    @Test func limitThenOverThenSilence() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        #expect(f.state.settings.todayHourLimit == 4)
+        f.state.todayStart(plan: [TodayItem(kind: .line, title: "One")], current: 0)
+        tick(f, for: 4 * 3600 - 30)
+        #expect(f.log.of("limit").isEmpty)
+        tick(f, for: 30)
+        #expect(f.log.of("limit") == [.object(["activeMinutes": .number(240)])])
+        tick(f, for: 1800 - 30)
+        #expect(f.log.of("over").isEmpty)
+        tick(f, for: 30)
+        #expect(f.log.of("over") == [.object(["activeMinutes": .number(270)])])
+        tick(f, for: 3 * 3600)
+        #expect(f.log.of("limit").count == 1 && f.log.of("over").count == 1)
+        #expect(f.state.today != nil)   // going over doesn't end the day
+    }
+
+    // MARK: - Ending
+
+    @Test func boundaryEndsTheDay() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        f.log.now = Self.utc.date(from: DateComponents(year: 2027, month: 1, day: 15, hour: 10))!
+        f.state.todayStart(plan: [TodayItem(kind: .line, title: "One")], current: 0)
+        f.log.now = Self.utc.date(from: DateComponents(year: 2027, month: 1, day: 16, hour: 3, minute: 59))!
+        f.state.todayTick()
+        #expect(f.state.today != nil)
+        f.log.now = f.log.now.addingTimeInterval(90)
+        f.state.todayTick()
+        #expect(f.state.today == nil)
+        #expect(f.log.of("dayEnded") == [.object(["dayKey": .string("2027-01-15"), "reason": .string("boundary")])])
+        f.state.flushSaves()
+        #expect(TodayStore.load(root: f.root) == nil)
+    }
+
+    @Test func launchEndsYesterdaysDay() async throws {
+        MainRunLoopGuard.start
+        let root = TestAppState.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try TodayStore.save(TodayDay(dayKey: "2020-01-01", items: [TodayItem(kind: .line, title: "Old")], current: 0,
+                                     startedAt: Date(timeIntervalSince1970: 1_577_872_800)), root: root)
+        let state = TestAppState.make(root: root)
+        #expect(state.today == nil)
+        state.flushSaves()
+        #expect(TodayStore.load(root: root) == nil)
+
+        // The plugin hears it once something can hear it (no plugin runs during launch).
+        var events: [(String, JSONValue)] = []
+        state.plugins.todayEventSink = { kind, payload in events.append((kind, payload)) }
+        state.todayTick()
+        state.todayTick()
+        #expect(events.count == 1)
+        #expect(events.first?.0 == "dayEnded")
+        #expect(events.first?.1 == .object(["dayKey": .string("2020-01-01"), "reason": .string("launch")]))
+        TestAppState.shutDown(state)
+
+        // Today's day, saved, comes back as it was.
+        let key = TodayDay.dayKey(for: Date(), calendar: .current)
+        try TodayStore.save(TodayDay(dayKey: key, items: [TodayItem(kind: .line, title: "Now")], current: 0,
+                                     startedAt: Date()), root: root)
+        let again = TestAppState.make(root: root)
+        defer { TestAppState.shutDown(again) }
+        #expect(again.today?.dayKey == key)
+        #expect(again.todayCurrentItem?.title == "Now")
+    }
+
+    @Test func heldBannersPostedAtDayEnd() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        let backend = InboxNotifierTests.FakeBackend()
+        backend.status = .allowed
+        let notifier = InboxNotifier(onOpen: { _ in }, backend: backend)
+        f.state.installNotifier(notifier)
+        f.state.todayStart(plan: [TodayItem(kind: .topic(f.alpha), title: "Alpha topic")], current: 0)
+
+        // A terminal outside the current item finishes: no banner, no Dock count, but the entry stays.
+        f.state.inbox.terminalSignal(record(.done), tabID: f.looseTerm, spaceID: f.workID, foregroundProgram: "claude")
+        await notifier.settle()
+        let entry = try #require(f.state.inbox.inbox.visible.first { $0.tabID == f.looseTerm })
+        #expect(backend.posted.isEmpty)
+        #expect(f.state.today?.heldEntryIDs == [entry.id])
+        #expect((backend.badges.last ?? nil) == nil)
+
+        f.state.todayEnd(reason: "owner")
+        await notifier.settle()
+        #expect(backend.posted.map(\.id) == [entry.id.uuidString])
+        #expect(backend.badges.last == "1")
+        #expect(f.log.of("dayEnded") == [.object(["dayKey": .string("2027-01-15"), "reason": .string("owner")])])
+    }
+
+    // MARK: - The current item
+
+    @Test func currentChangedIsDebounced() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        f.state.todayStart(plan: [TodayItem(kind: .topic(f.alpha), title: "Alpha topic"),
+                                  TodayItem(kind: .line, title: "Two")], current: 0)
+        let itemID = try #require(f.state.todayCurrentItem?.id)
+        let start = f.log.now
+        func signal(_ s: ProgramState, at seconds: TimeInterval) async throws {
+            f.log.now = start.addingTimeInterval(seconds)
+            f.state.inbox.terminalSignal(record(s), tabID: f.alphaTerm, spaceID: f.workID, foregroundProgram: "claude")
+            try await waitUntil("the change to be seen") { f.state.todayWatch.pendingSince == f.log.now }
+        }
+        func check(at seconds: TimeInterval) {
+            f.log.now = start.addingTimeInterval(seconds)
+            f.state.checkTodayCurrent()
+        }
+        try await signal(.working, at: 0)
+        try await signal(.done, at: 10)
+        check(at: 39)
+        #expect(f.log.of("currentChanged").isEmpty)
+        check(at: 40)
+        #expect(f.log.of("currentChanged") == [.object(["itemID": .string(itemID.uuidString)])])
+
+        // A change in a terminal of no day item is not watched.
+        f.state.inbox.terminalSignal(record(.working), tabID: f.looseTerm, spaceID: f.workID, foregroundProgram: "claude")
+        check(at: 200)
+        #expect(f.log.of("currentChanged").count == 1)
+
+        // At most 6 an hour: the seventh waits until the hour has room.
+        var t: TimeInterval = 300
+        for i in 0..<6 {
+            try await signal(i % 2 == 0 ? .working : .done, at: t)
+            check(at: t + 30)
+            t += 60
+        }
+        #expect(f.log.of("currentChanged").count == 6)
+        check(at: 40 + 3600)   // the first send leaves the hour
+        #expect(f.log.of("currentChanged").count == 7)
+
+        // Moving to another item takes a new baseline: no event for the move itself.
+        f.state.todayAdvance(by: .owner)
+        check(at: 8000)
+        #expect(f.log.of("currentChanged").count == 7)
+    }
+
+    @Test func todayGoEntersTheTopic() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        f.state.todayStart(plan: [TodayItem(kind: .topic(f.alpha), title: "Alpha topic"),
+                                  TodayItem(kind: .line, title: "Line")], current: 0)
+        f.state.todayGo()
+        #expect(f.state.selectedTopic(in: nil)?.id == f.alpha)
+        // A plain line goes nowhere.
+        f.state.todayAdvance(by: .owner)
+        let selected = f.state.space(f.workID)?.selectedTabID
+        f.state.todayGo()
+        #expect(f.state.space(f.workID)?.selectedTabID == selected)
+    }
+
+    // MARK: - Requests
+
+    @Test func stateFactsConnectorsAndClose() async throws {
+        let f = try await make()
+        defer { finish(f) }
+        f.state.updateSettings { $0.todayConnectors = ["https://second.example/mcp"] }
+        var s = await request(f, "today.state")
+        #expect(s["ok"] == .bool(true))
+        #expect(s["day"] == .null)
+        #expect(s["dayKey"] == .string("2027-01-15"))
+        #expect(s["connectors"] == .array([.string("https://second.example/mcp")]))
+        f.state.todayStart(plan: [TodayItem(kind: .topic(f.alpha), title: "Alpha topic")], current: 0)
+        s = await request(f, "today.state")
+        guard case .object(let day)? = s["day"] else { Issue.record("no day"); return }
+        #expect(day["current"] == .number(0))
+
+        let facts = await request(f, "today.facts")
+        #expect(facts["ok"] == .bool(true))
+        guard case .array(let topics)? = facts["topics"] else { Issue.record("no topics"); return }
+        #expect(topics.count == 2)
+
+        let many: [JSONValue] = (0..<80).map { .object(["name": .string("c\($0)"), "url": .string("https://c\($0).example/mcp")]) }
+        let r = await request(f, "today.reportConnectors", ["connectors": .array(many)])
+        #expect(r["ok"] == .bool(true))
+        #expect(f.state.todayReportedConnectors.count == 50)
+        #expect(await request(f, "today.reportConnectors", ["connectors": .string("x")])["ok"] == .bool(false))
+
+        // Close: as the overview's X, with the undo strip; a closed or unknown topic is refused.
+        let closed = await request(f, "today.closeTopic", ["topicID": .string(f.beta.uuidString)])
+        #expect(closed["ok"] == .bool(true))
+        #expect(f.state.threads.threads.first { $0.id == f.beta }?.path.hasPrefix(ThreadFolder.closedFolder + "/") == true)
+        #expect(f.state.overview.closedStrip?.id == f.beta)
+        #expect(await request(f, "today.closeTopic", ["topicID": .string(f.beta.uuidString)])["ok"] == .bool(false))
+        #expect(await request(f, "today.closeTopic", ["topicID": .string(UUID().uuidString)])["ok"] == .bool(false))
+
+        // The current topic closed elsewhere: still the current item, marked closed.
+        let alphaClosed = await request(f, "today.closeTopic", ["topicID": .string(f.alpha.uuidString)])
+        #expect(alphaClosed["ok"] == .bool(true))
+        #expect(f.state.todayCurrentClosed)
+
+        let ended = await request(f, "today.endDay")
+        #expect(ended["ok"] == .bool(true))
+        #expect(f.state.today == nil)
+        #expect(f.log.of("dayEnded").first == .object(["dayKey": .string("2027-01-15"), "reason": .string("owner")]))
+        #expect(await request(f, "today.nope")["ok"] == .bool(false))
+    }
+
+    // MARK: - Today's program
+
+    /// Today runs as the plugin's own untagged program: whatever Space has an account folder, it
+    /// gets no `CLAUDE_CONFIG_DIR` (the default, personal account).
+    @Test(.enabled(if: hasBun, "Vendor/bun/bun is missing (run scripts/fetch-bun.sh)"), .timeLimit(.minutes(2)))
+    func todayProgramHasNoConfigDir() async throws {
+        MainRunLoopGuard.start
+        let fm = FileManager.default
+        let pluginsRoot = URL(filePath: "/private/tmp/sg-tdp-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        defer { try? fm.removeItem(at: pluginsRoot) }
+        let pluginsPaths = Paths(root: pluginsRoot)
+        let plugin = pluginsPaths.pluginsDirectory.appending(path: "todayenv", directoryHint: .isDirectory)
+        try fm.createDirectory(at: plugin, withIntermediateDirectories: true)
+        let program = pluginsRoot.appending(path: "fixture-program")
+        try fm.copyItem(at: echoProgram, to: program)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        func write(_ path: String, _ text: String) throws { try Data(text.utf8).write(to: plugin.appending(path: path)) }
+        try write("plugin.json", """
+            {"id": "todayenv", "name": "Today Env", "version": "1.0.0", "description": "A test plugin.",
+             "author": "Tests", "background": "background.ts",
+             "panel": {"page": "panel.html", "title": "Today"},
+             "permissions": {"programs": ["fixture"], "browser": true, "topics": true, "today": true}}
+            """)
+        try write("panel.html", "<!doctype html><html><head><title>t</title></head><body></body></html>")
+        try write("background.ts", """
+            import { singularity } from "singularity";
+            let text = ""; let done = false; let error: string | null = null;
+            singularity.onPageMessage(async ({ payload }) => {
+              const p = payload as any;
+              if (p.start) {
+                const run = singularity.spawn("fixture", ["env"], {});
+                run.on("error", (e: Error) => { error = e.message; });
+                run.on("exit", () => { done = true; });
+                run.stdout.on("data", (c: Buffer) => { text += c.toString(); });
+                return { started: true };
+              }
+              return { text, done, error };
+            });
+            """)
+        let scan = PluginScan.scan(folder: plugin)
+        let manifest = try #require(scan.validManifest)
+        let snapshot = try #require(scan.snapshot)
+        try PluginStateStore(file: pluginsPaths.pluginStateFile).save(["todayenv": PluginApproval(
+            fingerprint: snapshot.fingerprint, permissions: manifest.permissions, commandPaths: ["fixture": program.path],
+            enabledSpaces: [], developmentMode: false, approvedAt: Date(), fileHashes: snapshot.fileHashes)])
+
+        let root = TestAppState.makeRoot()
+        defer { try? fm.removeItem(at: root) }
+        var gwb = Space(name: "gwb", slug: "gwb", colorHex: "#5E81F4", workingDirectory: "~")
+        gwb.topicsEnabled = true
+        gwb.claudeConfigFolder = "~/claude-gwb"
+        try SpaceStore(paths: Paths(root: root)).save(gwb)
+        let manager = PluginManager(paths: pluginsPaths, runtime: bunPath, host: hostScript,
+                                    programs: .live(environment: [:], loginPath: { "/usr/bin:/bin" }))
+        let state = TestAppState.make(root: root, plugins: manager)
+        defer { manager.terminateAll(); TestAppState.shutDown(state) }
+        #expect(state.spaces.contains { $0.claudeConfigFolder == "~/claude-gwb" })
+        manager.start()
+        try await waitUntil("the plugin to run", limit: .seconds(20)) { manager.plugin("todayenv")?.runState == .running }
+        _ = await manager.sendFromPanel(pluginID: "todayenv", payload: .object(["start": .bool(true)]))
+        var output = ""
+        let deadline = ContinuousClock.now + .seconds(20)
+        while ContinuousClock.now < deadline {
+            guard case .object(let r)? = await manager.sendFromPanel(pluginID: "todayenv", payload: .object([:])) else { break }
+            if case .string(let e)? = r["error"] { Issue.record("program refused: \(e)"); break }
+            if r["done"] == .bool(true), case .string(let t)? = r["text"] { output = t; break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(output.contains("CLAUDE_AGENT_SDK_CLIENT_APP="))   // the environment was printed
+        #expect(!output.contains("CLAUDE_CONFIG_DIR"))
+    }
+}
+}

@@ -126,6 +126,14 @@ public struct TodayStore {
         try encoder.encode(day).write(to: file(root), options: .atomic)
     }
 
+    /// Removes the file (a day that ended). A missing file is fine.
+    public static func remove(root: URL) throws {
+        do {
+            try FileManager.default.removeItem(at: file(root))
+        } catch CocoaError.fileNoSuchFile {
+        }
+    }
+
     private static var encoder: JSONEncoder {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]

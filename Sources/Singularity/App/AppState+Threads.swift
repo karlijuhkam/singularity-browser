@@ -338,7 +338,10 @@ extension AppState {
     /// The timer and the app's active/inactive notifications. Called once from `init`.
     func startThreadLeaves() {
         let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.threadLeaveTick() }
+            MainActor.assumeIsolated {
+                self?.threadLeaveTick()
+                self?.todayTick()
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         leaveTimer = timer

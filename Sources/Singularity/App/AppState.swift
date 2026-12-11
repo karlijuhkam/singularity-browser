@@ -122,10 +122,31 @@ final class AppState {
     /// The one check 5 s after a topic is entered (the 30 s tick is too coarse for the dwell);
     /// replaced by the next entry. Tests call `checkTopicRefresh` by hand instead.
     @ObservationIgnored var topicRefreshCheck: Task<Void, Never>?
+    /// The running Today day (AppState+Today.swift), kept in `<root>/today.json`: every change is
+    /// saved with the other files (`flushSaves`); nil = no day runs, and the file goes.
+    var today: TodayDay? {
+        didSet {
+            todayFileDirty = true
+            scheduleSave()
+        }
+    }
+    /// `today` changed since `today.json` was last written.
+    @ObservationIgnored var todayFileDirty = false
+    /// Today's clock and calendar (the 04:00 boundary, the day's key). Tests replace them.
+    @ObservationIgnored var todayClock: () -> Date = Date.init
+    @ObservationIgnored var todayCalendar = Calendar.current
+    /// When `todayTick` last ran (its elapsed time is counted up to one interval).
+    @ObservationIgnored var todayLastTick: Date?
+    /// A day ended at launch: its `dayEnded` waits until a plugin can hear it (none runs yet then).
+    @ObservationIgnored var todayPendingEnd: JSONValue?
+    /// The current topic's facts as last seen, and a change waiting to be told (`currentChanged`).
+    @ObservationIgnored var todayWatch = TodayCurrentWatch()
+    /// The one check 30 s after the current topic's facts changed. Tests call `checkTodayCurrent`.
+    @ObservationIgnored var todayCurrentCheck: Task<Void, Never>?
+    /// The connectors the plugin reported for Today's (default) account, for Settings (in memory).
+    var todayReportedConnectors: [ReportedConnector] = []
     /// Topic terminals that finished or need the owner, held 30 s before their topic agent hears
     /// (Core's `TopicTerminalEventGate`; AppState+TopicTerminalEvents.swift feeds it).
-    /// The running Today day, in memory only for now (Task 6 loads and saves it).
-    var today: TodayDay?
     @ObservationIgnored var topicTerminalGate = TopicTerminalEventGate()
     /// The one check at the gate's next deadline; replaced whenever it changes. Tests call
     /// `checkTopicTerminalEvents` by hand instead.
@@ -410,6 +431,10 @@ final class AppState {
             await self?.answerTopicRequest(pluginID: id, name: name, fields: fields)
                 ?? .object(["ok": .bool(false), "error": .string("not available")])
         }
+        plugins.todayRequestHandler = { [weak self] id, name, fields in
+            await self?.answerTodayRequest(pluginID: id, name: name, fields: fields)
+                ?? .object(["ok": .bool(false), "error": .string("Today is not available")])
+        }
         watchTopicStrips()
         threads.onChange = { [weak self] in
             self?.endGoneTopicAgents()
@@ -462,6 +487,9 @@ final class AppState {
         wireThreads(threads)
         threads.start()
         overview.state = self
+        // Today: the day saved by an earlier run (ended now if it belongs to an earlier day).
+        loadToday()
+        watchTodayCurrent()
         threadPlacesSignature = threadPlacesSignatureNow()
 
         // The capture hotkey: a press opens the capture field over whatever app is in front.
@@ -2544,6 +2572,14 @@ final class AppState {
                 NSLog("Singularity: could not save state.json: \(error)")
             }
             stateFileDirty = false
+        }
+        if todayFileDirty {
+            do {
+                if let today { try TodayStore.save(today, root: paths.root) } else { try TodayStore.remove(root: paths.root) }
+            } catch {
+                NSLog("Singularity: could not save today.json: \(error)")
+            }
+            todayFileDirty = false
         }
         if settingsDirty {
             do {

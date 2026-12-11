@@ -28,7 +28,8 @@ enum TestAppState {
                              hotKeyRegistrar: RecordingHotKeyRegistrar(), launchedAt: launchedAt)
         // Never reach Chrome Web Store from a test.
         state.extensions.automaticUpdates = false
-        // The leave machine's 30 s timer: tests call `threadLeaveTick` themselves.
+        // The leave machine's 30 s timer (also Today's tick): tests call `threadLeaveTick` and
+        // `todayTick` themselves.
         state.leaveTimer?.invalidate()
         state.leaveTimer = nil
         // Never look for (or run) the owner's `hc`: a test that needs one hands in a fake path.
@@ -64,6 +65,8 @@ enum TestAppState {
         state.topicRefreshCheck = nil
         state.topicTerminalCheck?.cancel()
         state.topicTerminalCheck = nil
+        state.todayCurrentCheck?.cancel()
+        state.todayCurrentCheck = nil
     }
 
     private struct OutsideTheTestFolder: Error, CustomStringConvertible {

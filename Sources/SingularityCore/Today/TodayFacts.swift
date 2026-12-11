@@ -73,7 +73,8 @@ public enum TodayFacts {
         return .object(out)
     }
 
-    private static func dayJSON(_ day: TodayDay?, limitHours: Double?) -> JSONValue {
+    /// The day as `today.facts` and `today.state` give it (null without one).
+    public static func dayJSON(_ day: TodayDay?, limitHours: Double?) -> JSONValue {
         var o: [String: JSONValue] = [:]
         guard let day else { return .null }
         o["key"] = .string(day.dayKey)
