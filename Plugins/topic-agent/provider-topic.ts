@@ -757,9 +757,9 @@ export class TopicRun {
     }
     let decision: ToolVerdict = "deny";
     try {
-      decision = this.options.decide
-        ? await this.options.decide(toolName, input)
-        : await toolDecision(toolName, input, this.options.scope?.());
+      // Fails closed: a run given neither `decide` nor `scope` denies everything.
+      if (this.options.decide) decision = await this.options.decide(toolName, input);
+      else if (this.options.scope) decision = await toolDecision(toolName, input, this.options.scope());
     } catch (error) {
       this.deps.log?.("couldn't judge a tool call: " + errorText(error));
     }

@@ -153,6 +153,7 @@ test("todayTools: each tool calls singularity.today and answers its JSON as text
   const api = {
     today: {
       facts: async () => (calls.push(["facts"]), { ok: true, topics: [] }),
+      state: async () => ({ ok: true, dayKey: DAY }),
       setPlan: async (items: unknown[], current?: number | null) => (calls.push(["setPlan", items, current]), { ok: true }),
       advance: async () => (calls.push(["advance"]), { ok: true }),
       endDay: async () => (calls.push(["endDay"]), { ok: false, error: "no day is running" }),
@@ -161,7 +162,8 @@ test("todayTools: each tool calls singularity.today and answers its JSON as text
   const tools = todayTools(api, fakeZ);
   expect(tools.map((t) => t.name).sort()).toEqual(["advance", "end_day", "facts", "set_plan"]);
   const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
-  expect(await byName.facts.handler({}, undefined)).toEqual({ content: [{ type: "text", text: JSON.stringify({ ok: true, topics: [] }) }] });
+  // facts carries the day's key from state, also in the morning before a day runs.
+  expect(await byName.facts.handler({}, undefined)).toEqual({ content: [{ type: "text", text: JSON.stringify({ ok: true, topics: [], dayKey: DAY }) }] });
   const items = [{ kind: "line", title: "Merit: invoice" }];
   await byName.set_plan.handler({ items, current: 0 }, undefined);
   await byName.advance.handler({}, undefined);
@@ -257,4 +259,19 @@ test.skipIf(!existsSync(join(PACKAGES, "zod")))("todayTools: the real SDK's crea
   expect(many.isError).toBe(true);
   expect(plans.length).toBe(1);
   await client.close();
+});
+
+test("a run with neither decide nor scope fails closed", async () => {
+  const program: SpawnedProgram = { stdin: null, stdout: null, killed: false, exitCode: null, kill: () => true, on: () => program };
+  const answers: Record<string, unknown>[] = [];
+  const run = new TopicRun(
+    { spawn: () => program, loadQuery: async () => fakeQuery(["mcp__singularity__list_spaces", "Skill"], answers) },
+    { sdkOptionsFor: () => ({}), askOwner: async () => true },
+    () => {},
+    Promise.resolve(),
+  );
+  const deadline = Date.now() + 2000;
+  while (answers.length < 2 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+  run.end();
+  expect(answers.map((a) => a.behavior)).toEqual(["deny", "deny"]);
 });
