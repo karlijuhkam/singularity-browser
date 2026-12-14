@@ -1,41 +1,26 @@
 import Testing
 @testable import SingularityCore
 
-/// The palette's search row sits right after the concrete matches, above the loose ones.
+/// The palette's search row is always first for typed text that is not a URL.
 @Suite struct PaletteRankingTests {
-    @Test func aPieceOfTheTextIsConcrete() {
-        #expect(PaletteRanking.isConcrete("hub", in: ["GitHub", "https://github.com/"]))
-        #expect(PaletteRanking.isConcrete("GITHUB", in: ["GitHub"]))
-        #expect(PaletteRanking.isConcrete("rust book", in: ["The Rust Programming Language", "https://doc.rust-lang.org/book/"]))
+    @Test func searchComesFirstWithoutMatches() {
+        #expect(PaletteRanking.placingSearch("search", among: [String]()) == ["search"])
     }
 
-    @Test func initialsAreConcrete() {
-        #expect(PaletteRanking.isConcrete("ns", in: ["New Space", ""]))
-        #expect(PaletteRanking.isConcrete("gh", in: ["GitHub"]))
-        #expect(PaletteRanking.isConcrete("nt", in: ["new-terminal"]))
+    @Test func searchComesFirstAmongManyMatches() {
+        let matches = (1...30).map { "match\($0)" }
+        let order = PaletteRanking.placingSearch("search", among: matches)
+        #expect(order.first == "search")
+        #expect(Array(order.dropFirst()) == matches)
     }
 
-    @Test func lettersScatteredAcrossAnAddressAreNot() {
-        let fields = ["Pull requests · acme/widgets", "https://github.com/acme/widgets/pulls?q=is%3Aopen+sort%3Aupdated-desc"]
-        #expect(!PaletteRanking.isConcrete("weather", in: fields))
-        #expect(!PaletteRanking.isConcrete("swift concurrency", in: fields))
-        // Every word must be there, not just one of them.
-        #expect(!PaletteRanking.isConcrete("widgets weather", in: fields))
-        #expect(!PaletteRanking.isConcrete("   ", in: fields))
-    }
-
-    @Test func searchComesFirstWithoutConcreteMatches() {
-        let order = PaletteRanking.placingSearch("search", among: ["loose1", "loose2"]) { $0.hasPrefix("concrete") }
-        #expect(order == ["search", "loose1", "loose2"])
-    }
-
-    @Test func searchComesAfterTheConcreteMatchesAndBeforeTheLooseOnes() {
-        let order = PaletteRanking.placingSearch("search", among: ["loose1", "concrete1", "loose2", "concrete2"]) { $0.hasPrefix("concrete") }
-        #expect(order == ["concrete1", "concrete2", "search", "loose1", "loose2"])
-    }
-
-    @Test func searchIsLastWhenEverythingIsConcrete() {
-        let order = PaletteRanking.placingSearch("search", among: ["concrete1"]) { $0.hasPrefix("concrete") }
-        #expect(order == ["concrete1", "search"])
+    @Test func urlInputKeepsTheOpenRowFirst() {
+        // `.url` input never goes through placingSearch: the "Open" row is put first by the palette.
+        if case .url = URLInput.classify("example.com", searchTemplate: "https://duckduckgo.com/?q=%s") {} else {
+            Issue.record("example.com should classify as a URL")
+        }
+        if case .search = URLInput.classify("swift concurrency", searchTemplate: "https://duckduckgo.com/?q=%s") {} else {
+            Issue.record("two words should classify as a search")
+        }
     }
 }

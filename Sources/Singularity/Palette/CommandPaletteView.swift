@@ -140,6 +140,7 @@ struct PaletteRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)
                     .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
+                    .fontWeight(item.isSearch ? .medium : .regular)
                     .lineLimit(1)
                 if !item.subtitle.isEmpty {
                     Text(item.subtitle)
@@ -162,7 +163,13 @@ struct PaletteRow: View {
         .padding(.vertical, 6)
         // Selected like Spotlight: the accent colour, white text. A faint tint of it over the
         // palette's surface was hard to see and made the grey text on it harder to read.
-        .background(isSelected ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: Chrome.rowRadius, style: .continuous))
+        // The search row is tinted even when not selected, so it is easy to spot (owner, 2026-12-11).
+        .background(rowFill, in: RoundedRectangle(cornerRadius: Chrome.rowRadius, style: .continuous))
+    }
+
+    private var rowFill: Color {
+        if isSelected { return .accentColor }
+        return item.isSearch ? Color.accentColor.opacity(0.14) : .clear
     }
 
     /// Subtitles, the hint and symbols: grey, or a softer white on the selected row.
@@ -180,7 +187,8 @@ struct PaletteRow: View {
                 Image(systemName: "globe").foregroundStyle(secondary)
             }
         case .symbol(let name):
-            Image(systemName: name).foregroundStyle(secondary)
+            Image(systemName: name)
+                .foregroundStyle(item.isSearch && !isSelected ? AnyShapeStyle(Color.accentColor) : secondary)
         }
     }
 }

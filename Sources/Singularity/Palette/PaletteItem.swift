@@ -21,6 +21,9 @@ struct PaletteItem: Identifiable {
     let icon: Icon
     let action: Action
 
+    /// The "Search <engine>" row: it has its own look (`PaletteRow`).
+    var isSearch: Bool { id == "search" }
+
     /// Commands that act on the overview itself: choosing them doesn't leave it.
     static let keepsOverview: Set<String> = ["cmd-show-overview", "cmd-close-thread"]
 }
@@ -110,11 +113,8 @@ enum PaletteResults {
         case .search(let url):
             let search = PaletteItem(id: "search", title: trimmed, subtitle: "Search \(state.settings.searchEngineName)", hint: "Search",
                                      icon: .symbol("magnifyingglass"), action: .openURL(url))
-            // After the matches that really contain the text, above the ones the fuzzy matcher
-            // found by scattered letters; first (Return searches) when nothing really matches.
-            return PaletteRanking.placingSearch(search, among: Array(matches)) {
-                PaletteRanking.isConcrete(trimmed, in: [$0.title, $0.subtitle])
-            }
+            // Always first (owner decision, 2026-12-11), so it never scrolls out of reach.
+            return PaletteRanking.placingSearch(search, among: Array(matches))
         case nil:
             return matches
         }
